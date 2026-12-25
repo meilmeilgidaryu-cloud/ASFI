@@ -174,6 +174,7 @@ struct VelocityTakeProfile {
     std::array<float, 8> bandDecayRates{};
     std::array<float, 16> spectralBandEnergy{};
     std::vector<Partial> partials;
+    std::vector<ModalResonatorParams> bodyModes;
     MultiStageDecay decay;
     NoiseStatistics residual;
     float confidence = 0.0f;
