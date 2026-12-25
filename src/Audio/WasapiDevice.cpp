@@ -451,8 +451,8 @@ void WasapiDevice::audioThreadFunc() {
                 callback_(left, right, framesAvailable);
         } catch (...) {
             // Never unwind through the Win32 audio thread.
-            std::fill_n(left.data(), framesAvailable, 0.0f);
-            std::fill_n(right.data(), framesAvailable, 0.0f);
+            std::fill_n(left, framesAvailable, 0.0f);
+            std::fill_n(right, framesAvailable, 0.0f);
         }
         const auto end = std::chrono::steady_clock::now();
 
