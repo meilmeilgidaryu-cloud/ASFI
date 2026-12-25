@@ -316,6 +316,30 @@ bool saveInstrumentProfile(const InstrumentProfile& profile,
             return false;
     }
 
+    // V3 provenance sidecar for the existing Take arrays. This preserves
+    // the exact SFZ-vs-filename distinction without changing the v2 records.
+    const auto writeTakeProvenance = [&](const KeyVelocityTakes& takeSet) {
+        const uint32_t count = static_cast<uint32_t>(takeSet.takes.size());
+        writePod(count);
+        for (const auto& take : takeSet.takes) {
+            writePod(take.hasExplicitVelocityMapping);
+            writePod(take.hasVelocityHint);
+        }
+        return out.good();
+    };
+    for (int keyIndex = 0; keyIndex < numKeys; ++keyIndex) {
+        if (!writeTakeProvenance(
+                profile.keyVelocityTakes[static_cast<size_t>(keyIndex)]))
+            return false;
+    }
+    for (size_t micIndex = 0; micIndex < kMaxMicSlots; ++micIndex) {
+        for (int keyIndex = 0; keyIndex < numKeys; ++keyIndex) {
+            if (!writeTakeProvenance(profile.micKeyVelocityTakes[micIndex]
+                    [static_cast<size_t>(keyIndex)]))
+                return false;
+        }
+    }
+
     return out.good();
 }
 
@@ -560,7 +584,8 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
                     !readPod(take.confidence) ||
                     !readPod(take.measured))
                     return false;
-                take.midiVelocity = std::clamp(take.midiVelocity, 1, 127);
+                if (take.midiVelocity > 0)
+                    take.midiVelocity = std::clamp(take.midiVelocity, 1, 127);
                 take.midiVelocityMin = std::clamp(take.midiVelocityMin, 1, 127);
                 take.midiVelocityMax = std::clamp(
                     take.midiVelocityMax, take.midiVelocityMin, 127);
@@ -696,6 +721,38 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
             if (event.hasTonalFeatures &&
                 !readEventTonalKey(event.tonalFeatures))
                 return false;
+        }
+
+        const auto readTakeProvenance = [&](KeyVelocityTakes& takeSet) {
+            uint32_t count = 0;
+            if (!readPod(count) || count != takeSet.takes.size())
+                return false;
+            for (auto& take : takeSet.takes) {
+                if (!readPod(take.hasExplicitVelocityMapping) ||
+                    !readPod(take.hasVelocityHint))
+                    return false;
+                if (take.hasExplicitVelocityMapping && !take.velocityRangeKnown)
+                    return false;
+                if (take.hasExplicitVelocityMapping || take.hasVelocityHint) {
+                    if (take.midiVelocity < 1 || take.midiVelocity > 127)
+                        return false;
+                } else if (take.midiVelocity != 0) {
+                    return false;
+                }
+            }
+            return in.good();
+        };
+        for (int keyIndex = 0; keyIndex < profile.numKeys; ++keyIndex) {
+            if (!readTakeProvenance(
+                    profile.keyVelocityTakes[static_cast<size_t>(keyIndex)]))
+                return false;
+        }
+        for (size_t micIndex = 0; micIndex < kMaxMicSlots; ++micIndex) {
+            for (int keyIndex = 0; keyIndex < profile.numKeys; ++keyIndex) {
+                if (!readTakeProvenance(profile.micKeyVelocityTakes[micIndex]
+                        [static_cast<size_t>(keyIndex)]))
+                    return false;
+            }
         }
     }
 
