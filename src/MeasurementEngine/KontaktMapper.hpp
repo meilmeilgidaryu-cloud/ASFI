@@ -192,7 +192,11 @@ private:
             if (n >= 21) ref.midiNote = n;
         }
 
-        ref.valid = (ref.midiNote >= 21 && ref.midiNote <= 108);
+        const bool hasMappedKey = ref.midiNote >= 21 && ref.midiNote <= 108;
+        const bool isIndependentEvent =
+            ref.articulation != KontaktArticulation::Sustain &&
+            ref.articulation != KontaktArticulation::Unknown;
+        ref.valid = hasMappedKey || isIndependentEvent;
         return ref;
     }
 
