@@ -167,13 +167,10 @@ public:
         auto named = KontaktMapper::scanLibrary(directory);
         emitProgress_(0.04f, "Sample filename scan complete.", 0);
         report("Filename scan → " + std::to_string(named.size()));
-        if (allSamples.empty()) allSamples = named;
-        else {
-            std::set<std::string> have;
-            for (const auto& s : allSamples) have.insert(s.path);
-            for (const auto& s : named)
-                if (!have.count(s.path)) allSamples.push_back(s);
-        }
+        if (allSamples.empty())
+            allSamples = named;
+        else
+            KontaktMapper::mergeFilenameMetadata(allSamples, named);
         if (allSamples.empty()) {
             report("No usable WAV or SFZ regions found");
             throw std::runtime_error(
