@@ -130,6 +130,83 @@ public:
         return ns;
     }
 
+    static AcousticEventProfile learnEventFromSamples(
+        const std::vector<KontaktSampleRef>& refs) {
+        AcousticEventProfile aggregate;
+        std::array<double, 8> bandSum{};
+        double onset = 0.0;
+        double duration = 0.0;
+        double peak = 0.0;
+        double rms = 0.0;
+        double centroid = 0.0;
+        double decay = 0.0;
+        double transientness = 0.0;
+        size_t measuredCount = 0;
+        for (const auto& ref : refs) {
+            const WavData audio = WavLoader::load(ref.path);
+            if (!audio.valid || audio.samples.size() < 128)
+                continue;
+            const auto event = AnalysisPipeline::analyzeEvent(
+                audio.samples.data(), audio.samples.size(),
+                static_cast<float>(audio.sampleRate));
+            if (!event.measured)
+                continue;
+            onset += event.onsetDelayMs;
+            duration += event.durationMs;
+            peak += event.peakLevel;
+            rms += event.rmsLevel;
+            centroid += event.spectralCentroidHz;
+            decay += event.decayRate;
+            transientness += event.transientness;
+            for (size_t band = 0; band < bandSum.size(); ++band)
+                bandSum[band] += event.bandEnergy[band];
+            ++measuredCount;
+        }
+        if (measuredCount == 0)
+            return aggregate;
+        const double inv = 1.0 / static_cast<double>(measuredCount);
+        aggregate.measured = true;
+        aggregate.onsetDelayMs = static_cast<float>(onset * inv);
+        aggregate.durationMs = static_cast<float>(duration * inv);
+        aggregate.peakLevel = static_cast<float>(peak * inv);
+        aggregate.rmsLevel = static_cast<float>(rms * inv);
+        aggregate.spectralCentroidHz = static_cast<float>(centroid * inv);
+        aggregate.decayRate = static_cast<float>(decay * inv);
+        aggregate.transientness = static_cast<float>(transientness * inv);
+        for (size_t band = 0; band < bandSum.size(); ++band)
+            aggregate.bandEnergy[band] =
+                static_cast<float>(bandSum[band] * inv);
+        return aggregate;
+    }
+
+    static void appendVelocityTake(KeyProfile& key,
+                                   const VelocityTakeProfile& take) {
+        if (key.velocityTakes.size() >=
+            static_cast<size_t>(std::numeric_limits<uint16_t>::max()))
+            return;
+        const auto index = static_cast<uint16_t>(key.velocityTakes.size());
+        key.velocityTakes.push_back(take);
+        if (!take.velocityRangeKnown)
+            return;
+        const int low = std::clamp(take.midiVelocityMin, 1, 127);
+        const int high = std::clamp(take.midiVelocityMax, low, 127);
+        for (int velocity = low; velocity <= high; ++velocity) {
+            auto& indices = key.velocityTakeMap[static_cast<size_t>(velocity - 1)];
+            if (std::find(indices.begin(), indices.end(), index) == indices.end())
+                indices.push_back(index);
+        }
+    }
+
+    static const char* micSlotName(MicSlot slot) noexcept {
+        switch (slot) {
+            case MicSlot::Close: return "Close";
+            case MicSlot::Player: return "Player";
+            case MicSlot::Room: return "Room";
+            case MicSlot::Ambient: return "Ambient";
+        }
+        return "Unknown";
+    }
+
     InstrumentProfile measureLibrary(const std::string& directory,
                                      const std::string& profileName = "Measured Multi-Mic") {
         lastReport_.clear();
@@ -141,6 +218,7 @@ public:
         p.numKeys = kNumKeys;
         p.lowestMidiNote = kMidiNoteMin;
         p.hasMicProfiles = true;
+        p.formatVersion = "2.0";
         p.defaultMicBlend = {1.0f, 0.0f, 0.0f, 0.0f};
 
         report("Scan: " + directory);
