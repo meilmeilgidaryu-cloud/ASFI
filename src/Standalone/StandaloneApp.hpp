@@ -113,6 +113,12 @@ public:
                 pushMidi(msg);
             }
         });
+        midi_.setPitchBendCallback([this](float semitones) {
+            RtMessage msg;
+            msg.type = RtMessageType::PitchBend;
+            msg.value = semitones;
+            pushMidi(msg);
+        });
 
         auto mdevs = midi_.enumerateDevices();
         if (!mdevs.empty()) {
@@ -274,6 +280,9 @@ private:
             break;
         case RtMessageType::AllNotesOff:
             voiceManager_.allNotesOff();
+            break;
+        case RtMessageType::PitchBend:
+            voiceManager_.setPitchBend(msg.value);
             break;
         case RtMessageType::Param:
             if (msg.paramId == 0) {
