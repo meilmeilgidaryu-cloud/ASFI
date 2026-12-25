@@ -22,7 +22,7 @@
 2. **MIDI behavior:** verify pitch-bend range, multiple channels and controllers on real hardware, handle input-device disconnects, and add hardware-independent raw-message decoder tests.
 3. **Measurement correctness:** add WAV/AIFF test fixtures, parser/measurement edge cases, deterministic profile round-trips, and numerical reference tests.
 4. **Realtime safety:** audit allocations, locks, and unbounded operations in the audio callback. Current voice selection, mic blending, sympathetic-resonance updates, and parallel rendering still need a measured RT-safety pass.
-5. **Instrument UI and plugin host:** complete the standalone interaction layer and add a real VST3 processor/controller wrapper with host validation.
+5. **Instrument UI and plugin host:** complete the standalone interaction layer, add a custom VST3 editor, and validate the processor/controller in Steinberg's VST3 validator and real DAWs.
 6. **Perceptual validation:** compare measured profiles and synthesized output across register, velocity, pedal, release, and microphone blends.
 
 Recent GitHub Actions runs have passed on Linux/GCC and Windows/MSVC Debug and Release configurations. Those CI jobs validate compilation and smoke tests; they do not replace physical audio/MIDI device testing.
@@ -32,7 +32,7 @@ Recent GitHub Actions runs have passed on Linux/GCC and Windows/MSVC Debug and R
 Portable smoke build:
 
 ```bash
-cmake -S . -B build -DSFS_BUILD_STANDALONE=ON -DSFS_ENABLE_AVX2=OFF -DSFS_ENABLE_AVX512=OFF -DSFS_BUILD_TESTS=ON
+cmake -S . -B build -DSFS_BUILD_STANDALONE=ON -DSFS_BUILD_VST3=ON -DSFS_ENABLE_AVX2=OFF -DSFS_ENABLE_AVX512=OFF -DSFS_BUILD_TESTS=ON
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
@@ -45,5 +45,5 @@ cmake --build --preset windows-msvc-release --config Release
 ctest --preset windows-msvc-release --build-config Release
 ```
 
-The Linux build validates portable code paths only. It does not validate WASAPI, Win32 UI,
-MSVC-specific SIMD code generation, or plugin-host integration.
+The Linux build validates the VST3 module and portable code paths. It does not validate WASAPI, Win32 UI,
+MSVC-specific SIMD code generation, or runtime behavior in a real plugin host.
