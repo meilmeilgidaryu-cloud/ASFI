@@ -369,6 +369,7 @@ int main() {
         std::filesystem::temp_directory_path() / "ASFI-WavLoader-Smoke";
     std::filesystem::remove_all(wavTestDir);
     std::filesystem::create_directories(wavTestDir / "nested");
+    reportTestStage("WAV fixtures: directory ready");
     const auto wavPath = wavTestDir / "nested" / "stereo-test.wav";
     {
         std::ofstream out(wavPath, std::ios::binary);
@@ -400,7 +401,9 @@ int main() {
         writeU16Le(out, static_cast<uint16_t>(-32768));
         assert(out.good());
     }
+    reportTestStage("WAV fixtures: stereo WAV written");
     const WavData stereoWav = WavLoader::load(wavPath.string());
+    reportTestStage("WAV fixtures: stereo WAV decoded");
     assert(stereoWav.valid);
     assert(stereoWav.sampleRate == 44100);
     assert(stereoWav.numChannels == 2);
@@ -421,6 +424,7 @@ int main() {
     assert(stereoFeatures.stereoWidth > 0.99f);
     const auto discoveredWavs = WavLoader::findWavFiles(wavTestDir.string());
     assert(discoveredWavs.size() == 1);
+    reportTestStage("WAV fixtures: stereo assertions and file scan passed");
 
     // AIFF uses big-endian chunk metadata, signed PCM samples, and an 80-bit
     // extended sample-rate field. Decode a known 44.1 kHz mono fixture.
@@ -449,7 +453,9 @@ int main() {
         writeBEU16(out, 0xc000); // -0.5
         assert(out.good());
     }
+    reportTestStage("WAV fixtures: AIFF fixture written");
     const WavData aiffAudio = WavLoader::load(aiffPath.string());
+    reportTestStage("WAV fixtures: AIFF decoded");
     assert(aiffAudio.valid);
     assert(aiffAudio.sampleRate == 44100);
     assert(aiffAudio.numChannels == 1);
@@ -496,7 +502,9 @@ int main() {
                   sizeof(floatSamples));
         assert(out.good());
     }
+    reportTestStage("WAV fixtures: AIFC fixture written");
     const WavData aifcAudio = WavLoader::load(aifcPath.string());
+    reportTestStage("WAV fixtures: AIFC decoded");
     assert(aifcAudio.valid);
     assert(aifcAudio.sampleRate == 44100);
     assert(aifcAudio.bitsPerSample == 32);
@@ -527,6 +535,7 @@ int main() {
                   sizeof(flacFixture));
         assert(out.good());
     }
+    reportTestStage("WAV fixtures: FLAC fixture written");
     if (mediaFoundationAvailable) {
         const auto invalidCompressedPath =
             wavTestDir / "invalid-media-source.unsupported";
@@ -535,13 +544,17 @@ int main() {
             out.write("not an audio stream", 19);
             assert(out.good());
         }
+        reportTestStage("WAV fixtures: invalid compressed fixture written");
         const WavData invalidCompressed =
             WavLoader::load(invalidCompressedPath.string());
+        reportTestStage("WAV fixtures: invalid compressed fixture decoded");
         assert(!invalidCompressed.valid);
         assert(!invalidCompressed.error.empty());
     }
 
+    reportTestStage("WAV fixtures: begin FLAC decode");
     const WavData flacAudio = WavLoader::load(flacPath.string());
+    reportTestStage("WAV fixtures: FLAC decoded");
     assert(flacAudio.valid);
     assert(flacAudio.sampleRate == 44100);
     assert(flacAudio.numChannels == 1);
@@ -555,7 +568,9 @@ int main() {
     std::filesystem::copy_file(wavPath, truncatedPath);
     std::filesystem::resize_file(truncatedPath,
                                  std::filesystem::file_size(truncatedPath) - 1);
+    reportTestStage("WAV fixtures: truncated WAV fixture written");
     const WavData truncatedWav = WavLoader::load(truncatedPath.string());
+    reportTestStage("WAV fixtures: truncated WAV decoded");
     assert(!truncatedWav.valid);
 
     // WAVE_FORMAT_EXTENSIBLE PCM24 with validBitsPerSample==0 uses the
@@ -596,7 +611,9 @@ int main() {
         out.put('\0'); // RIFF pad for odd data chunk size
         assert(out.good());
     }
+    reportTestStage("WAV fixtures: extensible WAV fixture written");
     const WavData extensibleWav = WavLoader::load(extensiblePath.string());
+    reportTestStage("WAV fixtures: extensible WAV decoded");
     assert(extensibleWav.valid);
     assert(extensibleWav.bitsPerSample == 24);
     assert(extensibleWav.numFrames == 3);
@@ -639,7 +656,9 @@ int main() {
         writeU16Le(out, static_cast<uint16_t>(-16384));
         assert(out.good());
     }
+    reportTestStage("WAV fixtures: RF64 fixture written");
     const WavData rf64Audio = WavLoader::load(rf64Path.string());
+    reportTestStage("WAV fixtures: RF64 decoded");
     assert(rf64Audio.valid);
     assert(rf64Audio.sampleRate == 44100);
     assert(rf64Audio.numFrames == 2);
@@ -669,7 +688,9 @@ int main() {
         writeBEU16(out, 0xC000);
         assert(out.good());
     }
+    reportTestStage("WAV fixtures: RIFX fixture written");
     const WavData rifxAudio = WavLoader::load(rifxPath.string());
+    reportTestStage("WAV fixtures: RIFX decoded");
     assert(rifxAudio.valid);
     assert(rifxAudio.sampleRate == 44100);
     assert(rifxAudio.numFrames == 2);
@@ -702,7 +723,9 @@ int main() {
                   sizeof(float32Samples));
         assert(out.good());
     }
+    reportTestStage("WAV fixtures: RIFX float fixture written");
     const WavData rifxFloatAudio = WavLoader::load(rifxFloatPath.string());
+    reportTestStage("WAV fixtures: RIFX float decoded");
     assert(rifxFloatAudio.valid);
     assert(rifxFloatAudio.bitsPerSample == 32);
     assert(std::abs(rifxFloatAudio.samples[0] - 0.5f) < 1e-7f);
@@ -745,7 +768,9 @@ int main() {
         writeU16Le(out, 0);
         assert(out.good());
     }
+    reportTestStage("WAV fixtures: surround fixture written");
     const WavData surroundAudio = WavLoader::load(surroundPath.string());
+    reportTestStage("WAV fixtures: surround decoded");
     assert(surroundAudio.valid);
     assert(surroundAudio.numChannels == 6);
     assert(surroundAudio.numFrames == 1);
@@ -755,6 +780,7 @@ int main() {
     // WAVE_FORMAT_EXTENSIBLE, and a deliberately truncated WAV.
     const auto discoveredAudio = WavLoader::findAudioFiles(wavTestDir.string());
     assert(discoveredAudio.size() == 10);
+    reportTestStage("WAV fixtures: all audio formats and recursive scan passed");
 
     // SFZ path normalization works on both Windows and POSIX and malformed
     // integer opcodes are ignored rather than throwing out of measurement.
