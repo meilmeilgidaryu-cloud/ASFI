@@ -557,7 +557,7 @@ int main() {
     assert(layeredRegions[4].midiNote == 65);
     assert(layeredRegions[4].articulation == KontaktArticulation::Sustain);
     assert(layeredRegions[5].midiNote == 67);
-    assert(layeredRegions[5].micType == "DPA");
+    assert(layeredRegions[5].micType == "dpa");
     assert(layeredRegions[5].micPositionName == "Room");
     assert(std::abs(layeredRegions[5].micDistanceMeters - 1.25f) < 1e-6f);
     assert(std::abs(layeredRegions[5].explicitMicDelayMs - 1.25f) < 1e-5f);
