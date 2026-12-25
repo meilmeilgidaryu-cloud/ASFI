@@ -39,6 +39,8 @@ public:
         activeIdx_.reserve(kMaxPolyphony);
         sympatheticFrequencies_.reserve(SympatheticResonance::kMaxSympathetic);
         heldNotes_.fill(false);
+        sustainHeldVoices_.fill(false);
+        sustainReleaseVelocity_.fill(0.5f);
         pitchBendSemitones_ = 0.0f;
         sympathetic_.prepare(sampleRate);
         activeCount_ = 0;
@@ -91,7 +93,7 @@ public:
         // Notes released while the pedal was down remain sounding until the
         // pedal crosses the release threshold. Do not release a key that has
         // since been physically pressed again.
-        if (wasDown && sustainPedal_ < 0.1f) {
+        if (wasDown && sustainPedal_ < 0.1f && voices_) {
             // Track sustain per voice rather than per MIDI note. This keeps
             // overlapping/re-triggered notes of the same pitch independent.
             for (size_t voice = 0; voice < maxVoices_; ++voice) {
@@ -158,7 +160,7 @@ public:
     }
 
     void noteOn(const NoteOnEvent& ev) {
-        if (!profile_) return;
+        if (!profile_ || !voices_ || !voiceKeys_) return;
         size_t idx = findFreeVoice();
         if (idx == size_t(-1)) idx = stealVoice(ev.midiNote);
         if (idx == size_t(-1)) return;
@@ -183,6 +185,7 @@ public:
     }
 
     void noteOff(const NoteOffEvent& ev) {
+        if (!voices_) return;
         if (ev.midiNote >= 0 && ev.midiNote < static_cast<int>(heldNotes_.size()))
             heldNotes_[static_cast<size_t>(ev.midiNote)] = false;
         const bool sustainActive = sustainPedal_ >= 0.1f;
@@ -201,6 +204,13 @@ public:
     }
 
     void allNotesOff() {
+        if (!voices_) {
+            heldNotes_.fill(false);
+            sustainHeldVoices_.fill(false);
+            sustainReleaseVelocity_.fill(0.5f);
+            activeCount_ = 0;
+            return;
+        }
         for (size_t i = 0; i < maxVoices_; ++i)
             if (voices_[i].isActive()) voices_[i].forceOff();
         heldNotes_.fill(false);
@@ -212,6 +222,7 @@ public:
 
     void setPitchBend(float semitones) noexcept {
         pitchBendSemitones_ = clamp(semitones, -2.0f, 2.0f);
+        if (!voices_) return;
         for (size_t i = 0; i < maxVoices_; ++i)
             voices_[i].setPitchBend(pitchBendSemitones_);
     }
@@ -225,6 +236,7 @@ public:
 
     void setBrightness(float b) noexcept {
         brightness_ = clamp(b, 0.0f, 1.0f);
+        if (!voices_) return;
         for (size_t i = 0; i < maxVoices_; ++i)
             voices_[i].setBrightness(brightness_);
     }
@@ -257,24 +269,28 @@ public:
 
     void setResonanceScale(float scale) noexcept {
         resonanceScale_ = clamp(scale, 0.0f, 3.0f);
+        if (!voices_) return;
         for (size_t i = 0; i < maxVoices_; ++i)
             voices_[i].setResonanceScale(resonanceScale_);
     }
 
     void setHammerNoiseGain(float gain) noexcept {
         hammerNoiseGain_ = clamp(gain, 0.0f, 3.0f);
+        if (!voices_) return;
         for (size_t i = 0; i < maxVoices_; ++i)
             voices_[i].setHammerNoiseGain(hammerNoiseGain_);
     }
 
     void setMechanicalNoiseGain(float gain) noexcept {
         mechanicalNoiseGain_ = clamp(gain, 0.0f, 3.0f);
+        if (!voices_) return;
         for (size_t i = 0; i < maxVoices_; ++i)
             voices_[i].setMechanicalNoiseGain(mechanicalNoiseGain_);
     }
 
     void setStereoWidth(float width) noexcept {
         stereoWidth_ = clamp(width, 0.0f, 1.0f);
+        if (!voices_) return;
         for (size_t i = 0; i < maxVoices_; ++i)
             voices_[i].setStereoWidth(stereoWidth_);
     }
@@ -287,7 +303,13 @@ public:
 
     // Block render: SIMD clear + optional parallel voice chunks + scaleAdd mix
     void processBlock(float* left, float* right, size_t nFrames) {
-        if (nFrames == 0) return;
+        if (!left || !right || nFrames == 0) return;
+        if (!voices_) {
+            Simd::clear(left, nFrames);
+            Simd::clear(right, nFrames);
+            activeCount_ = 0;
+            return;
+        }
         if (nFrames > kMaxBlock) nFrames = kMaxBlock;
 
         Simd::clear(left, nFrames);
