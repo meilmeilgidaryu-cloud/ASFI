@@ -138,6 +138,7 @@ bool saveInstrumentProfile(const InstrumentProfile& profile,
             writePod(take.stereoWidth);
             writePod(take.interChannelDelayMs);
             writePod(take.channelCorrelation);
+            writePod(take.stereoMeasured);
             writePod(take.explicitMicDelayMs);
             out.write(reinterpret_cast<const char*>(take.bandDecayRates.data()),
                       sizeof(float) * take.bandDecayRates.size());
@@ -315,6 +316,7 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
                     !readPod(take.stereoWidth) ||
                     !readPod(take.interChannelDelayMs) ||
                     !readPod(take.channelCorrelation) ||
+                    !readPod(take.stereoMeasured) ||
                     !readPod(take.explicitMicDelayMs))
                     return false;
                 in.read(reinterpret_cast<char*>(take.bandDecayRates.data()),
