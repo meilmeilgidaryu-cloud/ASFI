@@ -186,6 +186,8 @@ Steinberg::tresult PLUGIN_API SampleFreeSynthProcessor::process(
             cursor.pointCount = queue->getPointCount();
             cursor.pointIndex = 0;
             advanceParameter(cursor);
+            if (cursor.valid)
+                cursor.sampleOffset = std::min(cursor.sampleOffset, data.numSamples);
         }
     }
 
@@ -233,6 +235,8 @@ Steinberg::tresult PLUGIN_API SampleFreeSynthProcessor::process(
                 engine_.setParameter(engineIndex,
                                      static_cast<float>(cursor.value));
                 advanceParameter(cursor);
+                if (cursor.valid)
+                    cursor.sampleOffset = std::min(cursor.sampleOffset, data.numSamples);
                 consumedAnything = true;
             }
         }
