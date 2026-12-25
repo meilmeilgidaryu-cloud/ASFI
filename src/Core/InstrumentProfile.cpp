@@ -274,8 +274,11 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
             !readPod(key.keyOffNoiseGain) ||
             !readPod(key.confidence))
             return false;
+        key.bodyModes.clear();
     }
 
+    profile.hasMicProfiles = false;
+    profile.defaultMicBlend = {};
     profile.microphones.clear();
     profile.eventProfiles = {};
     const auto clearTakeSet = [](KeyVelocityTakes& takeSet) {
