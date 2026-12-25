@@ -143,11 +143,15 @@ bool writeKeyProfile(std::ostream& out, const KeyProfile& key) {
             return false;
     }
 
-    return writePod(out, key.attackTime) &&
-        writePod(out, key.attackDelaySeconds) &&
-        writePod(out, key.stereoPosition) &&
-        writePod(out, key.stereoWidth) &&
-        writePod(out, key.releaseTime) &&
+    if (!writePod(out, key.attackTime) ||
+        !writePod(out, key.attackDelaySeconds) ||
+        !writePod(out, key.stereoPosition) ||
+        !writePod(out, key.stereoWidth))
+        return false;
+    for (float rate : key.frequencyBandDecayRates)
+        if (!writePod(out, rate))
+            return false;
+    return writePod(out, key.releaseTime) &&
         writePod(out, key.keyOffNoiseGain) &&
         writePod(out, key.confidence);
 }
@@ -195,11 +199,15 @@ bool readKeyProfile(std::istream& in, KeyProfile& key) {
             return false;
     }
 
-    return readPod(in, key.attackTime) &&
-        readPod(in, key.attackDelaySeconds) &&
-        readPod(in, key.stereoPosition) &&
-        readPod(in, key.stereoWidth) &&
-        readPod(in, key.releaseTime) &&
+    if (!readPod(in, key.attackTime) ||
+        !readPod(in, key.attackDelaySeconds) ||
+        !readPod(in, key.stereoPosition) ||
+        !readPod(in, key.stereoWidth))
+        return false;
+    for (float& rate : key.frequencyBandDecayRates)
+        if (!readPod(in, rate))
+            return false;
+    return readPod(in, key.releaseTime) &&
         readPod(in, key.keyOffNoiseGain) &&
         readPod(in, key.confidence);
 }
@@ -316,7 +324,11 @@ bool writeExtension(std::ostream& out, const InstrumentProfile& profile) {
             !writePod(out, event.roundRobinIndex) ||
             !writePod(out, event.groupId) ||
             !writeString(out, event.sourcePath) ||
-            !writeNoise(out, event.audioFeatures))
+            !writeNoise(out, event.audioFeatures) ||
+            !writePod(out, event.hasTonalFeatures))
+            return false;
+        if (event.hasTonalFeatures &&
+            !writeKeyProfile(out, event.tonalFeatures))
             return false;
     }
 
@@ -416,7 +428,11 @@ bool readExtension(std::istream& in, InstrumentProfile& profile) {
             !readPod(in, event.roundRobinIndex) ||
             !readPod(in, event.groupId) ||
             !readString(in, event.sourcePath) ||
-            !readNoise(in, event.audioFeatures))
+            !readNoise(in, event.audioFeatures) ||
+            !readPod(in, event.hasTonalFeatures))
+            return false;
+        if (event.hasTonalFeatures &&
+            !readKeyProfile(in, event.tonalFeatures))
             return false;
         event.eventType = static_cast<SampleEventType>(type);
     }
