@@ -18,15 +18,17 @@ namespace sfs {
 class PluginProcessor {
 public:
     PluginProcessor() {
+        // The host provides the real sample rate/block size in setupProcessing.
+        // Do not allocate voice state or create worker threads in the constructor.
         profile_ = createDefaultPianoProfile();
-        voiceManager_.prepare(48000.0f, 128);
-        voiceManager_.setProfile(&profile_);
-        voiceManager_.setMasterGain(0.4f);
-        reverb_.prepare(48000.0f);
-        reverb_.setMix(0.15f);
     }
 
     void prepare(double sampleRate, int maxBlockSize) {
+        prepared_ = false;
+        if (!std::isfinite(sampleRate) || sampleRate < 8000.0 ||
+            sampleRate > 384000.0 || maxBlockSize <= 0)
+            return;
+
         sampleRate_ = sampleRate;
         maxBlockSize_ = maxBlockSize;
         voiceManager_.prepare(static_cast<float>(sampleRate), maxVoices_);
@@ -37,17 +39,29 @@ public:
         voiceManager_.setSympatheticGain(sympathetic_);
         reverb_.prepare(static_cast<float>(sampleRate));
         reverb_.setMix(reverbMix_);
+        prepared_ = true;
     }
 
-    void reset() {
+    bool isPrepared() const noexcept { return prepared_; }
+
+    void reset() noexcept {
+        if (!prepared_) return;
         voiceManager_.allNotesOff();
         reverb_.reset();
     }
 
     void process(float** outputs, int numChannels, int numSamples,
                  const float* /*midiIn*/ = nullptr, int /*numMidi*/ = 0) noexcept {
-        if (!outputs || numChannels <= 0 || numSamples <= 0 || !outputs[0])
+        if (!outputs || numChannels <= 0 || numSamples <= 0)
             return;
+
+        if (!prepared_) {
+            for (int channel = 0; channel < numChannels; ++channel)
+                if (outputs[channel])
+                    std::fill_n(outputs[channel], numSamples, 0.0f);
+            return;
+        }
+        if (!outputs[0]) return;
 
         float* left = outputs[0];
         const bool hasStereoOutput =
@@ -81,6 +95,7 @@ public:
 
     // MIDI event injection (called from VST3 process)
     void handleNoteOn(int note, float velocity) {
+        if (!prepared_) return;
         NoteOnEvent ev;
         ev.midiNote = note;
         ev.velocity = velocity;
@@ -88,6 +103,7 @@ public:
     }
 
     void handleNoteOff(int note, float releaseVelocity = 0.5f) {
+        if (!prepared_) return;
         NoteOffEvent ev;
         ev.midiNote = note;
         ev.releaseVelocity = clamp(releaseVelocity, 0.0f, 1.0f);
@@ -95,15 +111,15 @@ public:
     }
 
     void handleAllNotesOff() {
-        voiceManager_.allNotesOff();
+        if (prepared_) voiceManager_.allNotesOff();
     }
 
     void handleSustainPedal(float value) {
-        voiceManager_.setSustainPedal(value);
+        if (prepared_) voiceManager_.setSustainPedal(value);
     }
 
     void handlePitchBend(float semitones) {
-        voiceManager_.setPitchBend(semitones);
+        if (prepared_) voiceManager_.setPitchBend(semitones);
     }
 
     void handleCC(int controller, float value) {
@@ -135,19 +151,19 @@ public:
         switch (index) {
             case kMasterVolume:
                 masterVolume_ = value;
-                voiceManager_.setMasterGain(value);
+                if (prepared_) voiceManager_.setMasterGain(value);
                 break;
             case kBrightness:
                 brightness_ = value;
-                voiceManager_.setBrightness(value);
+                if (prepared_) voiceManager_.setBrightness(value);
                 break;
             case kReverb:
                 reverbMix_ = value;
-                reverb_.setMix(value);
+                if (prepared_) reverb_.setMix(value);
                 break;
             case kSympathetic:
                 sympathetic_ = value;
-                voiceManager_.setSympatheticGain(value);
+                if (prepared_) voiceManager_.setSympatheticGain(value);
                 break;
         }
     }
@@ -185,7 +201,7 @@ public:
 
     void setMaxVoices(size_t n) {
         maxVoices_ = std::max<size_t>(1, std::min(n, kMaxPolyphony));
-        voiceManager_.setMaxVoices(maxVoices_);
+        if (prepared_) voiceManager_.setMaxVoices(maxVoices_);
     }
 
     size_t activeVoices() const { return voiceManager_.activeVoices(); }
@@ -196,6 +212,7 @@ private:
     VoiceManager voiceManager_;
     FDNReverb reverb_;
     std::array<float, VoiceManager::kMaxBlock> scratchRight_{};
+    bool prepared_ = false;
 
     double sampleRate_ = 48000.0;
     int maxBlockSize_ = 512;
