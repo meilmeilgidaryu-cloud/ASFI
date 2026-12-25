@@ -536,11 +536,24 @@ private:
     void updateSympatheticFromProfile() {
         if (!profile_) return;
         sympatheticFrequencies_.clear();
+
+        // Sustain-held notes remain acoustically open after the physical key
+        // is released. Include their pitches in the sympathetic bank until
+        // the pedal is lifted; deduplicate pitches from overlapping voices.
+        std::array<bool, 128> soundingNotes = heldNotes_;
+        for (size_t voice = 0; voices_ && voice < maxVoices_; ++voice) {
+            if (!sustainHeldVoices_[voice] || !voices_[voice].isActive())
+                continue;
+            const int midiNote = voices_[voice].midiNote();
+            if (midiNote >= 0 && midiNote < static_cast<int>(soundingNotes.size()))
+                soundingNotes[static_cast<size_t>(midiNote)] = true;
+        }
+
         for (size_t note = 0;
-             note < heldNotes_.size() &&
+             note < soundingNotes.size() &&
              sympatheticFrequencies_.size() < SympatheticResonance::kMaxSympathetic;
              ++note) {
-            if (!heldNotes_[note]) continue;
+            if (!soundingNotes[note]) continue;
             sympatheticFrequencies_.push_back(
                 profile_->getKey(static_cast<int>(note)).fundamentalHz);
         }
