@@ -117,14 +117,13 @@ bool saveInstrumentProfile(const InstrumentProfile& profile,
             writePod(key.bodyModes[modeIndex]);
     }
 
-    for (int keyIndex = 0; keyIndex < numKeys; ++keyIndex) {
-        const auto& key = profile.keys[static_cast<size_t>(keyIndex)];
+    const auto writeTakeSet = [&](const KeyVelocityTakes& takeSet) {
         const uint32_t takeCount = static_cast<uint32_t>(
-            std::min(key.velocityTakes.size(),
+            std::min(takeSet.takes.size(),
                      static_cast<size_t>(kMaximumVelocityTakesPerKey)));
         writePod(takeCount);
         for (uint32_t takeIndex = 0; takeIndex < takeCount; ++takeIndex) {
-            const auto& take = key.velocityTakes[takeIndex];
+            const auto& take = takeSet.takes[takeIndex];
             writePod(take.midiVelocity);
             writePod(take.midiVelocityMin);
             writePod(take.midiVelocityMax);
@@ -160,18 +159,20 @@ bool saveInstrumentProfile(const InstrumentProfile& profile,
             for (uint32_t partialIndex = 0; partialIndex < partialCount;
                  ++partialIndex)
                 writePod(take.partials[partialIndex]);
+
             const uint32_t modeCount = static_cast<uint32_t>(
                 std::min(take.bodyModes.size(), static_cast<size_t>(kMaxModes)));
             writePod(modeCount);
             for (uint32_t modeIndex = 0; modeIndex < modeCount; ++modeIndex)
                 writePod(take.bodyModes[modeIndex]);
+
             writePod(take.decay);
             writePod(take.residual);
             writePod(take.confidence);
             writePod(take.measured);
         }
 
-        for (const auto& mappedTakes : key.velocityTakeMap) {
+        for (const auto& mappedTakes : takeSet.midiVelocityMap) {
             const uint32_t mappedCount = static_cast<uint32_t>(
                 std::min(mappedTakes.size(), static_cast<size_t>(takeCount)));
             writePod(mappedCount);
@@ -181,6 +182,19 @@ bool saveInstrumentProfile(const InstrumentProfile& profile,
                     return false;
                 writePod(takeIndex);
             }
+        }
+        return out.good();
+    };
+
+    for (int keyIndex = 0; keyIndex < numKeys; ++keyIndex) {
+        if (!writeTakeSet(profile.keyVelocityTakes[static_cast<size_t>(keyIndex)]))
+            return false;
+    }
+    for (size_t micIndex = 0; micIndex < kMaxMicSlots; ++micIndex) {
+        for (int keyIndex = 0; keyIndex < numKeys; ++keyIndex) {
+            if (!writeTakeSet(profile.micKeyVelocityTakes[micIndex]
+                [static_cast<size_t>(keyIndex)]))
+                return false;
         }
     }
 
@@ -313,14 +327,13 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
             }
         }
 
-        for (int keyIndex = 0; keyIndex < profile.numKeys; ++keyIndex) {
-            auto& key = profile.keys[static_cast<size_t>(keyIndex)];
+        const auto readTakeSet = [&](KeyVelocityTakes& takeSet) {
             uint32_t takeCount = 0;
             if (!readPod(takeCount) ||
                 takeCount > kMaximumVelocityTakesPerKey)
                 return false;
-            key.velocityTakes.resize(takeCount);
-            for (auto& take : key.velocityTakes) {
+            takeSet.takes.resize(takeCount);
+            for (auto& take : takeSet.takes) {
                 if (!readPod(take.midiVelocity) ||
                     !readPod(take.midiVelocityMin) ||
                     !readPod(take.midiVelocityMax) ||
@@ -380,7 +393,7 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
                     take.midiVelocityMax, take.midiVelocityMin, 127);
             }
 
-            for (auto& mappedTakes : key.velocityTakeMap) {
+            for (auto& mappedTakes : takeSet.midiVelocityMap) {
                 uint32_t mappedCount = 0;
                 if (!readPod(mappedCount) || mappedCount > takeCount)
                     return false;
@@ -389,6 +402,19 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
                     if (!readPod(takeIndex) || takeIndex >= takeCount)
                         return false;
                 }
+            }
+            return in.good();
+        };
+
+        for (int keyIndex = 0; keyIndex < profile.numKeys; ++keyIndex) {
+            if (!readTakeSet(profile.keyVelocityTakes[static_cast<size_t>(keyIndex)]))
+                return false;
+        }
+        for (size_t micIndex = 0; micIndex < kMaxMicSlots; ++micIndex) {
+            for (int keyIndex = 0; keyIndex < profile.numKeys; ++keyIndex) {
+                if (!readTakeSet(profile.micKeyVelocityTakes[micIndex]
+                    [static_cast<size_t>(keyIndex)]))
+                    return false;
             }
         }
     }
