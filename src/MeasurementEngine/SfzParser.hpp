@@ -20,7 +20,7 @@ public:
     static std::vector<KontaktSampleRef> parse(const std::string& sfzPath,
                                                const std::string& baseDir = "") {
         std::vector<KontaktSampleRef> result;
-        std::ifstream in(sfzPath);
+        std::ifstream in(std::filesystem::u8path(sfzPath));
         if (!in) return result;
 
         std::string base = baseDir;
@@ -93,8 +93,13 @@ public:
             for (char& c : key) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
             while (!key.empty() && std::isspace(static_cast<unsigned char>(key.back()))) key.pop_back();
             while (!val.empty() && std::isspace(static_cast<unsigned char>(val.front()))) val.erase(val.begin());
+            while (!val.empty() && std::isspace(static_cast<unsigned char>(val.back()))) val.pop_back();
 
-            if (key == "sample") {
+            if (key == "default_path") {
+                defaultPath = val;
+                for (char& ch : defaultPath)
+                    if (ch == '\\') ch = '/';
+            } else if (key == "sample") {
                 std::string sampleName = val;
                 if (sampleName.size() >= 2 &&
                     ((sampleName.front() == '"' && sampleName.back() == '"') ||
@@ -108,7 +113,15 @@ public:
                 // turning a relative SFZ path into a filename on Linux.
                 if (sampleName.find(':') == std::string::npos &&
                     !sampleName.empty() && sampleName.front() != '/') {
-                    sampleName = base + "/" + sampleName;
+                    if (!defaultPath.empty()) {
+                        std::string root = defaultPath;
+                        if (root.find(':') == std::string::npos &&
+                            (root.empty() || root.front() != '/'))
+                            root = base + "/" + root;
+                        sampleName = root + "/" + sampleName;
+                    } else {
+                        sampleName = base + "/" + sampleName;
+                    }
                 }
                 cur.path = sampleName;
                 cur.rawName = val;
