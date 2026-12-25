@@ -761,6 +761,7 @@ int main() {
     quietTake.midiVelocityMax = 48;
     quietTake.midiVelocity = 24;
     quietTake.velocityRangeKnown = true;
+    quietTake.hasExplicitVelocityMapping = true;
     quietTake.roundRobinIndex = 1;
     quietTake.takeId = "soft-rr1";
     quietTake.micAzimuthDegrees = 45.0f;
@@ -797,6 +798,7 @@ int main() {
     KeyVelocityTakes sparseVelocityMap;
     VelocityTakeProfile exact64;
     exact64.velocityRangeKnown = true;
+    exact64.hasExplicitVelocityMapping = true;
     exact64.midiVelocity = 64;
     exact64.midiVelocityMin = 64;
     exact64.midiVelocityMax = 64;
@@ -825,10 +827,10 @@ int main() {
     unknownVelocityMap.completeMissingVelocities();
     assert(unknownVelocityMap.takesForVelocity(64).empty());
 
-    // Version-2 profile serialization round-trips Take variations, the exact
-    // MIDI velocity map, event envelopes, and microphone geometry/response.
+    // Version-3 profile serialization round-trips Take variations, event
+    // source provenance/tonal features, and the append-only mic/velocity data.
     const auto serializedProfilePath =
-        std::filesystem::temp_directory_path() / "ASFI-profile-v2-test.sfsprof";
+        std::filesystem::temp_directory_path() / "ASFI-profile-v3-test.sfsprof";
     auto serializationSource = createDefaultPianoProfileStorage();
     serializationSource->keyVelocityTakes[39] = velocityKey;
     serializationSource->micKeyVelocityTakes[
@@ -859,6 +861,37 @@ int main() {
     serializationSource->microphones.push_back(serializedMic);
     serializationSource->eventProfiles[
         static_cast<size_t>(AcousticEventKind::Hammer)] = eventMetrics;
+
+    SampleEventProfile releaseTake;
+    releaseTake.eventType = SampleEventType::NoteRelease;
+    releaseTake.midiNote = 60;
+    releaseTake.velocityMin = 40;
+    releaseTake.velocityMax = 60;
+    releaseTake.measuredVelocity = 50;
+    releaseTake.hasExplicitVelocityMapping = true;
+    releaseTake.takeIndex = 2;
+    releaseTake.roundRobinIndex = 3;
+    releaseTake.groupId = 17;
+    releaseTake.microphone = MicSlot::Room;
+    releaseTake.hasMicrophoneMapping = true;
+    releaseTake.sourcePath = "Samples\\Release C4 vel50 RR3.wav";
+    releaseTake.audioFeatures = eventMetrics;
+    releaseTake.hasAudioFeatures = true;
+    releaseTake.tonalFeatures = serializationSource->keys[39];
+    releaseTake.hasTonalFeatures = true;
+    serializationSource->sampleEventTakes.push_back(releaseTake);
+
+    SampleEventProfile unpitchedEvent;
+    unpitchedEvent.eventType = SampleEventType::MechanicalNoise;
+    unpitchedEvent.midiNote = -1;
+    unpitchedEvent.velocityMin = 1;
+    unpitchedEvent.velocityMax = 127;
+    unpitchedEvent.measuredVelocity = 0;
+    unpitchedEvent.sourcePath = "Samples\\Damper Action.wav";
+    unpitchedEvent.audioFeatures = eventMetrics;
+    unpitchedEvent.hasAudioFeatures = true;
+    serializationSource->sampleEventTakes.push_back(unpitchedEvent);
+
     assert(saveInstrumentProfile(*serializationSource, serializedProfilePath.string()));
     auto serializationLoaded = std::make_unique<InstrumentProfile>();
     assert(loadInstrumentProfile(*serializationLoaded, serializedProfilePath.string()));
@@ -895,6 +928,32 @@ int main() {
     assert(std::abs(serializationLoaded->microphones[0].frequencyResponseDb[3] + 2.5f) < 1e-6f);
     assert(serializationLoaded->eventProfiles[
         static_cast<size_t>(AcousticEventKind::Hammer)].measured);
+    assert(serializationLoaded->formatVersion == "3.0");
+    assert(serializationLoaded->sampleEventTakes.size() == 2);
+    const auto& loadedReleaseTake = serializationLoaded->sampleEventTakes[0];
+    assert(loadedReleaseTake.eventType == SampleEventType::NoteRelease);
+    assert(loadedReleaseTake.midiNote == 60);
+    assert(loadedReleaseTake.measuredVelocity == 50);
+    assert(loadedReleaseTake.hasExplicitVelocityMapping);
+    assert(loadedReleaseTake.takeIndex == 2);
+    assert(loadedReleaseTake.roundRobinIndex == 3);
+    assert(loadedReleaseTake.groupId == 17);
+    assert(loadedReleaseTake.microphone == MicSlot::Room);
+    assert(loadedReleaseTake.hasMicrophoneMapping);
+    assert(loadedReleaseTake.sourcePath == releaseTake.sourcePath);
+    assert(loadedReleaseTake.hasAudioFeatures);
+    assert(loadedReleaseTake.audioFeatures.measured);
+    assert(loadedReleaseTake.hasTonalFeatures);
+    assert(!loadedReleaseTake.tonalFeatures.partials.empty());
+    const auto& loadedMechanicalTake = serializationLoaded->sampleEventTakes[1];
+    assert(loadedMechanicalTake.eventType == SampleEventType::MechanicalNoise);
+    assert(loadedMechanicalTake.midiNote == -1);
+    assert(loadedMechanicalTake.measuredVelocity == 0);
+    assert(!loadedMechanicalTake.hasExplicitVelocityMapping);
+    assert(loadedMechanicalTake.hasAudioFeatures);
+    assert(!loadedMechanicalTake.hasTonalFeatures);
+    assert(serializationLoaded->keyVelocityTakes[39].takes[0].hasExplicitVelocityMapping);
+    assert(!serializationLoaded->keyVelocityTakes[39].takes[0].hasVelocityHint);
     std::filesystem::remove(serializedProfilePath);
 
     // An empty library and silent audio must never be reported as a successful
