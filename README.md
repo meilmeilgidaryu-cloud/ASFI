@@ -51,16 +51,28 @@ See `docs/BUILD.md` and `docs/DEVELOPMENT.md` for details.
 
 ## Development Status
 
-This repository starts from the v0.1.0 project archive. The first development pass has
-removed several compile blockers, restored the missing scalar voice-rendering path,
-fixed a dangling `KeyProfile` reference in `VoiceManager`, and enabled CTest-based smoke tests.
-The non-Windows standalone build and the core/voice smoke test pass in the current
-Linux/GCC validation environment. Windows/MSVC CI and real audio-device operation still
-need verification on a Windows runner.
+This repository is based on the `ASFI-v0.1.0-initialized.zip` source baseline. The initial
+stabilization pass fixes the CMake targets, Windows MIDI character handling, Win32 mouse
+coordinate macros, and the Windows stack overflow caused by the large voice arrays.
+A scalar and block voice-rendering path, stable per-voice key storage, and CTest smoke tests
+are included.
 
-The project is an evolving prototype, not yet a production-ready commercial instrument.
-In particular, full WASAPI streaming, a real MIDI input callback, a complete GUI, a host-loadable
-VST3 wrapper, and broader perceptual validation remain development work.
+The standalone now has an event-driven WASAPI shared-mode renderer with endpoint mix-format
+detection and float/PCM output conversion. It also opens native Windows WinMM MIDI inputs and
+decodes Note On, Note Off, Control Change, and Pitch Bend messages. MIDI and GUI events are
+routed through separate single-producer/single-consumer queues; GUI model updates are handed
+back to the UI thread. The synthesis engine is prepared at the endpoint's actual sample rate
+before the audio thread starts.
+
+Linux/GCC and Windows/MSVC Debug/Release CI builds and smoke tests have passed in recent
+repository runs. CI does not provide a dependable physical audio endpoint, so WASAPI playback,
+device changes, MIDI hardware, and latency still require testing on real Windows hardware.
+
+The project remains an evolving prototype, not a production-ready commercial instrument.
+The Win32 interface is still a prototype, pitch-bend messages are decoded but not yet applied
+to active voices, realtime-safety work remains (including allocations in some voice and
+measurement paths), the VST3 processor/controller is not yet a complete host-loadable plugin,
+and broad perceptual validation is still outstanding.
 
 See `docs/` for architecture, design, and the current development roadmap.
 
