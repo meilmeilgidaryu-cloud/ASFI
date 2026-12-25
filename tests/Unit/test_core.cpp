@@ -765,6 +765,14 @@ int main() {
     serializationSource->keyVelocityTakes[39] = velocityKey;
     serializationSource->micKeyVelocityTakes[
         static_cast<size_t>(MicSlot::Close)][39] = velocityKey;
+    serializationSource->hasMicProfiles = true;
+    serializationSource->defaultMicBlend = {0.7f, 0.2f, 0.1f, 0.0f};
+    serializationSource->micKeys[static_cast<size_t>(MicSlot::Close)][39] =
+        serializationSource->keys[39];
+    serializationSource->micKeys[static_cast<size_t>(MicSlot::Close)][39]
+        .partials.push_back({1.0f, 0.8f, 0.0f, 2.0f, 0.01f, 0.9f});
+    serializationSource->micKeys[static_cast<size_t>(MicSlot::Close)][39]
+        .bodyModes.push_back({2400.0f, 0.2f, 18.0f, 5.0f});
     serializationSource->keys[39].bodyModes =
         {{1500.0f, 0.3f, 22.0f, 4.0f}};
     MicrophoneProfile serializedMic;
@@ -796,6 +804,13 @@ int main() {
     assert(std::abs(serializationLoaded->keyVelocityTakes[39].takes[0].micAzimuthDegrees - 45.0f) < 1e-6f);
     assert(std::abs(serializationLoaded->keyVelocityTakes[39].takes[0].micElevationDegrees + 10.0f) < 1e-6f);
     assert(serializationLoaded->keys[39].bodyModes.size() == 1);
+    assert(serializationLoaded->hasMicProfiles);
+    assert(std::abs(serializationLoaded->defaultMicBlend.close - 0.7f) < 1e-6f);
+    const auto& savedCloseMicKey =
+        serializationLoaded->micKeys[static_cast<size_t>(MicSlot::Close)][39];
+    assert(savedCloseMicKey.partials.size() == 1);
+    assert(savedCloseMicKey.bodyModes.size() == 1);
+    assert(std::abs(savedCloseMicKey.bodyModes[0].frequency - 2400.0f) < 1e-6f);
     assert(serializationLoaded->keyVelocityTakes[39].takes[0].bodyModes.size() == 1);
     assert(serializationLoaded->micKeyVelocityTakes[
         static_cast<size_t>(MicSlot::Close)][39].takes.size() == 2);
