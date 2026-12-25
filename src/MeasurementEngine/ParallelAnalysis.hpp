@@ -91,6 +91,7 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
                             key.residual = analysis.residual;
                             key.attackTime = analysis.attackTime;
                             key.attackDelaySeconds = analysis.onsetDelaySeconds;
+                            key.frequencyBandDecayRates = analysis.frequencyBandDecayRates;
                             key.confidence = analysis.confidence;
                             key.releaseTime = 0.08f + 0.05f *
                                 (1.0f - static_cast<float>(jobs[i].midiNote - 21) / 87.0f);
