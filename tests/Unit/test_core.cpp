@@ -704,6 +704,7 @@ int main() {
     quietTake.measured = true;
     quietTake.bodyModes.push_back({1500.0f, 0.3f, 22.0f, 4.0f});
     velocityKey.takes.push_back(quietTake);
+    velocityKey.midiVelocityMap.resize(127);
     velocityKey.midiVelocityMap[0].push_back(0);
     velocityKey.midiVelocityMap[47].push_back(0);
     VelocityTakeProfile loudTake = quietTake;
@@ -734,6 +735,7 @@ int main() {
     exact64.midiVelocityMin = 64;
     exact64.midiVelocityMax = 64;
     sparseVelocityMap.takes.push_back(exact64);
+    sparseVelocityMap.midiVelocityMap.resize(127);
     sparseVelocityMap.midiVelocityMap[63].push_back(0);
     sparseVelocityMap.midiVelocityMeasured[63] = true;
     VelocityTakeProfile exact96 = exact64;
