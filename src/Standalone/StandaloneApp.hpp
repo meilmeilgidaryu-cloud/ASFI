@@ -248,8 +248,7 @@ public:
                 MeasurementUiMessage message;
                 message.status = "Measurement failed with an unknown error.";
                 message.complete = true;
-                while (!measurementUiQueue_.tryPush(std::move(message)))
-                    std::this_thread::yield();
+                measurementUiQueue_.tryPush(std::move(message));
             }
             measuring_.store(false, std::memory_order_release);
         });
