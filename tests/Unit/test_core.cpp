@@ -141,6 +141,32 @@ int main() {
     manager.allNotesOff();
     assert(manager.activeVoices() == 0);
 
+    // Sustain pedal holds released voices, and lifting it releases only those
+    // voices. Re-triggering the same pitch while the pedal is down must not
+    // accidentally keep an older released voice alive.
+    manager.setSustainPedal(1.0f);
+    NoteOnEvent sustainedOn;
+    sustainedOn.midiNote = 60;
+    sustainedOn.velocity = 0.8f;
+    manager.noteOn(sustainedOn);
+    NoteOffEvent sustainedOff;
+    sustainedOff.midiNote = 60;
+    sustainedOff.releaseVelocity = 0.35f;
+    manager.noteOff(sustainedOff);
+    assert(manager.activeVoices() == 1);
+
+    manager.noteOn(sustainedOn); // New physical press of the same MIDI key.
+    assert(manager.activeVoices() == 2);
+    manager.setSustainPedal(0.0f); // Release the older pedal-held voice only.
+    for (int block = 0; block < 80 && manager.activeVoices() > 1; ++block)
+        manager.processBlock(left.data(), right.data(), 128);
+    assert(manager.activeVoices() == 1);
+
+    manager.noteOff(sustainedOff); // The re-triggered key now releases normally.
+    for (int block = 0; block < 80 && manager.activeVoices() > 0; ++block)
+        manager.processBlock(left.data(), right.data(), 128);
+    assert(manager.activeVoices() == 0);
+
     // Host-independent VST engine adapter: variable and oversized host blocks,
     // mono downmix, parameter updates, note dispatch and serialized state.
     PluginProcessor coldPluginEngine;
