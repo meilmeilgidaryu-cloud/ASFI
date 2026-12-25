@@ -844,6 +844,9 @@ void SampleFreeSynthEditorView::setParameterFromX(
     const double value = std::clamp(
         static_cast<double>(x - found->area.left) / width, 0.0, 1.0);
     controller_->performEdit(id, value);
+    // Update the editor's local controller cache immediately. This is a GUI
+    // refresh only; performEdit above is the single host-automation notification.
+    controller_->setParamNormalized(id, value);
     if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
