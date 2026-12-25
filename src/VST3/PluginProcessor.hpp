@@ -55,14 +55,14 @@ public:
         float* left = outputs[0];
         const bool hasStereoOutput =
             numChannels > 1 && outputs[1] && outputs[1] != left;
-        float* right = hasStereoOutput ? outputs[1] : scratchRight_.data();
 
         int offset = 0;
         while (offset < numSamples) {
             const int blockFrames = std::min<int>(
                 static_cast<int>(VoiceManager::kMaxBlock), numSamples - offset);
             float* blockLeft = left + offset;
-            float* blockRight = right + offset;
+            float* blockRight = hasStereoOutput
+                ? outputs[1] + offset : scratchRight_.data();
 
             voiceManager_.processBlock(blockLeft, blockRight,
                                        static_cast<size_t>(blockFrames));
