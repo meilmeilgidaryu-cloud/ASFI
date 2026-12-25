@@ -764,11 +764,12 @@ int main() {
         std::ofstream out(layeredSfzPath, std::ios::app);
         assert(out.good());
         out << "<group> group=19\n"
-               "<region> sample=\"Grand Piano/Sample C4 vel64 close.wav\" key=60\n";
+               "<region> sample=\"Grand Piano/Sample C4 vel64 close.wav\" key=60\n"
+               "<region> sample=\"Grand Piano/Sample C4 vel64 close.wav\" key=61\n";
     }
     const auto layeredRegions =
         SfzParser::parse(layeredSfzPath.string(), sfzDir.string());
-    assert(layeredRegions.size() == 5);
+    assert(layeredRegions.size() == 6);
     assert(layeredRegions[0].midiNote == 60);
     assert(layeredRegions[0].groupId == 17);
     assert(layeredRegions[0].roundRobin == 2);
@@ -803,6 +804,10 @@ int main() {
                     64.0f / 127.0f) < 1.0e-4f);
     assert(mergedRegions[0].hasExplicitVelocityMapping);
     assert(std::abs(mergedRegions[0].velocityMin - 20.0f / 127.0f) < 1.0e-6f);
+    assert(mergedRegions[5].midiNote == 61);
+    assert(mergedRegions[5].hasVelocityMapping);
+    assert(!mergedRegions[5].hasExplicitVelocityMapping);
+    assert(mergedRegions[5].mic == KontaktMicPosition::Close);
     const auto discoveredSfz = SfzParser::findSfzFiles(wavTestDir.string());
     assert(discoveredSfz.size() == 2);
     std::filesystem::remove_all(wavTestDir);
