@@ -345,6 +345,11 @@ struct SampleEventProfile {
     std::string sourcePath;
     AcousticEventProfile audioFeatures;
     bool hasAudioFeatures = false;
+    float stereoPan = 0.0f;
+    float stereoWidth = 0.0f;
+    float interChannelDelayMs = 0.0f;
+    float channelCorrelation = 0.0f;
+    bool hasStereoFeatures = false;
     bool hasTonalFeatures = false;
     KeyProfile tonalFeatures;
 };
