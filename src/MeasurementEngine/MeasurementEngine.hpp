@@ -18,6 +18,7 @@
 #include <set>
 #include <stdexcept>
 #include <thread>
+#include <tuple>
 
 namespace sfs {
 
@@ -58,6 +59,7 @@ public:
         key.decay = result.decay;
         key.residual = result.residual;
         key.attackTime = result.attackTime;
+        key.attackDelaySeconds = result.onsetDelaySeconds;
         key.confidence = result.confidence;
         key.releaseTime = 0.08f + 0.05f * (1.0f - static_cast<float>(midiNote - 21) / 87.0f);
         key.keyOffNoiseGain = 0.03f + 0.02f * result.percussiveEnergy;
@@ -219,6 +221,79 @@ public:
             p.hasLearnedNoise = true;
         }
 
+        // Keep every non-sustain event as an independent measurement record.
+        // The source audio is analyzed to features only; PCM is not retained.
+        const auto eventTypeFor = [](const KontaktSampleRef& sample) {
+            if (sample.articulation == KontaktArticulation::Release)
+                return SampleEventType::NoteRelease;
+            if (sample.articulation == KontaktArticulation::Pedal)
+                return SampleEventType::SustainPedal;
+            if (sample.articulation == KontaktArticulation::SoftPedal)
+                return SampleEventType::SoftPedal;
+            if (sample.articulation == KontaktArticulation::Staccato)
+                return SampleEventType::Staccato;
+            if (sample.articulation == KontaktArticulation::Harmonic)
+                return SampleEventType::Harmonic;
+            if (sample.articulation == KontaktArticulation::Noise) {
+                std::string label = sample.rawName;
+                for (char& c : label)
+                    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (label.find("hammer") != std::string::npos ||
+                    label.find("knock") != std::string::npos)
+                    return SampleEventType::HammerAction;
+                if (label.find("damper") != std::string::npos)
+                    return SampleEventType::DamperAction;
+                if (label.find("pedal") != std::string::npos ||
+                    label.find("sustain") != std::string::npos)
+                    return SampleEventType::SustainPedal;
+                return SampleEventType::MechanicalNoise;
+            }
+            return SampleEventType::Unknown;
+        };
+        const auto toMidiVelocity = [](float normalized) {
+            const int value = static_cast<int>(
+                std::lround(clamp(normalized, 0.0f, 1.0f) * 127.0f));
+            return static_cast<uint8_t>(std::clamp(value, 1, 127));
+        };
+        std::map<std::tuple<int, int, int>, uint16_t> eventTakeCounters;
+        for (const auto& sample : allSamples) {
+            if (cancellationRequested())
+                throw std::runtime_error("Measurement cancelled");
+            const SampleEventType eventType = eventTypeFor(sample);
+            if (eventType == SampleEventType::Unknown)
+                continue;
+
+            SampleEventProfile event;
+            event.eventType = eventType;
+            event.midiNote = static_cast<int16_t>(sample.midiNote);
+            event.velocityMin = sample.hasVelocityMapping
+                ? toMidiVelocity(sample.velocityMin) : 1;
+            event.velocityMax = sample.hasVelocityMapping
+                ? toMidiVelocity(sample.velocityMax) : 127;
+            if (event.velocityMax < event.velocityMin)
+                std::swap(event.velocityMin, event.velocityMax);
+            event.measuredVelocity = sample.hasVelocityMapping
+                ? toMidiVelocity(0.5f * (sample.velocityMin + sample.velocityMax))
+                : 0;
+            event.hasExplicitVelocityMapping = sample.hasVelocityMapping;
+            const auto eventKey = std::make_tuple(
+                static_cast<int>(eventType), sample.midiNote,
+                static_cast<int>(event.measuredVelocity));
+            event.takeIndex = eventTakeCounters[eventKey]++;
+            event.roundRobinIndex = static_cast<uint16_t>(
+                std::clamp(sample.roundRobin, 0, 65535));
+            event.groupId = static_cast<uint32_t>(
+                std::max(sample.groupId, 0));
+            event.sourcePath = sample.path;
+            event.audioFeatures = learnNoiseFromSamples(
+                std::vector<KontaktSampleRef>{sample});
+            p.eventProfiles.push_back(std::move(event));
+        }
+        if (!p.eventProfiles.empty()) {
+            report("Retained event measurements: " +
+                   std::to_string(p.eventProfiles.size()));
+        }
+
         // Group sustain samples by note AND mic
         // map: midi -> micSlot -> samples
         std::map<int, std::map<MicSlot, std::vector<KontaktSampleRef>>> byNoteMic;
@@ -238,6 +313,7 @@ public:
         // ---- Parallel analysis jobs ----
         std::vector<ParallelNoteJob> jobs;
         jobs.reserve(256);
+        std::map<std::tuple<int, int, int>, uint16_t> takeCounters;
         for (auto& [midi, mics] : byNoteMic) {
             for (auto& [slot, vec] : mics) {
                 KontaktMapper::normalizeVelocityLayers(vec);
@@ -247,6 +323,26 @@ public:
                     j.mic = slot;
                     j.path = ref.path;
                     j.velocityCenter = 0.5f * (ref.velocityMin + ref.velocityMax);
+                    j.velocityMin = ref.hasVelocityMapping
+                        ? toMidiVelocity(ref.velocityMin) : 1;
+                    j.velocityMax = ref.hasVelocityMapping
+                        ? toMidiVelocity(ref.velocityMax) : 127;
+                    if (j.velocityMax < j.velocityMin)
+                        std::swap(j.velocityMin, j.velocityMax);
+                    j.measuredVelocity = ref.hasVelocityMapping
+                        ? toMidiVelocity(j.velocityCenter) : 64;
+                    j.measuredVelocity = static_cast<uint8_t>(std::clamp(
+                        static_cast<int>(j.measuredVelocity),
+                        static_cast<int>(j.velocityMin),
+                        static_cast<int>(j.velocityMax)));
+                    j.hasExplicitVelocityMapping = ref.hasVelocityMapping;
+                    j.roundRobinIndex = static_cast<uint16_t>(
+                        std::clamp(ref.roundRobin, 0, 65535));
+                    j.groupId = static_cast<uint32_t>(std::max(ref.groupId, 0));
+                    const auto takeKey = std::make_tuple(
+                        midi, static_cast<int>(slot),
+                        static_cast<int>(j.measuredVelocity));
+                    j.takeIndex = takeCounters[takeKey]++;
                     jobs.push_back(std::move(j));
                 }
             }
@@ -283,6 +379,26 @@ public:
 
         for (auto& r : results) {
             if (!r.ok) continue;
+
+            // Preserve each measured take at its actual MIDI velocity instead
+            // of reducing all layers/takes to the legacy per-key summary.
+            const int takeKeyIndex = r.midiNote - p.lowestMidiNote;
+            if (takeKeyIndex >= 0 && takeKeyIndex < p.numKeys) {
+                VelocityTakeProfile take;
+                take.velocityMin = r.velocityMin;
+                take.velocityMax = r.velocityMax;
+                take.measuredVelocity = r.measuredVelocity;
+                take.hasExplicitVelocityMapping = r.hasExplicitVelocityMapping;
+                take.takeIndex = r.takeIndex;
+                take.roundRobinIndex = r.roundRobinIndex;
+                take.groupId = r.groupId;
+                take.microphone = r.mic;
+                take.sourcePath = r.sourcePath;
+                take.parameters = r.key;
+                p.velocityTakes[static_cast<size_t>(takeKeyIndex)].push_back(
+                    std::move(take));
+            }
+
             auto& cur = bestPerNoteMic[r.midiNote][r.mic];
             auto& sc = scorePer[r.midiNote][r.mic];
             auto& lc = layerCount[r.midiNote][r.mic];
@@ -358,6 +474,23 @@ public:
                 "The selected library was scanned, but no valid note analyses could be produced.");
         }
         p.overallConfidence = confSum / static_cast<float>(confCount);
+        size_t retainedTakeCount = 0;
+        for (auto& keyTakes : p.velocityTakes) {
+            std::sort(keyTakes.begin(), keyTakes.end(),
+                [](const VelocityTakeProfile& a, const VelocityTakeProfile& b) {
+                    if (a.measuredVelocity != b.measuredVelocity)
+                        return a.measuredVelocity < b.measuredVelocity;
+                    if (a.microphone != b.microphone)
+                        return static_cast<int>(a.microphone) <
+                               static_cast<int>(b.microphone);
+                    if (a.roundRobinIndex != b.roundRobinIndex)
+                        return a.roundRobinIndex < b.roundRobinIndex;
+                    return a.takeIndex < b.takeIndex;
+                });
+            retainedTakeCount += keyTakes.size();
+        }
+        report("Retained independent velocity takes: " +
+               std::to_string(retainedTakeCount));
 
         // Auto default blend based on which mics exist
         bool hasClose = false, hasRoom = false, hasPlayer = false, hasAmb = false;
