@@ -27,7 +27,7 @@ bool readControllerState(
     Steinberg::IBStream* state,
     std::array<float, 13>& values) {
     values = kControllerParameterDefaults;
-    Steinberg::IBStreamer streamer(state, Steinberg::IBStreamer::kLittleEndian);
+    Steinberg::IBStreamer streamer(state, kLittleEndian);
     for (size_t index = 0; index < 4; ++index) {
         if (!streamer.readFloat(values[index]) || !std::isfinite(values[index]))
             return false;
