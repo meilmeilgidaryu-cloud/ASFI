@@ -326,6 +326,11 @@ DWORD WINAPI WasapiDevice::audioThreadProc(LPVOID param) {
 }
 
 void WasapiDevice::audioThreadFunc() {
+    const HRESULT comHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const bool shouldUninitialize = SUCCEEDED(comHr);
+    if (FAILED(comHr) && comHr != RPC_E_CHANGED_MODE)
+        return;
+
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
 
     const size_t capacity = std::max<size_t>(bufferFrameCount_, 256);
@@ -445,6 +450,9 @@ void WasapiDevice::audioThreadFunc() {
 
         renderClient_->ReleaseBuffer(framesAvailable, 0);
     }
+
+    if (shouldUninitialize)
+        CoUninitialize();
 }
 #endif
 
