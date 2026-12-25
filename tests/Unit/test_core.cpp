@@ -77,6 +77,16 @@ int main() {
     assert(receivedCc == 1);
     assert(std::abs(receivedBend - 1.25f) < 1e-6f);
 
+    // Resonator pitch-bend retuning preserves the stored baseline frequency.
+    ResonatorSoA pitchResonator;
+    pitchResonator.setup(0, 440.0f, 1.0f, 1.0f, 48000.0f);
+    pitchResonator.count = 1;
+    const float unbentCos = pitchResonator.cosW[0];
+    pitchResonator.setFrequencyRatio(centsToRatio(100.0f));
+    assert(std::abs(pitchResonator.cosW[0] - unbentCos) > 1e-4f);
+    pitchResonator.setFrequencyRatio(1.0f);
+    assert(std::abs(pitchResonator.cosW[0] - unbentCos) < 1e-6f);
+
     // VoiceManager smoke test: the voice must retain a stable KeyProfile after noteOn.
     VoiceManager manager;
     manager.prepare(48000.0f, 16);
