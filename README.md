@@ -94,7 +94,7 @@ extensions case-insensitively. FLAC decoding uses the pinned single-header dr_fl
 implementation under its included Unlicense/MIT-0 terms.
 
 The SFZ measurement mapper accepts multiple opcodes and section tags on one line,
-quoted sample paths containing spaces, and inherited <control>/<global>/<group>
+quoted sample paths containing spaces, and inherited `<control>`, `<global>`, and `<group>`
 settings for sample paths, velocity layers, group IDs, and articulation. It also
 uses the center of a lokey/hikey range when no explicit key center is provided.
 This is a measurement-oriented SFZ subset, not a complete SFZ virtual machine:
