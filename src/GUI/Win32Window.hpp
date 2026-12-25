@@ -308,7 +308,16 @@ private:
             browseInfo.lpszTitle = L"Select a sample library folder";
             browseInfo.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE |
                                  BIF_EDITBOX | BIF_VALIDATE;
-            PIDLIST_ABSOLUTE selected = SHBrowseForFolderW(&browseInfo);
+
+            // WASAPI setup may have already initialized this UI thread as MTA;
+            // offline mode may have no COM apartment at all. Balance only a
+            // successful initialization, and allow an existing COM mode.
+            const HRESULT comResult =
+                CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+            const bool uninitializeCom = SUCCEEDED(comResult);
+            PIDLIST_ABSOLUTE selected = nullptr;
+            if (SUCCEEDED(comResult) || comResult == RPC_E_CHANGED_MODE)
+                selected = SHBrowseForFolderW(&browseInfo);
             if (selected) {
                 wchar_t selectedPath[MAX_PATH]{};
                 if (SHGetPathFromIDListW(selected, selectedPath)) {
@@ -333,6 +342,8 @@ private:
                 }
                 CoTaskMemFree(selected);
             }
+            if (uninitializeCom)
+                CoUninitialize();
             requestRedraw();
             return;
         }
