@@ -18,6 +18,7 @@ namespace sfs {
 struct ParallelNoteJob {
     int midiNote = 60;
     MicSlot mic = MicSlot::Close;
+    bool hasMicrophoneMapping = false;
     std::string path;
     float velocityCenter = 0.75f;
     uint8_t velocityMin = 1;
@@ -33,6 +34,7 @@ struct ParallelNoteJob {
 struct ParallelNoteResult {
     int midiNote = 60;
     MicSlot mic = MicSlot::Close;
+    bool hasMicrophoneMapping = false;
     KeyProfile key;
     uint8_t velocityMin = 1;
     uint8_t velocityMax = 127;
@@ -64,6 +66,7 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
                 ParallelNoteResult result;
                 result.midiNote = jobs[i].midiNote;
                 result.mic = jobs[i].mic;
+                result.hasMicrophoneMapping = jobs[i].hasMicrophoneMapping;
                 result.velocityMin = jobs[i].velocityMin;
                 result.velocityMax = jobs[i].velocityMax;
                 result.measuredVelocity = jobs[i].measuredVelocity;
