@@ -211,6 +211,7 @@ public:
                 key.midiVelocityMap[static_cast<size_t>(velocity - 1)];
             if (std::find(indices.begin(), indices.end(), index) == indices.end())
                 indices.push_back(index);
+            key.midiVelocityMeasured[static_cast<size_t>(velocity - 1)] = true;
         }
     }
 
@@ -628,6 +629,15 @@ public:
             appendVelocityTake(p.micKeyVelocityTakes[micIndex][keyIndex],
                                result.take);
             appendVelocityTake(p.keyVelocityTakes[keyIndex], result.take);
+        }
+        // Explicit sample mappings cover their integer MIDI range. Any holes
+        // resolve to the nearest measured layer, while the measured flags stay
+        // false so downstream tools can distinguish fallback from coverage.
+        for (auto& takeSet : p.keyVelocityTakes)
+            takeSet.completeMissingVelocities();
+        for (auto& micTakes : p.micKeyVelocityTakes) {
+            for (auto& takeSet : micTakes)
+                takeSet.completeMissingVelocities();
         }
 
         // Publish measured microphone geometry and relative response. Only
