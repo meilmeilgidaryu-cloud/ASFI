@@ -447,9 +447,11 @@ public:
                         : (!ref.micType.empty() ? ref.micType
                                                 : micSlotName(slot));
                     j.explicitMicDelayMs = ref.explicitMicDelayMs;
-                    j.velocityCenter = 0.5f *
-                        static_cast<float>(j.midiVelocityMin + j.midiVelocityMax) /
-                        127.0f;
+                    j.velocityCenter = j.velocityRangeKnown
+                        ? 0.5f * static_cast<float>(
+                            j.midiVelocityMin + j.midiVelocityMax) / 127.0f
+                        : clamp(0.5f * (ref.velocityMin + ref.velocityMax),
+                                0.0f, 1.0f);
                     jobs.push_back(std::move(j));
                 }
             }
