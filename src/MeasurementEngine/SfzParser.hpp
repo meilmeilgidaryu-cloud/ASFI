@@ -193,6 +193,48 @@ public:
                 ref.micType = get("mic_type");
                 ref.micPositionName = get("mic_position");
                 ref.micOrientation = get("mic_orientation");
+                const auto parseAngle = [&](const char* opcode,
+                                            const char* suffix,
+                                            float minimum,
+                                            float maximum,
+                                            float& destination) {
+                    std::string value = trim(get(opcode));
+                    if (value.empty())
+                        return false;
+                    if (value.size() >= std::char_traits<char>::length(suffix) &&
+                        lower(value.substr(value.size() -
+                            std::char_traits<char>::length(suffix))) == suffix) {
+                        value.resize(value.size() -
+                            std::char_traits<char>::length(suffix));
+                    }
+                    try {
+                        size_t consumed = 0;
+                        const float angle = std::stof(value, &consumed);
+                        if (consumed != value.size() || !std::isfinite(angle) ||
+                            angle < minimum || angle > maximum)
+                            return false;
+                        destination = angle;
+                        return true;
+                    } catch (...) {
+                        return false;
+                    }
+                };
+                const bool explicitAzimuth =
+                    parseAngle("mic_azimuth_deg", "deg", -360.0f, 360.0f,
+                               ref.micAzimuthDegrees) ||
+                    parseAngle("mic_azimuth", "deg", -360.0f, 360.0f,
+                               ref.micAzimuthDegrees) ||
+                    parseAngle("mic_az", "deg", -360.0f, 360.0f,
+                               ref.micAzimuthDegrees);
+                const bool explicitElevation =
+                    parseAngle("mic_elevation_deg", "deg", -90.0f, 90.0f,
+                               ref.micElevationDegrees) ||
+                    parseAngle("mic_elevation", "deg", -90.0f, 90.0f,
+                               ref.micElevationDegrees) ||
+                    parseAngle("mic_elev", "deg", -90.0f, 90.0f,
+                               ref.micElevationDegrees);
+                ref.micDirectionMeasured =
+                    explicitAzimuth || explicitElevation;
                 int distanceMillimeters = -1;
                 if (parseInteger(get("mic_distance_mm"), distanceMillimeters) &&
                     distanceMillimeters > 0 && distanceMillimeters <= 100000) {
@@ -213,7 +255,8 @@ public:
                     get("mic") + " " + get("mic_name") + " " +
                     get("mic_type") + " " + get("mic_position") + " " +
                     get("mic_orientation") + " micdelay=" + get("mic_delay") +
-                    " " + sampleName;
+                    " azimuth=" + get("mic_azimuth_deg") + "deg elevation=" +
+                    get("mic_elevation_deg") + "deg " + sampleName;
                 KontaktMapper::inferMicMetadata(ref, micContext);
 
                 const std::string trigger = lower(get("trigger"));
