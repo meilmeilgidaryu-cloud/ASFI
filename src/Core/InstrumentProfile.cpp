@@ -227,8 +227,12 @@ bool saveInstrumentProfile(const InstrumentProfile& profile,
                 writePod(takeIndex);
             }
         }
-        for (const bool measured : takeSet.midiVelocityMeasured)
+        for (size_t velocityIndex = 0; velocityIndex < 127; ++velocityIndex) {
+            const uint8_t measured =
+                takeSet.midiVelocityMeasured.size() == 127
+                    ? takeSet.midiVelocityMeasured[velocityIndex] : 0;
             writePod(measured);
+        }
         return out.good();
     };
 
@@ -331,7 +335,7 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
     const auto clearTakeSet = [](KeyVelocityTakes& takeSet) {
         takeSet.takes.clear();
         takeSet.midiVelocityMap.clear();
-        takeSet.midiVelocityMeasured.fill(false);
+        takeSet.midiVelocityMeasured.clear();
     };
     for (auto& takeSet : profile.keyVelocityTakes)
         clearTakeSet(takeSet);
@@ -516,10 +520,16 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
             } else {
                 takeSet.midiVelocityMap.clear();
             }
-            for (auto& measured : takeSet.midiVelocityMeasured) {
+            std::vector<uint8_t> measuredFlags(127, 0);
+            for (auto& measured : measuredFlags) {
                 if (!readPod(measured))
                     return false;
             }
+            if (std::any_of(measuredFlags.begin(), measuredFlags.end(),
+                            [](uint8_t measured) { return measured != 0; }))
+                takeSet.midiVelocityMeasured = std::move(measuredFlags);
+            else
+                takeSet.midiVelocityMeasured.clear();
             return in.good();
         };
 
