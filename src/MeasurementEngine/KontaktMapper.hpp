@@ -6,9 +6,10 @@
 #include <vector>
 #include <map>
 #include <set>
-#include <regex>
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
+#include <iterator>
 
 namespace sfs {
 
