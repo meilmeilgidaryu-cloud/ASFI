@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.24)
+cmake_minimum_required(VERSION 3.25)
 project(SampleFreeSynth VERSION 0.1.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -6,6 +6,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 option(SFS_BUILD_STANDALONE "Build Standalone" ON)
 option(SFS_ENABLE_AVX2 "AVX2" ON)
 option(SFS_BUILD_TESTS "Build unit tests" ON)
+option(SFS_BUILD_VST3 "Build the host-loadable VST3 instrument" OFF)
+set(SFS_VST3_SDK_ROOT "" CACHE PATH "Path to a local Steinberg VST3 SDK 3.8.1 checkout")
 
 if(MSVC)
     add_compile_options(/W4 /permissive- /Zc:__cplusplus /MP)
@@ -96,6 +98,63 @@ if(SFS_ENABLE_AVX512)
     target_compile_options(sfs_core PUBLIC -mavx512f -mfma)
   endif()
   target_compile_definitions(sfs_core PUBLIC SFS_ENABLE_AVX512=1)
+endif()
+
+if(SFS_BUILD_VST3)
+    # Steinberg VST3 SDK 3.8.1 (MIT), pinned to an immutable upstream commit.
+    # Set SFS_VST3_SDK_ROOT to use a preinstalled recursive SDK checkout.
+    set(SMTG_ENABLE_VST3_PLUGIN_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(SMTG_ENABLE_VST3_HOSTING_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(SMTG_ENABLE_VSTGUI_SUPPORT OFF CACHE BOOL "" FORCE)
+    set(SMTG_CREATE_PLUGIN_LINK OFF CACHE BOOL "" FORCE)
+    set(SMTG_RUN_VST_VALIDATOR OFF CACHE BOOL "" FORCE)
+
+    if(SFS_VST3_SDK_ROOT)
+        if(NOT EXISTS "${SFS_VST3_SDK_ROOT}/CMakeLists.txt")
+            message(FATAL_ERROR "SFS_VST3_SDK_ROOT does not contain the VST3 SDK CMakeLists.txt")
+        endif()
+        add_subdirectory("${SFS_VST3_SDK_ROOT}"
+                         "${CMAKE_BINARY_DIR}/vst3sdk" EXCLUDE_FROM_ALL)
+    else()
+        include(FetchContent)
+        FetchContent_Declare(vst3sdk
+            GIT_REPOSITORY https://github.com/steinbergmedia/vst3sdk.git
+            GIT_TAG 3cdf9ca5d1f5b1b21e0a86832aa4abe55607bd96
+            GIT_SUBMODULES_RECURSE TRUE
+        )
+        FetchContent_GetProperties(vst3sdk)
+        if(NOT vst3sdk_POPULATED)
+            FetchContent_Populate(vst3sdk)
+            add_subdirectory("${vst3sdk_SOURCE_DIR}"
+                             "${vst3sdk_BINARY_DIR}" EXCLUDE_FROM_ALL)
+        endif()
+    endif()
+
+    smtg_enable_vst3_sdk()
+
+    set_target_properties(sfs_core sfs_dsp sfs_synthesis sfs_voice
+        PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+    smtg_add_vst3plugin(SampleFreeSynth_VST3
+        src/VST3/version.h
+        src/VST3/PluginCIDs.hpp
+        src/VST3/PluginProcessor.hpp
+        src/VST3/SampleFreeSynthProcessor.hpp
+        src/VST3/SampleFreeSynthProcessor.cpp
+        src/VST3/SampleFreeSynthController.hpp
+        src/VST3/SampleFreeSynthController.cpp
+        src/VST3/SampleFreeSynthEntry.cpp
+    )
+    target_include_directories(SampleFreeSynth_VST3 PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(SampleFreeSynth_VST3 PRIVATE
+        sdk sfs_voice sfs_synthesis sfs_dsp sfs_core)
+    smtg_target_configure_version_file(SampleFreeSynth_VST3)
+
+    if(WIN32)
+        target_sources(SampleFreeSynth_VST3 PRIVATE
+            src/VST3/resource/win32resource.rc)
+    endif()
 endif()
 
 if(SFS_BUILD_TESTS)
