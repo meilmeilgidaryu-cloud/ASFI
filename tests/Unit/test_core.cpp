@@ -543,6 +543,45 @@ int main() {
     assert(std::abs(layeredRegions[2].velocityMax - 80.0f / 127.0f) < 1e-6f);
     const auto discoveredSfz = SfzParser::findSfzFiles(wavTestDir.string());
     assert(discoveredSfz.size() == 2);
+
+    // Filename-mapped Take layers preserve the note token ahead of velocity,
+    // RR and microphone numbers in the same filename.
+    const auto namedTakeDir = wavTestDir / "named-takes";
+    std::filesystem::create_directories(namedTakeDir);
+    for (const char* filename : {
+             "C4_vel64_RR1_Neumann_Close_dist25cm.wav",
+             "C4_vel96_RR2_Neumann_Close_dist25cm.wav",
+             "C4_velocity20-100_RR3_DPA_Room_cardioid.wav"}) {
+        std::ofstream out(namedTakeDir / filename, std::ios::binary);
+        out.write("fixture", 7);
+        assert(out.good());
+    }
+    const auto namedTakes = KontaktMapper::scanLibrary(namedTakeDir.string());
+    assert(namedTakes.size() == 3);
+    for (const auto& take : namedTakes)
+        assert(take.midiNote == 60);
+    const auto exactVelocityTake = std::find_if(
+        namedTakes.begin(), namedTakes.end(),
+        [](const KontaktSampleRef& take) {
+            return take.midiVelocityMin == 64 && take.midiVelocityMax == 64;
+        });
+    assert(exactVelocityTake != namedTakes.end());
+    assert(exactVelocityTake->velocityRangeKnown);
+    assert(exactVelocityTake->roundRobin == 1);
+    assert(exactVelocityTake->micType == "neumann");
+    assert(exactVelocityTake->micPositionName == "Close");
+    assert(std::abs(exactVelocityTake->micDistanceMeters - 0.25f) < 1e-6f);
+    const auto rangeTake = std::find_if(
+        namedTakes.begin(), namedTakes.end(),
+        [](const KontaktSampleRef& take) {
+            return take.midiVelocityMin == 20 && take.midiVelocityMax == 100;
+        });
+    assert(rangeTake != namedTakes.end());
+    assert(rangeTake->roundRobin == 3);
+    assert(rangeTake->micType == "dpa");
+    assert(rangeTake->micPositionName == "Room");
+    assert(exactVelocityTake->takeId != rangeTake->takeId);
+
     std::filesystem::remove_all(wavTestDir);
     shutdownMediaFoundation();
     reportTestStage("completed: expanded audio formats, Media Foundation fallback and SFZ fixtures");
