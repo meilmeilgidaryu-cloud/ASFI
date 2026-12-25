@@ -23,6 +23,7 @@ public:
         NoiseStatistics residual;
         float attackTime = 0.005f;
         float onsetDelaySeconds = 0.0f;
+        std::array<float, 8> frequencyBandDecayRates{};
         float percussiveEnergy = 0.0f;
         float harmonicEnergy = 0.0f;
     };
@@ -108,6 +109,62 @@ public:
             for (float v : fr) pEnergy += v * v;
         result.harmonicEnergy = hEnergy;
         result.percussiveEnergy = pEnergy;
+
+        // Estimate independent decay slopes for eight CQT frequency bands.
+        // Each rate is fitted after that band's peak, avoiding attack frames.
+        if (!hpss.harmonic.empty() && !hpss.harmonic.front().empty()) {
+            const size_t frameCount = hpss.harmonic.size();
+            const size_t binCount = hpss.harmonic.front().size();
+            std::array<std::vector<float>, 8> bandEnvelopes;
+            for (auto& band : bandEnvelopes)
+                band.assign(frameCount, 0.0f);
+            for (size_t frame = 0; frame < frameCount; ++frame) {
+                const auto& values = hpss.harmonic[frame];
+                for (size_t bin = 0; bin < std::min(binCount, values.size()); ++bin) {
+                    const size_t band = std::min<size_t>(7, bin * 8 / binCount);
+                    bandEnvelopes[band][frame] += values[bin] * values[bin];
+                }
+            }
+            const float secondsPerFrame = static_cast<float>(cqt.hopSize()) /
+                                          std::max(sampleRate, 1.0f);
+            for (size_t band = 0; band < bandEnvelopes.size(); ++band) {
+                auto& values = bandEnvelopes[band];
+                for (float& value : values)
+                    value = std::sqrt(std::max(0.0f, value));
+                const auto peakIt = std::max_element(values.begin(), values.end());
+                const float peakValue = peakIt == values.end() ? 0.0f : *peakIt;
+                if (!std::isfinite(peakValue) || peakValue < 1.0e-8f)
+                    continue;
+                const size_t firstFrame =
+                    static_cast<size_t>(peakIt - values.begin());
+                double sumX = 0.0, sumY = 0.0, sumXX = 0.0, sumXY = 0.0;
+                size_t count = 0;
+                for (size_t frame = firstFrame; frame < frameCount; ++frame) {
+                    const float amplitude = values[frame];
+                    if (!std::isfinite(amplitude) ||
+                        amplitude < peakValue * 0.01f)
+                        continue;
+                    const double time = static_cast<double>(
+                        frame - firstFrame) * secondsPerFrame;
+                    const double logAmplitude = std::log(
+                        std::max(static_cast<double>(amplitude), 1.0e-12));
+                    sumX += time;
+                    sumY += logAmplitude;
+                    sumXX += time * time;
+                    sumXY += time * logAmplitude;
+                    ++count;
+                }
+                const double denominator =
+                    static_cast<double>(count) * sumXX - sumX * sumX;
+                if (count >= 3 && std::abs(denominator) > 1.0e-12) {
+                    const double slope =
+                        (static_cast<double>(count) * sumXY - sumX * sumY) /
+                        denominator;
+                    result.frequencyBandDecayRates[band] = clamp(
+                        static_cast<float>(-slope), 0.0f, 100.0f);
+                }
+            }
+        }
 
         // 4. Peak picking on harmonic spectrogram
         auto tracked = PartialTracker::track(hpss.harmonic, cqt.frequencies(), expectedF0, sampleRate);
