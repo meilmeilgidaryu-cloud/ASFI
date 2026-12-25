@@ -7,119 +7,354 @@
 namespace sfs {
 
 static constexpr uint32_t kProfileMagic = 0x53465350; // "SFSP"
-static constexpr uint32_t kProfileFormatVersion = 1;
+static constexpr uint32_t kProfileFormatVersion = 2;
+static constexpr uint32_t kMaximumProfileStringBytes = 1u << 20;
+static constexpr uint32_t kMaximumVelocityTakesPerKey = 16384;
+static constexpr uint32_t kMaximumMicrophoneProfiles = 128;
 
-bool saveInstrumentProfile(const InstrumentProfile& profile, const std::string& path) {
+bool saveInstrumentProfile(const InstrumentProfile& profile,
+                           const std::string& path) {
     std::ofstream out(path, std::ios::binary);
-    if (!out) return false;
+    if (!out)
+        return false;
 
-    uint32_t magic = kProfileMagic;
-    uint32_t ver = kProfileFormatVersion;
-    out.write(reinterpret_cast<const char*>(&magic), sizeof(magic));
-    out.write(reinterpret_cast<const char*>(&ver), sizeof(ver));
-
-    auto writeString = [&](const std::string& s) {
-        uint32_t len = static_cast<uint32_t>(s.size());
-        out.write(reinterpret_cast<const char*>(&len), sizeof(len));
-        if (len > 0) out.write(s.data(), len);
+    const auto writePod = [&](const auto& value) {
+        out.write(reinterpret_cast<const char*>(&value), sizeof(value));
+    };
+    const auto writeString = [&](const std::string& value) {
+        if (value.size() > kMaximumProfileStringBytes)
+            return false;
+        const uint32_t length = static_cast<uint32_t>(value.size());
+        writePod(length);
+        if (length != 0)
+            out.write(value.data(), static_cast<std::streamsize>(length));
+        return out.good();
     };
 
-    writeString(profile.name);
-    writeString(profile.manufacturer);
-    writeString(profile.model);
-    writeString(profile.measurementEngineVersion);
-    writeString(profile.formatVersion);
+    const uint32_t magic = kProfileMagic;
+    const uint32_t version = kProfileFormatVersion;
+    writePod(magic);
+    writePod(version);
 
-    out.write(reinterpret_cast<const char*>(&profile.profileId), sizeof(profile.profileId));
-    out.write(reinterpret_cast<const char*>(&profile.sampleRateUsed), sizeof(profile.sampleRateUsed));
-    out.write(reinterpret_cast<const char*>(&profile.numKeys), sizeof(profile.numKeys));
-    out.write(reinterpret_cast<const char*>(&profile.lowestMidiNote), sizeof(profile.lowestMidiNote));
-    out.write(reinterpret_cast<const char*>(&profile.overallConfidence), sizeof(profile.overallConfidence));
-    out.write(reinterpret_cast<const char*>(&profile.isValidated), sizeof(profile.isValidated));
+    if (!writeString(profile.name) ||
+        !writeString(profile.manufacturer) ||
+        !writeString(profile.model) ||
+        !writeString(profile.measurementEngineVersion) ||
+        !writeString(profile.formatVersion))
+        return false;
 
-    out.write(reinterpret_cast<const char*>(&profile.pedal), sizeof(PedalModel));
-    out.write(reinterpret_cast<const char*>(&profile.stereoWidth), sizeof(profile.stereoWidth));
-    out.write(reinterpret_cast<const char*>(&profile.roomSize), sizeof(profile.roomSize));
+    writePod(profile.profileId);
+    writePod(profile.sampleRateUsed);
+    const int numKeys = std::clamp(profile.numKeys, 1,
+                                   static_cast<int>(kNumKeys));
+    writePod(numKeys);
+    writePod(profile.lowestMidiNote);
+    writePod(profile.overallConfidence);
+    writePod(profile.isValidated);
+    writePod(profile.pedal);
+    writePod(profile.stereoWidth);
+    writePod(profile.roomSize);
 
-    for (int k = 0; k < profile.numKeys; ++k) {
-        const auto& key = profile.keys[static_cast<size_t>(k)];
-        out.write(reinterpret_cast<const char*>(&key.fundamentalHz), sizeof(float));
-        out.write(reinterpret_cast<const char*>(&key.inharmonicityB), sizeof(float));
-        out.write(reinterpret_cast<const char*>(&key.numStrings), sizeof(int));
-        out.write(reinterpret_cast<const char*>(key.stringDetuneCents.data()), sizeof(float) * 3);
+    for (int keyIndex = 0; keyIndex < numKeys; ++keyIndex) {
+        const auto& key = profile.keys[static_cast<size_t>(keyIndex)];
+        writePod(key.fundamentalHz);
+        writePod(key.inharmonicityB);
+        writePod(key.numStrings);
+        out.write(reinterpret_cast<const char*>(key.stringDetuneCents.data()),
+                  sizeof(float) * key.stringDetuneCents.size());
 
-        uint32_t nPartials = static_cast<uint32_t>(std::min(key.partials.size(), size_t(kMaxPartialsPerVoice)));
-        out.write(reinterpret_cast<const char*>(&nPartials), sizeof(nPartials));
-        for (uint32_t p = 0; p < nPartials; ++p) {
-            out.write(reinterpret_cast<const char*>(&key.partials[p]), sizeof(Partial));
+        const uint32_t partialCount = static_cast<uint32_t>(
+            std::min(key.partials.size(), size_t(kMaxPartialsPerVoice)));
+        writePod(partialCount);
+        for (uint32_t partialIndex = 0; partialIndex < partialCount; ++partialIndex)
+            writePod(key.partials[partialIndex]);
+
+        writePod(key.decay);
+        writePod(key.residual);
+        writePod(key.hammer);
+        writePod(key.attackTime);
+        writePod(key.releaseTime);
+        writePod(key.keyOffNoiseGain);
+        writePod(key.confidence);
+    }
+
+    // Version 2 extension: all analysis data remains versioned and appended
+    // after the version-1 key payload so existing profiles remain readable.
+    writePod(profile.hasMicProfiles);
+    writePod(profile.defaultMicBlend);
+
+    const uint32_t microphoneCount = static_cast<uint32_t>(
+        std::min(profile.microphones.size(),
+                 static_cast<size_t>(kMaximumMicrophoneProfiles)));
+    writePod(microphoneCount);
+    for (uint32_t index = 0; index < microphoneCount; ++index) {
+        const auto& mic = profile.microphones[index];
+        if (!writeString(mic.name) ||
+            !writeString(mic.microphoneType) ||
+            !writeString(mic.position) ||
+            !writeString(mic.orientation))
+            return false;
+        writePod(mic.distanceMeters);
+        writePod(mic.relativeDelayMs);
+        writePod(mic.stereoPan);
+        writePod(mic.stereoWidth);
+        writePod(mic.channelCorrelation);
+        out.write(reinterpret_cast<const char*>(mic.frequencyResponseDb.data()),
+                  sizeof(float) * mic.frequencyResponseDb.size());
+        writePod(mic.frequencyResponseMeasured);
+        writePod(mic.relativeDelayMeasured);
+    }
+
+    for (const auto& event : profile.eventProfiles)
+        writePod(event);
+
+    for (int keyIndex = 0; keyIndex < numKeys; ++keyIndex) {
+        const auto& key = profile.keys[static_cast<size_t>(keyIndex)];
+        const uint32_t takeCount = static_cast<uint32_t>(
+            std::min(key.velocityTakes.size(),
+                     static_cast<size_t>(kMaximumVelocityTakesPerKey)));
+        writePod(takeCount);
+        for (uint32_t takeIndex = 0; takeIndex < takeCount; ++takeIndex) {
+            const auto& take = key.velocityTakes[takeIndex];
+            writePod(take.midiVelocity);
+            writePod(take.midiVelocityMin);
+            writePod(take.midiVelocityMax);
+            writePod(take.roundRobinIndex);
+            writePod(take.groupId);
+            if (!writeString(take.takeId) ||
+                !writeString(take.samplePath) ||
+                !writeString(take.micName))
+                return false;
+            writePod(take.micSlot);
+            writePod(take.velocityRangeKnown);
+            writePod(take.fundamentalHz);
+            writePod(take.inharmonicityB);
+            writePod(take.attackDelayMs);
+            writePod(take.attackTime);
+            writePod(take.releaseTime);
+            writePod(take.rmsLevel);
+            writePod(take.spectralCentroidHz);
+            writePod(take.stereoPan);
+            writePod(take.stereoWidth);
+            writePod(take.interChannelDelayMs);
+            writePod(take.channelCorrelation);
+            writePod(take.explicitMicDelayMs);
+            out.write(reinterpret_cast<const char*>(take.bandDecayRates.data()),
+                      sizeof(float) * take.bandDecayRates.size());
+            out.write(reinterpret_cast<const char*>(take.spectralBandEnergy.data()),
+                      sizeof(float) * take.spectralBandEnergy.size());
+
+            const uint32_t partialCount = static_cast<uint32_t>(
+                std::min(take.partials.size(), size_t(kMaxPartialsPerVoice)));
+            writePod(partialCount);
+            for (uint32_t partialIndex = 0; partialIndex < partialCount;
+                 ++partialIndex)
+                writePod(take.partials[partialIndex]);
+            writePod(take.decay);
+            writePod(take.residual);
+            writePod(take.confidence);
+            writePod(take.measured);
         }
 
-        out.write(reinterpret_cast<const char*>(&key.decay), sizeof(MultiStageDecay));
-        out.write(reinterpret_cast<const char*>(&key.residual), sizeof(NoiseStatistics));
-        out.write(reinterpret_cast<const char*>(&key.hammer), sizeof(HammerModel));
-        out.write(reinterpret_cast<const char*>(&key.attackTime), sizeof(float));
-        out.write(reinterpret_cast<const char*>(&key.releaseTime), sizeof(float));
-        out.write(reinterpret_cast<const char*>(&key.keyOffNoiseGain), sizeof(float));
-        out.write(reinterpret_cast<const char*>(&key.confidence), sizeof(float));
+        for (const auto& mappedTakes : key.velocityTakeMap) {
+            const uint32_t mappedCount = static_cast<uint32_t>(
+                std::min(mappedTakes.size(), static_cast<size_t>(takeCount)));
+            writePod(mappedCount);
+            for (uint32_t index = 0; index < mappedCount; ++index) {
+                const uint16_t takeIndex = mappedTakes[index];
+                if (takeIndex >= takeCount)
+                    return false;
+                writePod(takeIndex);
+            }
+        }
     }
 
     return out.good();
 }
 
-bool loadInstrumentProfile(InstrumentProfile& profile, const std::string& path) {
+bool loadInstrumentProfile(InstrumentProfile& profile,
+                           const std::string& path) {
     std::ifstream in(path, std::ios::binary);
-    if (!in) return false;
+    if (!in)
+        return false;
 
-    uint32_t magic = 0, ver = 0;
-    in.read(reinterpret_cast<char*>(&magic), sizeof(magic));
-    in.read(reinterpret_cast<char*>(&ver), sizeof(ver));
-    if (magic != kProfileMagic || ver != kProfileFormatVersion) return false;
-
-    auto readString = [&](std::string& s) {
-        uint32_t len = 0;
-        in.read(reinterpret_cast<char*>(&len), sizeof(len));
-        s.resize(len);
-        if (len > 0) in.read(s.data(), len);
+    const auto readPod = [&](auto& value) {
+        in.read(reinterpret_cast<char*>(&value), sizeof(value));
+        return in.good();
+    };
+    const auto readString = [&](std::string& value) {
+        uint32_t length = 0;
+        if (!readPod(length) || length > kMaximumProfileStringBytes)
+            return false;
+        value.resize(length);
+        if (length != 0)
+            in.read(value.data(), static_cast<std::streamsize>(length));
+        return in.good();
     };
 
-    readString(profile.name);
-    readString(profile.manufacturer);
-    readString(profile.model);
-    readString(profile.measurementEngineVersion);
-    readString(profile.formatVersion);
+    uint32_t magic = 0;
+    uint32_t version = 0;
+    if (!readPod(magic) || !readPod(version) ||
+        magic != kProfileMagic || (version != 1 && version != 2))
+        return false;
 
-    in.read(reinterpret_cast<char*>(&profile.profileId), sizeof(profile.profileId));
-    in.read(reinterpret_cast<char*>(&profile.sampleRateUsed), sizeof(profile.sampleRateUsed));
-    in.read(reinterpret_cast<char*>(&profile.numKeys), sizeof(profile.numKeys));
-    in.read(reinterpret_cast<char*>(&profile.lowestMidiNote), sizeof(profile.lowestMidiNote));
-    in.read(reinterpret_cast<char*>(&profile.overallConfidence), sizeof(profile.overallConfidence));
-    in.read(reinterpret_cast<char*>(&profile.isValidated), sizeof(profile.isValidated));
+    if (!readString(profile.name) ||
+        !readString(profile.manufacturer) ||
+        !readString(profile.model) ||
+        !readString(profile.measurementEngineVersion) ||
+        !readString(profile.formatVersion))
+        return false;
 
-    in.read(reinterpret_cast<char*>(&profile.pedal), sizeof(PedalModel));
-    in.read(reinterpret_cast<char*>(&profile.stereoWidth), sizeof(profile.stereoWidth));
-    in.read(reinterpret_cast<char*>(&profile.roomSize), sizeof(profile.roomSize));
+    if (!readPod(profile.profileId) ||
+        !readPod(profile.sampleRateUsed) ||
+        !readPod(profile.numKeys) ||
+        !readPod(profile.lowestMidiNote) ||
+        !readPod(profile.overallConfidence) ||
+        !readPod(profile.isValidated) ||
+        !readPod(profile.pedal) ||
+        !readPod(profile.stereoWidth) ||
+        !readPod(profile.roomSize))
+        return false;
+    if (profile.numKeys < 1 || profile.numKeys > static_cast<int>(kNumKeys))
+        return false;
 
-    for (int k = 0; k < profile.numKeys; ++k) {
-        auto& key = profile.keys[static_cast<size_t>(k)];
-        in.read(reinterpret_cast<char*>(&key.fundamentalHz), sizeof(float));
-        in.read(reinterpret_cast<char*>(&key.inharmonicityB), sizeof(float));
-        in.read(reinterpret_cast<char*>(&key.numStrings), sizeof(int));
-        in.read(reinterpret_cast<char*>(key.stringDetuneCents.data()), sizeof(float) * 3);
+    for (int keyIndex = 0; keyIndex < profile.numKeys; ++keyIndex) {
+        auto& key = profile.keys[static_cast<size_t>(keyIndex)];
+        if (!readPod(key.fundamentalHz) ||
+            !readPod(key.inharmonicityB) ||
+            !readPod(key.numStrings))
+            return false;
+        in.read(reinterpret_cast<char*>(key.stringDetuneCents.data()),
+                sizeof(float) * key.stringDetuneCents.size());
 
-        uint32_t nPartials = 0;
-        in.read(reinterpret_cast<char*>(&nPartials), sizeof(nPartials));
-        key.partials.resize(nPartials);
-        for (uint32_t p = 0; p < nPartials; ++p) {
-            in.read(reinterpret_cast<char*>(&key.partials[p]), sizeof(Partial));
+        uint32_t partialCount = 0;
+        if (!in.good() || !readPod(partialCount) ||
+            partialCount > kMaxPartialsPerVoice)
+            return false;
+        key.partials.resize(partialCount);
+        for (uint32_t partialIndex = 0; partialIndex < partialCount; ++partialIndex) {
+            if (!readPod(key.partials[partialIndex]))
+                return false;
         }
 
-        in.read(reinterpret_cast<char*>(&key.decay), sizeof(MultiStageDecay));
-        in.read(reinterpret_cast<char*>(&key.residual), sizeof(NoiseStatistics));
-        in.read(reinterpret_cast<char*>(&key.hammer), sizeof(HammerModel));
-        in.read(reinterpret_cast<char*>(&key.attackTime), sizeof(float));
-        in.read(reinterpret_cast<char*>(&key.releaseTime), sizeof(float));
-        in.read(reinterpret_cast<char*>(&key.keyOffNoiseGain), sizeof(float));
-        in.read(reinterpret_cast<char*>(&key.confidence), sizeof(float));
+        if (!readPod(key.decay) ||
+            !readPod(key.residual) ||
+            !readPod(key.hammer) ||
+            !readPod(key.attackTime) ||
+            !readPod(key.releaseTime) ||
+            !readPod(key.keyOffNoiseGain) ||
+            !readPod(key.confidence))
+            return false;
+        key.velocityTakes.clear();
+        for (auto& mapped : key.velocityTakeMap)
+            mapped.clear();
+    }
+
+    profile.microphones.clear();
+    profile.eventProfiles = {};
+    if (version >= 2) {
+        if (!readPod(profile.hasMicProfiles) ||
+            !readPod(profile.defaultMicBlend))
+            return false;
+
+        uint32_t microphoneCount = 0;
+        if (!readPod(microphoneCount) ||
+            microphoneCount > kMaximumMicrophoneProfiles)
+            return false;
+        profile.microphones.resize(microphoneCount);
+        for (auto& mic : profile.microphones) {
+            if (!readString(mic.name) ||
+                !readString(mic.microphoneType) ||
+                !readString(mic.position) ||
+                !readString(mic.orientation) ||
+                !readPod(mic.distanceMeters) ||
+                !readPod(mic.relativeDelayMs) ||
+                !readPod(mic.stereoPan) ||
+                !readPod(mic.stereoWidth) ||
+                !readPod(mic.channelCorrelation))
+                return false;
+            in.read(reinterpret_cast<char*>(mic.frequencyResponseDb.data()),
+                    sizeof(float) * mic.frequencyResponseDb.size());
+            if (!in.good() ||
+                !readPod(mic.frequencyResponseMeasured) ||
+                !readPod(mic.relativeDelayMeasured))
+                return false;
+        }
+
+        for (auto& event : profile.eventProfiles) {
+            if (!readPod(event))
+                return false;
+        }
+
+        for (int keyIndex = 0; keyIndex < profile.numKeys; ++keyIndex) {
+            auto& key = profile.keys[static_cast<size_t>(keyIndex)];
+            uint32_t takeCount = 0;
+            if (!readPod(takeCount) ||
+                takeCount > kMaximumVelocityTakesPerKey)
+                return false;
+            key.velocityTakes.resize(takeCount);
+            for (auto& take : key.velocityTakes) {
+                if (!readPod(take.midiVelocity) ||
+                    !readPod(take.midiVelocityMin) ||
+                    !readPod(take.midiVelocityMax) ||
+                    !readPod(take.roundRobinIndex) ||
+                    !readPod(take.groupId) ||
+                    !readString(take.takeId) ||
+                    !readString(take.samplePath) ||
+                    !readString(take.micName) ||
+                    !readPod(take.micSlot) ||
+                    !readPod(take.velocityRangeKnown) ||
+                    !readPod(take.fundamentalHz) ||
+                    !readPod(take.inharmonicityB) ||
+                    !readPod(take.attackDelayMs) ||
+                    !readPod(take.attackTime) ||
+                    !readPod(take.releaseTime) ||
+                    !readPod(take.rmsLevel) ||
+                    !readPod(take.spectralCentroidHz) ||
+                    !readPod(take.stereoPan) ||
+                    !readPod(take.stereoWidth) ||
+                    !readPod(take.interChannelDelayMs) ||
+                    !readPod(take.channelCorrelation) ||
+                    !readPod(take.explicitMicDelayMs))
+                    return false;
+                in.read(reinterpret_cast<char*>(take.bandDecayRates.data()),
+                        sizeof(float) * take.bandDecayRates.size());
+                in.read(reinterpret_cast<char*>(take.spectralBandEnergy.data()),
+                        sizeof(float) * take.spectralBandEnergy.size());
+                if (!in.good())
+                    return false;
+
+                uint32_t partialCount = 0;
+                if (!readPod(partialCount) ||
+                    partialCount > kMaxPartialsPerVoice)
+                    return false;
+                take.partials.resize(partialCount);
+                for (auto& partial : take.partials) {
+                    if (!readPod(partial))
+                        return false;
+                }
+                if (!readPod(take.decay) ||
+                    !readPod(take.residual) ||
+                    !readPod(take.confidence) ||
+                    !readPod(take.measured))
+                    return false;
+                take.midiVelocity = std::clamp(take.midiVelocity, 1, 127);
+                take.midiVelocityMin = std::clamp(take.midiVelocityMin, 1, 127);
+                take.midiVelocityMax = std::clamp(
+                    take.midiVelocityMax, take.midiVelocityMin, 127);
+            }
+
+            for (auto& mappedTakes : key.velocityTakeMap) {
+                uint32_t mappedCount = 0;
+                if (!readPod(mappedCount) || mappedCount > takeCount)
+                    return false;
+                mappedTakes.resize(mappedCount);
+                for (auto& takeIndex : mappedTakes) {
+                    if (!readPod(takeIndex) || takeIndex >= takeCount)
+                        return false;
+                }
+            }
+        }
     }
 
     return in.good();
