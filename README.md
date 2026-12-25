@@ -120,3 +120,40 @@ See `docs/` for architecture, design, and the current development roadmap.
 ## License
 
 See LICENSE file.
+
+
+## Velocity, Take, and Mechanical Event Measurements
+
+Each successfully analyzed sustain recording is retained as an independent take
+under its MIDI key (21–108), rather than being collapsed into a single averaged
+velocity layer. A take records its inclusive MIDI velocity interval (1–127),
+measured center velocity, microphone slot, take/Round Robin/group identifiers,
+source path, and its own extracted synthesis parameters. The legacy per-key
+profile remains available as a compatibility summary for the current voice
+renderer.
+
+Velocity provenance is explicit. SFZ `lovel`/`hivel` ranges are retained as
+source-defined MIDI velocity bounds. Filename tags such as `vel64`, `layer_3`,
+or dynamic markings such as `mf` are stored as inferred hints, not represented
+as exact physical velocity measurements. When no mapping is present, the take
+is marked unmapped and retains the full 1–127 fallback interval; the software
+does not claim that the sample was recorded at every velocity in that range.
+
+Release, hammer/action, damper, sustain-pedal, soft-pedal, staccato, harmonic,
+and other mechanical recordings are kept as separate event records. Their
+source identity and audio feature measurements are persisted independently.
+Pitch-bearing event recordings can additionally retain partial, envelope,
+inharmonicity, and decay analysis. The analysis now separates onset delay from
+attack rise time and estimates eight frequency-band decay slopes from the
+harmonic CQT representation.
+
+Instrument profile binary format v2 persists the new take/event data and the
+per-microphone key data. The loader continues to accept v1 profiles and
+populates their original single-key representation.
+
+Known measurement limits: the input loader currently folds audio to mono, so
+the new stereo-position/width fields are not yet populated by measurement.
+Sample-library event labels also do not provide raw MIDI pedal-controller
+curves or note-off controller velocities; those require separate captured
+MIDI/audio event recordings. These limits remain visible rather than being
+filled with inferred values.
