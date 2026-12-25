@@ -4,6 +4,7 @@
 #include "DSP/ComplexResonator.hpp"
 #include "MeasurementEngine/InharmonicityEstimator.hpp"
 #include "MeasurementEngine/MeasurementEngine.hpp"
+#include "MeasurementEngine/ParallelAnalysis.hpp"
 #include "MeasurementEngine/WavLoader.hpp"
 #include "MeasurementEngine/SfzParser.hpp"
 #include "VoiceManager/VoiceManager.hpp"
@@ -16,6 +17,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <thread>
 
 int main() {
     using namespace sfs;
@@ -339,6 +341,32 @@ int main() {
         cancelledBeforeScan = true;
     }
     assert(cancelledBeforeScan);
+
+    // Worker completions may come from several pool threads, but UI progress
+    // must remain on the single measurement-caller thread that owns its SPSC
+    // queue. Invalid paths keep this test independent of external audio files.
+    ThreadPool progressTestPool(2);
+    std::vector<ParallelNoteJob> progressJobs(8);
+    for (size_t index = 0; index < progressJobs.size(); ++index) {
+        progressJobs[index].midiNote = 48 + static_cast<int>(index);
+        progressJobs[index].path = (emptyLibraryDir / "missing.flac").string();
+    }
+    const auto progressCaller = std::this_thread::get_id();
+    bool progressCallbackCalled = false;
+    bool progressOnCallerThread = true;
+    const auto rejectedJobs = runParallelAnalysis(
+        progressJobs, progressTestPool, nullptr,
+        [&](float, const std::string&) {
+            progressCallbackCalled = true;
+            progressOnCallerThread =
+                progressOnCallerThread &&
+                std::this_thread::get_id() == progressCaller;
+        });
+    assert(rejectedJobs.size() == progressJobs.size());
+    assert(progressCallbackCalled);
+    assert(progressOnCallerThread);
+    for (const auto& job : rejectedJobs)
+        assert(!job.ok);
 
     std::array<float, 2048> silentSamples{};
     const auto silentAnalysis =
