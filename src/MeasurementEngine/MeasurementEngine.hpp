@@ -357,7 +357,8 @@ public:
                 !sample.micName.empty() || !sample.micType.empty() ||
                 !sample.micPositionName.empty() ||
                 !sample.micOrientation.empty() ||
-                sample.micDistanceMeters > 0.0f;
+                sample.micDistanceMeters > 0.0f ||
+                sample.micDirectionMeasured;
             if (!hasMicEvidence)
                 continue;
             const MicSlot slot = kontaktMicToSlot(sample.mic);
@@ -381,6 +382,12 @@ public:
             if (descriptor.distanceMeters <= 0.0f &&
                 sample.micDistanceMeters > 0.0f)
                 descriptor.distanceMeters = sample.micDistanceMeters;
+            if (sample.micDirectionMeasured &&
+                !descriptor.directionMeasured) {
+                descriptor.azimuthDegrees = sample.micAzimuthDegrees;
+                descriptor.elevationDegrees = sample.micElevationDegrees;
+                descriptor.directionMeasured = true;
+            }
         }
 
         // Learn noise models
@@ -457,6 +464,11 @@ public:
                     else
                         j.micName.clear();
                     j.explicitMicDelayMs = ref.explicitMicDelayMs;
+                    j.micAzimuthDegrees = ref.micAzimuthDegrees;
+                    j.micElevationDegrees = ref.micElevationDegrees;
+                    j.micDirectionMeasured = ref.micDirectionMeasured;
+                    if (j.micName.empty() && ref.micDirectionMeasured)
+                        j.micName = "Unidentified microphone";
                     j.velocityCenter = j.velocityRangeKnown
                         ? 0.5f * static_cast<float>(
                             j.midiVelocityMin + j.midiVelocityMax) / 127.0f
