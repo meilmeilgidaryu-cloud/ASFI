@@ -614,7 +614,8 @@ void SampleFreeSynthEditorView::drawPiano(HDC dc, RECT area) {
 
     const float whiteWidth = static_cast<float>(area.right - area.left) /
                              static_cast<float>(whiteCount);
-    const int keyHeight = std::max(60, area.bottom - area.top);
+    const int keyHeight = std::max(
+        60, static_cast<int>(area.bottom - area.top));
     int whiteIndex = 0;
 
     for (int offset = 0; offset < noteCount; ++offset) {
