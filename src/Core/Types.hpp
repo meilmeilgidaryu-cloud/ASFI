@@ -114,6 +114,9 @@ struct KeyProfile {
     std::vector<ModalResonatorParams> bodyModes;
 
     float attackTime = 0.005f;
+    float attackDelaySeconds = 0.0f;
+    float stereoPosition = 0.0f; // -1 = left, +1 = right; zero when not measured
+    float stereoWidth = 0.0f;    // 0..1; zero when not measured
     float releaseTime = 0.1f;
     float keyOffNoiseGain = 0.05f;
     float confidence = 1.0f;
@@ -125,6 +128,46 @@ enum class MicSlot : int {
     Player = 1,
     Room = 2,
     Ambient = 3
+};
+
+enum class SampleEventType : uint8_t {
+    NoteRelease = 0,
+    HammerAction = 1,
+    DamperAction = 2,
+    SustainPedal = 3,
+    SoftPedal = 4,
+    MechanicalNoise = 5,
+    Staccato = 6,
+    Harmonic = 7,
+    Unknown = 8
+};
+
+// A measured sample/take is retained independently. Velocity bounds are
+// inclusive MIDI velocities (1..127), not normalized 0..1 values.
+struct VelocityTakeProfile {
+    uint8_t velocityMin = 1;
+    uint8_t velocityMax = 127;
+    uint8_t measuredVelocity = 64;
+    uint16_t takeIndex = 0;
+    uint16_t roundRobinIndex = 0;
+    uint32_t groupId = 0;
+    MicSlot microphone = MicSlot::Close;
+    std::string sourcePath;
+    KeyProfile parameters;
+};
+
+// Event samples are kept as distinct measurements rather than being folded
+// into the sustained-note profile. Audio features are stored; original PCM is
+// never copied into an InstrumentProfile.
+struct SampleEventProfile {
+    SampleEventType eventType = SampleEventType::Unknown;
+    int16_t midiNote = -1;
+    uint8_t measuredVelocity = 0;
+    uint16_t takeIndex = 0;
+    uint16_t roundRobinIndex = 0;
+    uint32_t groupId = 0;
+    std::string sourcePath;
+    NoiseStatistics audioFeatures;
 };
 
 struct MicBlendSettings {
@@ -167,6 +210,9 @@ struct InstrumentProfile {
 
     // Per-mic key data (optional; empty partials = unused)
     std::array<std::array<KeyProfile, kNumKeys>, kMaxMicSlots> micKeys{};
+    // Exact per-take observations for each key; no take is averaged away.
+    std::array<std::vector<VelocityTakeProfile>, kNumKeys> velocityTakes{};
+    std::vector<SampleEventProfile> eventProfiles;
     bool hasMicProfiles = false;
     MicBlendSettings defaultMicBlend{};
 
