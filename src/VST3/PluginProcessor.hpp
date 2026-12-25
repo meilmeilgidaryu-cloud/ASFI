@@ -12,11 +12,8 @@
 
 namespace sfs {
 
-// VST3-compatible processor skeleton.
-// This class owns the same Synthesis Engine as Standalone.
-// Real VST3 binding (IAudioProcessor, IEditController, etc.) will be
-// added via JUCE or raw VST3 SDK in a subsequent iteration.
-// The processing logic is already complete and can be called from any host wrapper.
+// Host-independent synthesis engine adapter used by the VST3 processor.
+// The audio path uses fixed scratch storage and bounded VoiceManager blocks.
 
 class PluginProcessor {
 public:
@@ -172,11 +169,11 @@ public:
         // Minimal: just the four parameters
         float params[4] = {masterVolume_, brightness_, reverbMix_, sympathetic_};
         data.resize(sizeof(params));
-        memcpy(data.data(), params, sizeof(params));
+        std::memcpy(data.data(), params, sizeof(params));
     }
 
     void setState(const uint8_t* data, size_t size) {
-        if (size >= sizeof(float) * 4) {
+        if (data && size >= sizeof(float) * 4) {
             float params[4]{};
             std::memcpy(params, data, sizeof(params));
             setParameter(kMasterVolume, params[0]);
