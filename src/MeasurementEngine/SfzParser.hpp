@@ -164,12 +164,15 @@ public:
 
                 int velocityLow = 0;
                 int velocityHigh = 127;
-                if (parseInteger(get("lovel"), parsed))
+                const bool hasVelocityLow = parseInteger(get("lovel"), parsed);
+                if (hasVelocityLow)
                     velocityLow = std::clamp(parsed, 0, 127);
-                if (parseInteger(get("hivel"), parsed))
+                const bool hasVelocityHigh = parseInteger(get("hivel"), parsed);
+                if (hasVelocityHigh)
                     velocityHigh = std::clamp(parsed, 0, 127);
                 ref.velocityMin = velocityLow / 127.0f;
                 ref.velocityMax = velocityHigh / 127.0f;
+                ref.hasVelocityMapping = hasVelocityLow || hasVelocityHigh;
                 if (ref.velocityMax < ref.velocityMin)
                     std::swap(ref.velocityMin, ref.velocityMax);
 
