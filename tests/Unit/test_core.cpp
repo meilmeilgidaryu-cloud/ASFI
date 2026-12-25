@@ -307,11 +307,17 @@ int main() {
         writeU32Le(out, 0xFFFFFFFFu);
         out.write("WAVE", 4);
         out.write("ds64", 4);
-        writeU32Le(out, 28);
-        writeU64Le(out, 76); // file size minus the initial 8 bytes
-        writeU64Le(out, 4);  // data chunk size
-        writeU64Le(out, 2);  // sample-frame count
-        writeU32Le(out, 0);  // no additional 64-bit chunk table entries
+        writeU32Le(out, 40);
+        writeU64Le(out, 100); // file size minus the initial 8 bytes
+        writeU64Le(out, 4);   // data chunk size
+        writeU64Le(out, 2);   // sample-frame count
+        writeU32Le(out, 1);   // one auxiliary 64-bit chunk size
+        out.write("JUNK", 4);
+        writeU64Le(out, 3);
+        out.write("JUNK", 4);
+        writeU32Le(out, 0xFFFFFFFFu);
+        out.write("abc", 3);
+        out.put('\0'); // RIFF alignment byte for the odd-sized JUNK chunk
         out.write("fmt ", 4);
         writeU32Le(out, 16);
         writeU16Le(out, 1);
