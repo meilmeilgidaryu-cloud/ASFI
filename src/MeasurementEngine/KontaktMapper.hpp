@@ -164,7 +164,7 @@ private:
             FindClose(h);
         }
 #else
-        files = WavLoader::findWavFiles(root);
+        files = WavLoader::findAudioFiles(root);
 #endif
         return files;
     }
