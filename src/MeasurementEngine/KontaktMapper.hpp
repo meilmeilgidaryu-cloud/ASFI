@@ -8,6 +8,8 @@
 #include <set>
 #include <regex>
 #include <algorithm>
+#include <filesystem>
+#include <unordered_map>
 #include <cctype>
 
 namespace sfs {
@@ -40,6 +42,7 @@ struct KontaktSampleRef {
     float velocityMax = 1.0f;
     bool hasVelocityMapping = false;
     bool hasExplicitVelocityMapping = false;
+    bool hasArticulationMapping = false;
     int roundRobin = 0;
     int groupId = 0;
     KontaktArticulation articulation = KontaktArticulation::Sustain;
@@ -119,6 +122,61 @@ public:
             float hi = (idx + 1 >= centers.size()) ? 1.0f : 0.5f * (centers[idx] + centers[idx + 1]);
             s.velocityMin = lo;
             s.velocityMax = hi;
+        }
+    }
+
+    // SFZ region metadata and physical filenames often carry complementary
+    // mapping data. SFZ exact lovel/hivel values win; filename velocity tags,
+    // mic labels, and articulation labels fill only missing metadata.
+    static void mergeFilenameMetadata(
+        std::vector<KontaktSampleRef>& mappedSamples,
+        const std::vector<KontaktSampleRef>& filenameSamples) {
+        const auto pathKey = [](const std::string& value) {
+            std::error_code error;
+            auto normalized = std::filesystem::weakly_canonical(
+                std::filesystem::path(value), error);
+            if (error)
+                normalized = std::filesystem::path(value).lexically_normal();
+            std::string key = normalized.generic_string();
+            for (char& ch : key) {
+                if (ch == '\\')
+                    ch = '/';
+                ch = static_cast<char>(
+                    std::tolower(static_cast<unsigned char>(ch)));
+            }
+            return key;
+        };
+
+        std::unordered_map<std::string, size_t> mappedByPath;
+        mappedByPath.reserve(mappedSamples.size() + filenameSamples.size());
+        for (size_t i = 0; i < mappedSamples.size(); ++i)
+            mappedByPath.emplace(pathKey(mappedSamples[i].path), i);
+
+        for (const auto& filename : filenameSamples) {
+            const std::string key = pathKey(filename.path);
+            const auto found = mappedByPath.find(key);
+            if (found == mappedByPath.end()) {
+                mappedByPath.emplace(key, mappedSamples.size());
+                mappedSamples.push_back(filename);
+                continue;
+            }
+
+            auto& mapped = mappedSamples[found->second];
+            if (!mapped.hasVelocityMapping && filename.hasVelocityMapping) {
+                mapped.velocityMin = filename.velocityMin;
+                mapped.velocityMax = filename.velocityMax;
+                mapped.hasVelocityMapping = true;
+                mapped.hasExplicitVelocityMapping = false;
+            }
+            if (mapped.mic == KontaktMicPosition::Unknown &&
+                filename.mic != KontaktMicPosition::Unknown)
+                mapped.mic = filename.mic;
+            if (!mapped.hasArticulationMapping &&
+                filename.articulation != KontaktArticulation::Unknown)
+                mapped.articulation = filename.articulation;
+            if (!filename.rawName.empty() &&
+                mapped.rawName.find(filename.rawName) == std::string::npos)
+                mapped.rawName += " " + filename.rawName;
         }
     }
 
