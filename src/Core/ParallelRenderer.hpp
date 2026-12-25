@@ -12,6 +12,7 @@
 #include <functional>
 #include <algorithm>
 #include <thread>
+#include <stdexcept>
 
 namespace sfs {
 
@@ -91,41 +92,51 @@ public:
         const size_t chunk = (nActive + nWorkers - 1) / nWorkers;
         const size_t n = std::min(nFrames, size_t(512));
 
-        for (size_t w = 0; w < nWorkers; ++w) {
-            const size_t begin = w * chunk;
-            if (begin >= nActive) {
-                // clear unused
-                if (workerL_[w].size() < n) workerL_[w].resize(n);
-                if (workerR_[w].size() < n) workerR_[w].resize(n);
-                Simd::clear(workerL_[w].data(), n);
-                Simd::clear(workerR_[w].data(), n);
-                continue;
-            }
-            const size_t end = std::min(begin + chunk, nActive);
-
-            pool_->enqueue([this, w, begin, end, n, activeIdx, &processVoiceBlock]() {
-                if (workerL_[w].size() < n) workerL_[w].resize(n);
-                if (workerR_[w].size() < n) workerR_[w].resize(n);
-                Simd::clear(workerL_[w].data(), n);
-                Simd::clear(workerR_[w].data(), n);
-
-                alignas(32) float localL[512];
-                alignas(32) float localR[512];
-
-                for (size_t a = begin; a < end; ++a) {
-                    processVoiceBlock(activeIdx[a], localL, localR, n);
-#if SFS_HAS_AVX2
-                    scaleAdd_prefetch(workerL_[w].data(), localL, 1.0f, n);
-                    scaleAdd_prefetch(workerR_[w].data(), localR, 1.0f, n);
-#else
-                    SimdWide::scaleAdd(workerL_[w].data(), localL, 1.0f, n);
-                    SimdWide::scaleAdd(workerR_[w].data(), localR, 1.0f, n);
-#endif
+        const size_t failedJobsBefore = pool_->failedJobs();
+        try {
+            for (size_t w = 0; w < nWorkers; ++w) {
+                const size_t begin = w * chunk;
+                if (begin >= nActive) {
+                    // clear unused
+                    if (workerL_[w].size() < n) workerL_[w].resize(n);
+                    if (workerR_[w].size() < n) workerR_[w].resize(n);
+                    Simd::clear(workerL_[w].data(), n);
+                    Simd::clear(workerR_[w].data(), n);
+                    continue;
                 }
-                workerStats_[w].value.fetch_add(end - begin, std::memory_order_relaxed);
-            });
+                const size_t end = std::min(begin + chunk, nActive);
+
+                pool_->enqueue([this, w, begin, end, n, activeIdx, &processVoiceBlock]() {
+                    if (workerL_[w].size() < n) workerL_[w].resize(n);
+                    if (workerR_[w].size() < n) workerR_[w].resize(n);
+                    Simd::clear(workerL_[w].data(), n);
+                    Simd::clear(workerR_[w].data(), n);
+
+                    alignas(32) float localL[512];
+                    alignas(32) float localR[512];
+
+                    for (size_t a = begin; a < end; ++a) {
+                        processVoiceBlock(activeIdx[a], localL, localR, n);
+#if SFS_HAS_AVX2
+                        scaleAdd_prefetch(workerL_[w].data(), localL, 1.0f, n);
+                        scaleAdd_prefetch(workerR_[w].data(), localR, 1.0f, n);
+#else
+                        SimdWide::scaleAdd(workerL_[w].data(), localL, 1.0f, n);
+                        SimdWide::scaleAdd(workerR_[w].data(), localR, 1.0f, n);
+#endif
+                    }
+                    workerStats_[w].value.fetch_add(end - begin, std::memory_order_relaxed);
+                });
+            }
+        } catch (...) {
+            // Some earlier jobs may already hold a reference to
+            // processVoiceBlock. Join them before this stack frame unwinds.
+            pool_->wait();
+            throw;
         }
         pool_->wait();
+        if (pool_->failedJobs() != failedJobsBefore)
+            throw std::runtime_error("Parallel voice-render worker failed");
 
         // Reduce worker buffers → master
         if (cfg_.useParallelReduce && nWorkers >= 4) {
@@ -186,17 +197,26 @@ private:
 // Parallel for-loop helper for offline measurement (index space)
 inline void parallelFor(size_t begin, size_t end, ThreadPool& pool,
                         const std::function<void(size_t)>& fn) {
+    // Treat reversed and empty half-open ranges as no work; subtracting
+    // unsigned indices before this check would otherwise wrap to a huge size.
+    if (end <= begin) return;
     const size_t n = end - begin;
-    if (n == 0) return;
     const size_t workers = std::max<size_t>(1, pool.size());
     const size_t chunk = (n + workers - 1) / workers;
-    for (size_t w = 0; w < workers; ++w) {
-        size_t b = begin + w * chunk;
-        if (b >= end) break;
-        size_t e = std::min(b + chunk, end);
-        pool.enqueue([&fn, b, e]() {
-            for (size_t i = b; i < e; ++i) fn(i);
-        });
+    try {
+        for (size_t w = 0; w < workers; ++w) {
+            size_t b = begin + w * chunk;
+            if (b >= end) break;
+            size_t e = std::min(b + chunk, end);
+            pool.enqueue([&fn, b, e]() {
+                for (size_t i = b; i < e; ++i) fn(i);
+            });
+        }
+    } catch (...) {
+        // Submitted jobs capture fn by reference. Join them before unwinding
+        // so a later queue-allocation failure cannot leave dangling captures.
+        pool.wait();
+        throw;
     }
     pool.wait();
 }

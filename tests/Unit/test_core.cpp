@@ -1,5 +1,6 @@
 // Basic smoke tests – can be expanded with a real framework later
 #include "Core/Types.hpp"
+#include "Core/ParallelRenderer.hpp"
 #include "Core/InstrumentProfile.hpp"
 #include "DSP/ComplexResonator.hpp"
 #include "MeasurementEngine/InharmonicityEstimator.hpp"
@@ -11,6 +12,7 @@
 #include "MIDI/MidiHandler.hpp"
 #include "Audio/WasapiDevice.hpp"
 #include "VST3/PluginProcessor.hpp"
+#include <algorithm>
 #include <iostream>
 #include <cmath>
 #include <cassert>
@@ -332,6 +334,22 @@ int main() {
     }
     assert(emptyLibraryRejected);
 
+    // Progress notification failures during the initial scan are advisory and
+    // must not replace the real empty-library diagnostic.
+    MeasurementEngine throwingScanProgressEngine;
+    throwingScanProgressEngine.setProgressCallback(
+        [](float, const std::string&, int) {
+            throw std::runtime_error("simulated scan UI notification failure");
+        });
+    bool emptyLibraryStillRejected = false;
+    try {
+        (void)throwingScanProgressEngine.measureLibrary(emptyLibraryDir.string());
+    } catch (const std::runtime_error& error) {
+        emptyLibraryStillRejected =
+            std::string(error.what()).find("No usable WAV samples") != std::string::npos;
+    }
+    assert(emptyLibraryStillRejected);
+
     MeasurementEngine cancelledLibraryEngine;
     cancelledLibraryEngine.requestCancel();
     bool cancelledBeforeScan = false;
@@ -377,6 +395,90 @@ int main() {
     assert(progressOnCallerThread);
     for (const auto& job : rejectedJobs)
         assert(!job.ok);
+
+    // A progress callback is advisory: if client/UI notification throws,
+    // analysis must still finish, join every worker, and return its results.
+    ThreadPool throwingProgressPool(2);
+    bool throwingProgressCallbackCalled = false;
+    const auto resultsAfterProgressFailure = runParallelAnalysis(
+        progressJobs, throwingProgressPool, nullptr,
+        [&](float, const std::string&) {
+            throwingProgressCallbackCalled = true;
+            throw std::runtime_error("simulated UI progress failure");
+        });
+    assert(throwingProgressCallbackCalled);
+    assert(resultsAfterProgressFailure.size() == progressJobs.size());
+    assert(throwingProgressPool.failedJobs() == 0);
+    for (const auto& job : resultsAfterProgressFailure)
+        assert(!job.ok);
+
+    // Pool destruction must drain jobs already accepted into the queue.
+    std::atomic<size_t> drainedTasks{0};
+    {
+        ThreadPool drainingPool(2);
+        for (size_t i = 0; i < 64; ++i)
+            drainingPool.enqueue([&drainedTasks]() {
+                drainedTasks.fetch_add(1, std::memory_order_relaxed);
+            });
+    }
+    assert(drainedTasks.load(std::memory_order_relaxed) == 64);
+
+    std::array<std::atomic<size_t>, 17> parallelVisits{};
+    ThreadPool parallelForPool(3);
+    parallelFor(0, parallelVisits.size(), parallelForPool,
+        [&](size_t index) {
+            parallelVisits[index].fetch_add(1, std::memory_order_relaxed);
+        });
+    for (const auto& visits : parallelVisits)
+        assert(visits.load(std::memory_order_relaxed) == 1);
+
+    // Reversed half-open ranges are empty and must not underflow size_t.
+    std::atomic<size_t> reversedRangeVisits{0};
+    parallelFor(10, 5, parallelForPool,
+        [&](size_t) {
+            reversedRangeVisits.fetch_add(1, std::memory_order_relaxed);
+        });
+    assert(reversedRangeVisits.load(std::memory_order_relaxed) == 0);
+
+    // Exercise the actual worker-render path and verify that each voice is
+    // mixed exactly once into the output buffers.
+    ParallelRenderConfig parallelConfig;
+    parallelConfig.maxWorkers = 2;
+    parallelConfig.minVoicesForParallel = 1;
+    parallelConfig.useParallelReduce = false;
+    ParallelVoiceRenderer parallelRenderer(parallelConfig);
+    const std::array<size_t, 5> renderIndices{0, 1, 2, 3, 4};
+    alignas(32) std::array<float, 64> parallelLeft{};
+    alignas(32) std::array<float, 64> parallelRight{};
+    parallelRenderer.render(
+        renderIndices.data(), renderIndices.size(),
+        parallelLeft.data(), parallelRight.data(), parallelLeft.size(),
+        [](size_t voice, float* left, float* right, size_t frames) {
+            std::fill_n(left, frames, static_cast<float>(voice + 1));
+            std::fill_n(right, frames, -static_cast<float>(voice + 1));
+        });
+    for (size_t frame = 0; frame < parallelLeft.size(); ++frame) {
+        assert(std::abs(parallelLeft[frame] - 15.0f) < 1e-5f);
+        assert(std::abs(parallelRight[frame] + 15.0f) < 1e-5f);
+    }
+
+    // Worker exceptions must be surfaced instead of silently dropping voices.
+    ParallelVoiceRenderer failingParallelRenderer(parallelConfig);
+    bool parallelWorkerFailureReported = false;
+    try {
+        failingParallelRenderer.render(
+            renderIndices.data(), renderIndices.size(),
+            parallelLeft.data(), parallelRight.data(), parallelLeft.size(),
+            [](size_t voice, float* left, float* right, size_t frames) {
+                if (voice == 2)
+                    throw std::runtime_error("simulated voice-render failure");
+                std::fill_n(left, frames, 1.0f);
+                std::fill_n(right, frames, -1.0f);
+            });
+    } catch (const std::runtime_error&) {
+        parallelWorkerFailureReported = true;
+    }
+    assert(parallelWorkerFailureReported);
 
     std::array<float, 2048> silentSamples{};
     const auto silentAnalysis =
