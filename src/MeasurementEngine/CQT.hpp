@@ -43,9 +43,9 @@ public:
         // For each bin we use a different window length (CQT property)
         // Simplified: process with overlapping frames using Goertzel-like kernels
         const size_t maxWindow = static_cast<size_t>(params_.sampleRate * Q_ / params_.minFreq);
-        const size_t hop = std::max(size_t(64), maxWindow / 8);
+        hopSize_ = std::max(size_t(64), maxWindow / 8);
 
-        for (size_t pos = 0; pos + 512 < numSamples; pos += hop) {
+        for (size_t pos = 0; pos + 512 < numSamples; pos += hopSize_) {
             std::vector<float> frameMags(numBins_, 0.0f);
 
             for (int k = 0; k < numBins_; ++k) {
@@ -73,12 +73,14 @@ public:
     }
 
     const std::vector<float>& frequencies() const { return freqs_; }
+    size_t hopSize() const noexcept { return hopSize_; }
     int numBins() const { return numBins_; }
 
 private:
     Params params_;
     int numBins_ = 0;
     float Q_ = 34.0f;
+    size_t hopSize_ = 64;
     std::vector<float> freqs_;
 };
 
