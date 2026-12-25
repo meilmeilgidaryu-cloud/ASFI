@@ -185,6 +185,9 @@ struct VelocityTakeProfile {
 struct KeyVelocityTakes {
     std::vector<VelocityTakeProfile> takes;
     std::array<std::vector<uint16_t>, 127> midiVelocityMap{};
+    // True only for buckets explicitly covered by an SFZ region or an exact
+    // velocity-labelled sample. Nearest-layer fallbacks remain distinguishable.
+    std::array<bool, 127> midiVelocityMeasured{};
 
     const std::vector<uint16_t>& takesForVelocity(
         int midiVelocity) const noexcept {
@@ -192,6 +195,42 @@ struct KeyVelocityTakes {
         if (midiVelocity < 1 || midiVelocity > 127)
             return empty;
         return midiVelocityMap[static_cast<size_t>(midiVelocity - 1)];
+    }
+
+    bool isVelocityMeasured(int midiVelocity) const noexcept {
+        return midiVelocity >= 1 && midiVelocity <= 127
+            ? midiVelocityMeasured[static_cast<size_t>(midiVelocity - 1)]
+            : false;
+    }
+
+    void completeMissingVelocities() {
+        if (takes.empty())
+            return;
+        for (int velocity = 1; velocity <= 127; ++velocity) {
+            auto& bucket = midiVelocityMap[static_cast<size_t>(velocity - 1)];
+            if (!bucket.empty())
+                continue;
+
+            int bestDistance = std::numeric_limits<int>::max();
+            std::vector<uint16_t> nearest;
+            for (size_t takeIndex = 0; takeIndex < takes.size(); ++takeIndex) {
+                const auto& take = takes[takeIndex];
+                if (!take.velocityRangeKnown)
+                    continue;
+                const int low = std::clamp(take.midiVelocityMin, 1, 127);
+                const int high = std::clamp(take.midiVelocityMax, low, 127);
+                const int distance = velocity < low ? low - velocity
+                    : (velocity > high ? velocity - high : 0);
+                if (distance < bestDistance) {
+                    bestDistance = distance;
+                    nearest.clear();
+                    nearest.push_back(static_cast<uint16_t>(takeIndex));
+                } else if (distance == bestDistance) {
+                    nearest.push_back(static_cast<uint16_t>(takeIndex));
+                }
+            }
+            bucket = std::move(nearest);
+        }
     }
 };
 
