@@ -273,8 +273,11 @@ public:
                 if (trigger.find("release") != std::string::npos ||
                     label.find("release") != std::string::npos) {
                     ref.articulation = KontaktArticulation::KeyRelease;
-                } else if (trigger.find("attack") != std::string::npos ||
-                           label.find("keypress") != std::string::npos) {
+                } else if (label.find("keypress") != std::string::npos) {
+                    // SFZ trigger=attack is the ordinary note-on trigger for
+                    // sustained instrument regions, not a mechanical key
+                    // action recording. Only explicit event labels classify
+                    // a region as a separate key-press recording.
                     ref.articulation = KontaktArticulation::KeyPress;
                 } else if (label.find("hammer") != std::string::npos) {
                     ref.articulation = KontaktArticulation::Hammer;
