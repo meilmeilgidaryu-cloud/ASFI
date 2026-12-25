@@ -38,6 +38,7 @@ public:
         activeIdx_.reserve(kMaxPolyphony);
         sympatheticFrequencies_.reserve(SympatheticResonance::kMaxSympathetic);
         heldNoteCounts_.fill(0);
+        pitchBendSemitones_ = 0.0f;
         sympathetic_.prepare(sampleRate);
         activeCount_ = 0;
         sustainPedal_ = 0.0f;
@@ -133,6 +134,7 @@ public:
         if (idx == size_t(-1)) return;
 
         blendedKeyInto_(ev.midiNote, voiceKeys_[idx]);
+        voices_[idx].setPitchBend(pitchBendSemitones_);
         voices_[idx].setBrightness(brightness_);
         voices_[idx].noteOn(ev, voiceKeys_[idx], profile_->soundboardModes, masterGain_);
         if (ev.midiNote >= 0 && ev.midiNote < static_cast<int>(heldNoteCounts_.size()) &&
@@ -164,6 +166,12 @@ public:
         heldNoteCounts_.fill(0);
         activeCount_ = 0;
         sympathetic_.reset();
+    }
+
+    void setPitchBend(float semitones) noexcept {
+        pitchBendSemitones_ = clamp(semitones, -24.0f, 24.0f);
+        for (size_t i = 0; i < maxVoices_; ++i)
+            voices_[i].setPitchBend(pitchBendSemitones_);
     }
 
     void setMasterGain(float g) noexcept { masterGain_ = g; }
@@ -377,6 +385,7 @@ private:
     size_t activeCount_ = 0;
     float masterGain_ = 0.5f;
     float brightness_ = 0.5f;
+    float pitchBendSemitones_ = 0.0f;
     float sustainPedal_ = 0.0f;
 
     std::vector<size_t> activeIdx_;
