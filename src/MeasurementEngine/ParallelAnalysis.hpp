@@ -75,7 +75,9 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
 
             r.key = std::move(key);
             r.score = r.key.confidence * (0.35f + 0.65f * jobs[i].velocityCenter);
-            r.ok = r.key.confidence > 0.05f;
+            r.ok = !r.key.partials.empty() &&
+                   std::isfinite(r.key.confidence) &&
+                   r.key.confidence > 0.05f;
             results[i] = std::move(r);
 
             size_t d = done.fetch_add(1, std::memory_order_relaxed) + 1;
