@@ -75,6 +75,7 @@ int main() {
     retainedTake.roundRobinIndex = 2;
     retainedTake.groupId = 456;
     retainedTake.microphone = MicSlot::Player;
+    retainedTake.hasMicrophoneMapping = true;
     retainedTake.sourcePath = "Samples\\Piano C4 RR3.wav";
     retainedTake.parameters = profileV2Source->keys[39];
     profileV2Source->velocityTakes[39].push_back(retainedTake);
@@ -97,6 +98,7 @@ int main() {
     releaseEvent.takeIndex = 1;
     releaseEvent.groupId = 789;
     releaseEvent.microphone = MicSlot::Room;
+    releaseEvent.hasMicrophoneMapping = true;
     releaseEvent.hasExplicitVelocityMapping = false;
     releaseEvent.hasVelocityHint = false;
     releaseEvent.sourcePath = "Samples\\Release C4.wav";
@@ -120,6 +122,7 @@ int main() {
     assert(loadedTake.measuredVelocity == 28 && loadedTake.takeIndex == 3);
     assert(loadedTake.roundRobinIndex == 2 && loadedTake.groupId == 456);
     assert(loadedTake.microphone == MicSlot::Player);
+    assert(loadedTake.hasMicrophoneMapping);
     assert(loadedTake.sourcePath == retainedTake.sourcePath);
     assert(loadedTake.hasExplicitVelocityMapping && !loadedTake.hasVelocityHint);
     const auto& loadedHintTake = profileV2Loaded->velocityTakes[39][1];
@@ -130,10 +133,85 @@ int main() {
     assert(profileV2Loaded->eventProfiles.front().eventType ==
            SampleEventType::NoteRelease);
     assert(profileV2Loaded->eventProfiles.front().microphone == MicSlot::Room);
+    assert(profileV2Loaded->eventProfiles.front().hasMicrophoneMapping);
     assert(profileV2Loaded->eventProfiles.front().hasTonalFeatures);
     assert(std::abs(profileV2Loaded->eventProfiles.front().audioFeatures.energy -
                     0.125f) < 1.0e-6f);
     std::filesystem::remove(profileV2Path);
+
+    // The v2 loader must continue to read the original v1 on-disk layout.
+    const auto profileV1Path =
+        std::filesystem::temp_directory_path() / "ASFI-profile-v1-compat.sfsp";
+    {
+        std::ofstream out(profileV1Path, std::ios::binary);
+        assert(out.good());
+        const uint32_t magic = 0x53465350;
+        const uint32_t version = 1;
+        const auto writeLegacyString = [&](const std::string& value) {
+            const uint32_t length = static_cast<uint32_t>(value.size());
+            out.write(reinterpret_cast<const char*>(&length), sizeof(length));
+            if (length)
+                out.write(value.data(), static_cast<std::streamsize>(length));
+        };
+        out.write(reinterpret_cast<const char*>(&magic), sizeof(magic));
+        out.write(reinterpret_cast<const char*>(&version), sizeof(version));
+        writeLegacyString("Legacy v1 profile");
+        writeLegacyString("Original manufacturer");
+        writeLegacyString("Original model");
+        writeLegacyString("0.1.0");
+        writeLegacyString("1.1");
+        const uint64_t profileId = 42;
+        const float sampleRate = 44100.0f;
+        const int numKeys = 1;
+        const int lowestMidiNote = 60;
+        const float confidence = 0.75f;
+        const bool validated = false;
+        const PedalModel pedal{};
+        const float stereoWidth = 0.5f;
+        const float roomSize = 0.25f;
+        out.write(reinterpret_cast<const char*>(&profileId), sizeof(profileId));
+        out.write(reinterpret_cast<const char*>(&sampleRate), sizeof(sampleRate));
+        out.write(reinterpret_cast<const char*>(&numKeys), sizeof(numKeys));
+        out.write(reinterpret_cast<const char*>(&lowestMidiNote), sizeof(lowestMidiNote));
+        out.write(reinterpret_cast<const char*>(&confidence), sizeof(confidence));
+        out.write(reinterpret_cast<const char*>(&validated), sizeof(validated));
+        out.write(reinterpret_cast<const char*>(&pedal), sizeof(pedal));
+        out.write(reinterpret_cast<const char*>(&stereoWidth), sizeof(stereoWidth));
+        out.write(reinterpret_cast<const char*>(&roomSize), sizeof(roomSize));
+
+        const KeyProfile legacyKey = p.keys[39];
+        out.write(reinterpret_cast<const char*>(&legacyKey.fundamentalHz), sizeof(float));
+        out.write(reinterpret_cast<const char*>(&legacyKey.inharmonicityB), sizeof(float));
+        out.write(reinterpret_cast<const char*>(&legacyKey.numStrings), sizeof(int));
+        out.write(reinterpret_cast<const char*>(legacyKey.stringDetuneCents.data()),
+                  sizeof(float) * 3);
+        const uint32_t partialCount = static_cast<uint32_t>(
+            std::min(legacyKey.partials.size(), size_t(kMaxPartialsPerVoice)));
+        out.write(reinterpret_cast<const char*>(&partialCount), sizeof(partialCount));
+        for (uint32_t i = 0; i < partialCount; ++i)
+            out.write(reinterpret_cast<const char*>(&legacyKey.partials[i]), sizeof(Partial));
+        out.write(reinterpret_cast<const char*>(&legacyKey.decay), sizeof(MultiStageDecay));
+        out.write(reinterpret_cast<const char*>(&legacyKey.residual), sizeof(NoiseStatistics));
+        out.write(reinterpret_cast<const char*>(&legacyKey.hammer), sizeof(HammerModel));
+        out.write(reinterpret_cast<const char*>(&legacyKey.attackTime), sizeof(float));
+        out.write(reinterpret_cast<const char*>(&legacyKey.releaseTime), sizeof(float));
+        out.write(reinterpret_cast<const char*>(&legacyKey.keyOffNoiseGain), sizeof(float));
+        out.write(reinterpret_cast<const char*>(&legacyKey.confidence), sizeof(float));
+        assert(out.good());
+    }
+    auto profileV1Loaded = std::make_unique<InstrumentProfile>();
+    assert(loadInstrumentProfile(*profileV1Loaded, profileV1Path.string()));
+    assert(profileV1Loaded->name == "Legacy v1 profile");
+    assert(profileV1Loaded->formatVersion == "1.1");
+    assert(profileV1Loaded->numKeys == 1);
+    assert(profileV1Loaded->lowestMidiNote == 60);
+    assert(std::abs(profileV1Loaded->sampleRateUsed - 44100.0f) < 1.0e-6f);
+    assert(std::abs(profileV1Loaded->keys[0].fundamentalHz -
+                    legacyKey.fundamentalHz) < 1.0e-6f);
+    assert(!profileV1Loaded->hasMicProfiles);
+    assert(profileV1Loaded->velocityTakes[0].empty());
+    assert(profileV1Loaded->eventProfiles.empty());
+    std::filesystem::remove(profileV1Path);
 
     // WAV reader: chunk padding, stereo downmix, recursive discovery, and
     // strict detection of truncated RIFF payloads.
