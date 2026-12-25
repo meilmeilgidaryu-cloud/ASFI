@@ -284,9 +284,9 @@ Steinberg::tresult PLUGIN_API SampleFreeSynthProcessor::setState(
     Steinberg::IBStreamer streamer(state, kLittleEndian);
     // Defaults match PluginProcessor and the controller's normalized values.
     std::array<float, PluginProcessor::kNumParams> values{
-        0.4f, 0.5f, 0.15f, 0.35f,
-        0.5f, 0.5f, 0.5f, 0.5f, 0.575f,
-        1.0f / 3.0f, 1.0f / 3.0f, 1.0f / 3.0f, 0.75f
+        0.35f, 0.5f, 0.18f, 0.35f,
+        0.04040404f, 0.19191919f, 0.05527638f, 0.5f, 0.575f,
+        0.35f, 0.4f, 0.3f, 0.75f
     };
 
     // The original VST3 build stored four floats. Continue loading those
