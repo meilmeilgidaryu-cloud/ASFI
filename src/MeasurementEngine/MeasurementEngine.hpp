@@ -542,40 +542,42 @@ public:
         for (auto& r : results) {
             // An unidentified source can still provide its per-Take stereo
             // metrics, but must not become a fabricated "Close" microphone.
-            if (!r.ok || r.take.micName.empty())
+            if (!r.ok)
                 continue;
-            const std::string micIdentity = r.take.micName;
+            if (!r.take.micName.empty()) {
+                const std::string micIdentity = r.take.micName;
 
-            // Compare microphone coloration and relative timing only between
-            // matching key/velocity/RR/group recordings. This prevents one
-            // mic's low-note energy from being misread as frequency response.
-            const TakeMatchKey matchKey{
-                r.midiNote,
-                r.take.midiVelocityMin,
-                r.take.midiVelocityMax,
-                r.take.roundRobinIndex,
-                r.take.groupId
-            };
-            auto& matched = matchedMicGroups[matchKey][micIdentity];
-            matched.slot = static_cast<int>(r.mic);
-            matched.onsetDelayMs += r.take.attackDelayMs;
-            ++matched.onsetCount;
-            if (std::abs(r.take.explicitMicDelayMs) > 1.0e-6f) {
-                matched.explicitDelayMs += r.take.explicitMicDelayMs;
-                ++matched.explicitDelayCount;
-            }
-            for (size_t band = 0; band < matched.spectralEnergy.size(); ++band)
-                matched.spectralEnergy[band] +=
-                    std::max(0.0f, r.take.spectralBandEnergy[band]);
-
-            auto& mic = micAccum[micIdentity];
-            mic.slot = static_cast<int>(r.mic);
-            if (r.take.stereoMeasured) {
-                mic.stereoPan += r.take.stereoPan;
-                mic.stereoWidth += r.take.stereoWidth;
-                mic.channelCorrelation += r.take.channelCorrelation;
-                ++mic.stereoCount;
-            }
+                // Compare microphone coloration and relative timing only between
+                // matching key/velocity/RR/group recordings. This prevents one
+                // mic's low-note energy from being misread as frequency response.
+                const TakeMatchKey matchKey{
+                    r.midiNote,
+                    r.take.midiVelocityMin,
+                    r.take.midiVelocityMax,
+                    r.take.roundRobinIndex,
+                    r.take.groupId
+                };
+                auto& matched = matchedMicGroups[matchKey][micIdentity];
+                matched.slot = static_cast<int>(r.mic);
+                matched.onsetDelayMs += r.take.attackDelayMs;
+                ++matched.onsetCount;
+                if (std::abs(r.take.explicitMicDelayMs) > 1.0e-6f) {
+                    matched.explicitDelayMs += r.take.explicitMicDelayMs;
+                    ++matched.explicitDelayCount;
+                }
+                for (size_t band = 0; band < matched.spectralEnergy.size(); ++band)
+                    matched.spectralEnergy[band] +=
+                        std::max(0.0f, r.take.spectralBandEnergy[band]);
+    
+                auto& mic = micAccum[micIdentity];
+                mic.slot = static_cast<int>(r.mic);
+                if (r.take.stereoMeasured) {
+                    mic.stereoPan += r.take.stereoPan;
+                    mic.stereoWidth += r.take.stereoWidth;
+                    mic.channelCorrelation += r.take.channelCorrelation;
+                    ++mic.stereoCount;
+                }
+                }
             auto& cur = bestPerNoteMic[r.midiNote][r.mic];
             auto& sc = scorePer[r.midiNote][r.mic];
             auto& lc = layerCount[r.midiNote][r.mic];
