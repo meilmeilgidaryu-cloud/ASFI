@@ -282,11 +282,28 @@ Steinberg::tresult PLUGIN_API SampleFreeSynthProcessor::setState(
     Steinberg::IBStream* state) {
     if (!state) return Steinberg::kInvalidArgument;
     Steinberg::IBStreamer streamer(state, kLittleEndian);
-    std::array<float, PluginProcessor::kNumParams> values{};
-    for (float& value : values) {
-        if (!streamer.readFloat(value) || !std::isfinite(value))
+    // Defaults match PluginProcessor and the controller's normalized values.
+    std::array<float, PluginProcessor::kNumParams> values{
+        0.4f, 0.5f, 0.15f, 0.35f,
+        0.5f, 0.5f, 0.5f, 0.5f, 0.575f,
+        1.0f / 3.0f, 1.0f / 3.0f, 1.0f / 3.0f, 0.75f
+    };
+
+    // The original VST3 build stored four floats. Continue loading those
+    // sessions while defaulting controls introduced in the expanded version.
+    for (size_t index = 0; index < 4; ++index) {
+        if (!streamer.readFloat(values[index]) || !std::isfinite(values[index]))
             return Steinberg::kResultFalse;
     }
+    for (size_t index = 4; index < values.size(); ++index) {
+        if (!streamer.readFloat(values[index])) {
+            if (index == 4) break; // Legacy four-parameter state.
+            return Steinberg::kResultFalse;
+        }
+        if (!std::isfinite(values[index]))
+            return Steinberg::kResultFalse;
+    }
+
     engine_.setState(reinterpret_cast<const Steinberg::uint8*>(values.data()),
                      sizeof(values));
     return Steinberg::kResultOk;
