@@ -28,6 +28,8 @@ public:
     void prepare(float sampleRate) {
         sampleRate_ = sampleRate;
         sampleRateCached_ = sampleRate;
+        pitchBendRatio_ = 1.0f;
+        baseFundamentalHz_ = 440.0f;
         soa_.count = 0;
         modal_.prepare(sampleRate);
         waveguide_.prepare(sampleRate);
@@ -47,21 +49,25 @@ public:
         velocity_ = clamp(ev.velocity, 0.0f, 1.0f);
         key_ = &key;
         masterGain_ = masterGain;
+        baseFundamentalHz_ = key.fundamentalHz * centsToRatio(ev.detuneCents);
 
         // --- SIMD SoA resonator bank ---
         const size_t n = std::min(key.partials.size(), ResonatorSoA::kMax);
         soa_.count = 0;
         soa_.reset();
 
-        const float f0 = key.fundamentalHz * centsToRatio(ev.detuneCents);
+        const float f0 = baseFundamentalHz_ * pitchBendRatio_;
         size_t written = 0;
         for (size_t i = 0; i < n; ++i) {
             const auto& p = key.partials[i];
-            float freq = f0 * p.frequencyRatio;
-            if (freq >= sampleRate_ * 0.49f || freq < 20.0f) continue;
-            float amp = p.amplitude * (0.55f + 0.45f * velocity_);
-            float decay = p.decayRate * (1.0f + 0.25f * (1.0f - velocity_));
-            soa_.setup(written, freq, decay, amp, sampleRate_);
+            const float baseFrequency = baseFundamentalHz_ * p.frequencyRatio;
+            const float frequency = baseFrequency * pitchBendRatio_;
+            if (frequency >= sampleRate_ * 0.49f || frequency < 20.0f) continue;
+            const float amp = p.amplitude * (0.55f + 0.45f * velocity_);
+            const float decay = p.decayRate * (1.0f + 0.25f * (1.0f - velocity_));
+            // Store the unbent frequency; pitch bend can then retune each lane
+            // without resetting its resonator state.
+            soa_.setup(written, baseFrequency, decay, amp, sampleRate_);
             ++written;
         }
         soa_.count = written;
@@ -74,6 +80,7 @@ public:
             size_t padded = padToSimdWidth(soa_.count, 8);
             if (padded <= ResonatorSoA::kMax) soa_.count = padded;
         }
+        soa_.setFrequencyRatio(pitchBendRatio_);
 
         modal_.setModes(globalModes.empty() ? key.bodyModes : globalModes);
         waveguide_.setFrequency(f0);
@@ -121,6 +128,14 @@ public:
         mech_.setHammerStats(hammer);
         mech_.setKeyOffStats(keyOff);
         mech_.setPedalStats(pedal);
+    }
+
+    void setPitchBend(float semitones) noexcept {
+        pitchBendRatio_ = centsToRatio(clamp(semitones, -24.0f, 24.0f) * 100.0f);
+        if (!isActive()) return;
+
+        soa_.setFrequencyRatio(pitchBendRatio_);
+        waveguide_.setFrequency(baseFundamentalHz_ * pitchBendRatio_);
     }
 
     void setBrightness(float b) noexcept {
@@ -221,6 +236,8 @@ private:
 
     float sampleRate_ = 48000.0f;
     float sampleRateCached_ = 48000.0f;
+    float baseFundamentalHz_ = 440.0f;
+    float pitchBendRatio_ = 1.0f;
     int   midiNote_ = 60;
     float velocity_ = 0.8f;
     float masterGain_ = 1.0f;
