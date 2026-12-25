@@ -44,53 +44,53 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
     try {
         for (size_t i = 0; i < total; ++i) {
             pool.enqueue([&, i]() noexcept {
-            ParallelNoteResult result;
-            result.midiNote = jobs[i].midiNote;
-            result.mic = jobs[i].mic;
+                ParallelNoteResult result;
+                result.midiNote = jobs[i].midiNote;
+                result.mic = jobs[i].mic;
 
-            // Every job increments the completion counter, including jobs
-            // skipped due to cancellation or failed decoding. This keeps the
-            // caller-side progress pump and ThreadPool::wait() deterministic.
-            try {
-                if (!cancel || !cancel->load(std::memory_order_acquire)) {
-                    auto wav = WavLoader::load(jobs[i].path);
-                    if (wav.valid && wav.samples.size() >= 256) {
-                        const float expectedF0 = midiNoteToHz(jobs[i].midiNote);
-                        auto analysis = AnalysisPipeline::analyze(
-                            wav.samples.data(), wav.samples.size(),
-                            static_cast<float>(wav.sampleRate), expectedF0);
+                // Every job increments the completion counter, including jobs
+                // skipped due to cancellation or failed decoding. This keeps the
+                // caller-side progress pump and ThreadPool::wait() deterministic.
+                try {
+                    if (!cancel || !cancel->load(std::memory_order_acquire)) {
+                        auto wav = WavLoader::load(jobs[i].path);
+                        if (wav.valid && wav.samples.size() >= 256) {
+                            const float expectedF0 = midiNoteToHz(jobs[i].midiNote);
+                            auto analysis = AnalysisPipeline::analyze(
+                                wav.samples.data(), wav.samples.size(),
+                                static_cast<float>(wav.sampleRate), expectedF0);
 
-                        KeyProfile key;
-                        key.fundamentalHz = analysis.fundamentalHz;
-                        key.inharmonicityB = analysis.inharmonicityB;
-                        key.partials = std::move(analysis.partials);
-                        key.decay = analysis.decay;
-                        key.residual = analysis.residual;
-                        key.attackTime = analysis.attackTime;
-                        key.confidence = analysis.confidence;
-                        key.releaseTime = 0.08f + 0.05f *
-                            (1.0f - static_cast<float>(jobs[i].midiNote - 21) / 87.0f);
-                        key.keyOffNoiseGain =
-                            0.03f + 0.02f * analysis.percussiveEnergy;
-                        if (jobs[i].midiNote < 30) key.numStrings = 1;
-                        else if (jobs[i].midiNote < 50) key.numStrings = 2;
-                        else key.numStrings = 3;
+                            KeyProfile key;
+                            key.fundamentalHz = analysis.fundamentalHz;
+                            key.inharmonicityB = analysis.inharmonicityB;
+                            key.partials = std::move(analysis.partials);
+                            key.decay = analysis.decay;
+                            key.residual = analysis.residual;
+                            key.attackTime = analysis.attackTime;
+                            key.confidence = analysis.confidence;
+                            key.releaseTime = 0.08f + 0.05f *
+                                (1.0f - static_cast<float>(jobs[i].midiNote - 21) / 87.0f);
+                            key.keyOffNoiseGain =
+                                0.03f + 0.02f * analysis.percussiveEnergy;
+                            if (jobs[i].midiNote < 30) key.numStrings = 1;
+                            else if (jobs[i].midiNote < 50) key.numStrings = 2;
+                            else key.numStrings = 3;
 
-                        result.key = std::move(key);
-                        result.score = result.key.confidence *
-                            (0.35f + 0.65f * jobs[i].velocityCenter);
-                        result.ok = !result.key.partials.empty() &&
-                            std::isfinite(result.key.confidence) &&
-                            result.key.confidence > 0.05f;
+                            result.key = std::move(key);
+                            result.score = result.key.confidence *
+                                (0.35f + 0.65f * jobs[i].velocityCenter);
+                            result.ok = !result.key.partials.empty() &&
+                                std::isfinite(result.key.confidence) &&
+                                result.key.confidence > 0.05f;
+                        }
                     }
+                } catch (...) {
+                    // Corrupt samples and per-file allocation failures should
+                    // reject only this job, not terminate a worker or lose the
+                    // completion signal for the entire analysis batch.
+                    result.ok = false;
+                    result.score = 0.0f;
                 }
-            } catch (...) {
-                // Corrupt samples and per-file allocation failures should
-                // reject only this job, not terminate a worker or lose the
-                // completion signal for the entire analysis batch.
-                result.ok = false;
-                result.score = 0.0f;
-            }
 
                 results[i] = std::move(result);
                 done.fetch_add(1, std::memory_order_release);
