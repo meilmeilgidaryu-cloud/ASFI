@@ -19,6 +19,13 @@ enum class KontaktArticulation {
     Pedal,
     SoftPedal,
     Harmonic,
+    KeyPress,
+    KeyRelease,
+    Hammer,
+    Action,
+    Damper,
+    PedalDown,
+    PedalUp,
     Noise,       // dedicated mechanical / hammer / pedal noise samples
     Unknown
 };
@@ -40,8 +47,17 @@ struct KontaktSampleRef {
     float velocityMax = 1.0f;
     int roundRobin = 0;
     int groupId = 0;
+    int midiVelocityMin = 1;
+    int midiVelocityMax = 127;
     KontaktArticulation articulation = KontaktArticulation::Sustain;
     KontaktMicPosition mic = KontaktMicPosition::Unknown;
+    std::string takeId;
+    std::string micName;
+    std::string micType;
+    std::string micPositionName;
+    std::string micOrientation;
+    float micDistanceMeters = -1.0f;
+    float explicitMicDelayMs = 0.0f;
     std::string rawName;
     bool valid = false;
 };
@@ -120,6 +136,106 @@ public:
         }
     }
 
+    // Parse microphone annotations from a SFZ opcode set or a filename/folder.
+    // Tokens are deliberately conservative: unknown values stay blank instead
+    // of being converted into fabricated mic-placement metadata.
+    static void inferMicMetadata(KontaktSampleRef& ref,
+                                 const std::string& context) {
+        const std::string low = toLower(context);
+        const auto has = [&](const char* token) {
+            return low.find(token) != std::string::npos;
+        };
+
+        if (has("close") || has("spot") || has("near")) {
+            ref.mic = KontaktMicPosition::Close;
+            ref.micPositionName = "Close";
+        } else if (has("player") || has("performer") || has("bench")) {
+            ref.mic = KontaktMicPosition::Player;
+            ref.micPositionName = "Player";
+        } else if (has("ambient") || has("far") || has("overhead")) {
+            ref.mic = KontaktMicPosition::Ambient;
+            ref.micPositionName = "Ambient";
+        } else if (has("room") || has("hall") || has("space")) {
+            ref.mic = KontaktMicPosition::Room;
+            ref.micPositionName = "Room";
+        } else if (has("mid") || has("medium")) {
+            ref.mic = KontaktMicPosition::Medium;
+            ref.micPositionName = "Medium";
+        }
+
+        static constexpr const char* micTypes[] = {
+            "neumann", "schoeps", "dpa", "earthworks", "akg",
+            "sennheiser", "shure", "telefunken", "lewy", "ribbon",
+            "condenser", "dynamic", "electret", "tube", "contact"
+        };
+        for (const char* type : micTypes) {
+            if (has(type)) {
+                ref.micType = type;
+                break;
+            }
+        }
+
+        static constexpr const char* orientations[] = {
+            "omni", "supercardioid", "hypercardioid", "cardioid",
+            "figure8", "fig-8", "fig8", "bidirectional",
+            "front", "rear", "upward", "downward", "up", "down"
+        };
+        for (const char* orientation : orientations) {
+            if (has(orientation)) {
+                ref.micOrientation = orientation;
+                break;
+            }
+        }
+
+        // Distance annotations such as dist_25cm, distance-1.2m or
+        // micdist=450mm. No distance is inferred from a vague "close/room".
+        static const std::regex distanceRegex(
+            R"((?:micdist|distance|dist)[_\-= ]?(\d+(?:\.\d+)?)(mm|cm|m))",
+            std::regex::icase);
+        std::smatch distanceMatch;
+        if (std::regex_search(low, distanceMatch, distanceRegex)) {
+            try {
+                float distance = std::stof(distanceMatch[1].str());
+                const std::string unit = distanceMatch[2].str();
+                if (unit == "mm") distance *= 0.001f;
+                else if (unit == "cm") distance *= 0.01f;
+                if (std::isfinite(distance) && distance > 0.0f &&
+                    distance <= 100.0f)
+                    ref.micDistanceMeters = distance;
+            } catch (...) {
+                ref.micDistanceMeters = -1.0f;
+            }
+        }
+
+        static const std::regex delayRegex(
+            R"((?:micdelay|delay)[_\-= ]?(-?\d+(?:\.\d+)?)ms)",
+            std::regex::icase);
+        std::smatch delayMatch;
+        if (std::regex_search(low, delayMatch, delayRegex)) {
+            try {
+                const float delay = std::stof(delayMatch[1].str());
+                if (std::isfinite(delay) && std::abs(delay) <= 500.0f)
+                    ref.explicitMicDelayMs = delay;
+            } catch (...) {
+                ref.explicitMicDelayMs = 0.0f;
+            }
+        }
+
+        if (ref.micName.empty() && !ref.micType.empty()) {
+            ref.micName = ref.micPositionName.empty()
+                ? ref.micType : ref.micPositionName + " " + ref.micType;
+        }
+    }
+
+    static void setMidiVelocityRange(KontaktSampleRef& ref) noexcept {
+        ref.midiVelocityMin = std::clamp(
+            static_cast<int>(std::lround(ref.velocityMin * 127.0f)), 1, 127);
+        ref.midiVelocityMax = std::clamp(
+            static_cast<int>(std::lround(ref.velocityMax * 127.0f)), 1, 127);
+        if (ref.midiVelocityMax < ref.midiVelocityMin)
+            std::swap(ref.midiVelocityMin, ref.midiVelocityMax);
+    }
+
     // Collect release / pedal samples separately for future mechanical noise modeling
     static std::vector<KontaktSampleRef> filterArticulation(
         const std::vector<KontaktSampleRef>& samples,
@@ -164,14 +280,22 @@ private:
         // ---- Articulation ----
         ref.articulation = detectArticulation(lowerName, lowerPath);
 
-        // ---- Mic position ----
-        ref.mic = detectMic(lowerName, lowerPath);
+        // ---- Microphone identity / geometry annotations ----
+        inferMicMetadata(ref, lowerPath);
+        if (ref.micName.empty()) {
+            ref.micName = (slash == std::string::npos)
+                ? name : path.substr(0, slash);
+            const size_t parentSlash = ref.micName.find_last_of("/\\");
+            if (parentSlash != std::string::npos)
+                ref.micName = ref.micName.substr(parentSlash + 1);
+        }
 
         // ---- MIDI / Note ----
         ref.midiNote = detectMidiNote(name, path);
 
         // ---- Velocity ----
         detectVelocity(lowerName, ref);
+        setMidiVelocityRange(ref);
 
         // ---- Round robin ----
         {
@@ -180,6 +304,9 @@ private:
             if (std::regex_search(name, m, re))
                 ref.roundRobin = std::stoi(m[1].str());
         }
+        ref.takeId = name + "#rr" + std::to_string(ref.roundRobin);
+
+        // ---- Event articulation ----
 
         // Folder note fallback
         if (ref.midiNote < 0 && slash != std::string::npos) {
@@ -301,6 +428,22 @@ private:
         auto has = [&](const char* t) {
             return lowerName.find(t) != std::string::npos || lowerPath.find(t) != std::string::npos;
         };
+        if (has("pedal_down") || has("pedaldown") || has("pedal_on"))
+            return KontaktArticulation::PedalDown;
+        if (has("pedal_up") || has("pedalup") || has("pedal_off"))
+            return KontaktArticulation::PedalUp;
+        if (has("damper") || has("sustain_pedal") || has("damp"))
+            return KontaktArticulation::Damper;
+        if (has("hammer") || has("mallet"))
+            return KontaktArticulation::Hammer;
+        if (has("action") || has("escapement") || has("let_off"))
+            return KontaktArticulation::Action;
+        if (has("keypress") || has("key_press") || has("key-down") ||
+            has("keydown") || has("noteon"))
+            return KontaktArticulation::KeyPress;
+        if (has("keyrelease") || has("key_release") || has("key-up") ||
+            has("keyup") || has("noteoff"))
+            return KontaktArticulation::KeyRelease;
         if (has("release") || has("keyoff") || has("key-off") || has("rel_"))
             return KontaktArticulation::Release;
         if (has("staccato") || has("stacc") || has("short"))
