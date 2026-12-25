@@ -3,6 +3,9 @@
 #include "base/source/fstreamer.h"
 #include "pluginterfaces/base/ibstream.h"
 
+#include <algorithm>
+#include <cmath>
+
 namespace sfs::vst3 {
 
 Steinberg::tresult PLUGIN_API SampleFreeSynthController::initialize(
@@ -39,9 +42,9 @@ Steinberg::tresult PLUGIN_API SampleFreeSynthController::setComponentState(
     };
     for (const auto id : ids) {
         float value = 0.0f;
-        if (!streamer.readFloat(value))
+        if (!streamer.readFloat(value) || !std::isfinite(value))
             return Steinberg::kResultFalse;
-        setParamNormalized(id, value);
+        setParamNormalized(id, std::clamp(value, 0.0f, 1.0f));
     }
     return Steinberg::kResultOk;
 }
