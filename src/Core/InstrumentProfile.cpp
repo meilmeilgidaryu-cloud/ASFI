@@ -415,7 +415,10 @@ bool readExtension(std::istream& in, InstrumentProfile& profile) {
             take.microphone = static_cast<MicSlot>(mic);
             if (take.velocityMin < 1 || take.velocityMax > 127 ||
                 take.velocityMin > take.velocityMax ||
-                take.measuredVelocity < 1 || take.measuredVelocity > 127)
+                ((take.hasExplicitVelocityMapping || take.hasVelocityHint) &&
+                 (take.measuredVelocity < 1 || take.measuredVelocity > 127)) ||
+                (!take.hasExplicitVelocityMapping && !take.hasVelocityHint &&
+                 take.measuredVelocity != 0))
                 return false;
         }
     }
