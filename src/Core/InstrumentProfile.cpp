@@ -146,7 +146,8 @@ bool writeKeyProfile(std::ostream& out, const KeyProfile& key) {
     if (!writePod(out, key.attackTime) ||
         !writePod(out, key.attackDelaySeconds) ||
         !writePod(out, key.stereoPosition) ||
-        !writePod(out, key.stereoWidth))
+        !writePod(out, key.stereoWidth) ||
+        !writePod(out, key.hasStereoMeasurement))
         return false;
     for (float rate : key.frequencyBandDecayRates)
         if (!writePod(out, rate))
@@ -202,7 +203,8 @@ bool readKeyProfile(std::istream& in, KeyProfile& key) {
     if (!readPod(in, key.attackTime) ||
         !readPod(in, key.attackDelaySeconds) ||
         !readPod(in, key.stereoPosition) ||
-        !readPod(in, key.stereoWidth))
+        !readPod(in, key.stereoWidth) ||
+        !readPod(in, key.hasStereoMeasurement))
         return false;
     for (float& rate : key.frequencyBandDecayRates)
         if (!readPod(in, rate))
