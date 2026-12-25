@@ -27,7 +27,7 @@
 - Separate note onset delay from attack rise time and estimate eight frequency-band decay slopes.
 - Serialize take, event, per-microphone, noise, and soundboard data in profile format v2 while retaining v1 profile loading.
 
-The take/event model is now committed on `feature/velocity-take-event-profiles`. The legacy per-key profile remains the playback compatibility layer. Stereo measurement is still pending because decoded input is currently mono-folded; event sample tags do not replace raw MIDI controller capture.
+The take/event model is now committed on `feature/velocity-take-event-profiles`. The legacy per-key profile remains the playback compatibility layer. WAV and AIFF now retain front-left/front-right samples for per-key stereo position and width measurements; stereo extraction from FLAC and Media Foundation fallback remains pending. Event sample tags do not replace raw MIDI controller capture.
 
 ## Next development milestones
 
