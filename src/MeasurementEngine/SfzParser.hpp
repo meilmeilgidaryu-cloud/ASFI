@@ -170,6 +170,10 @@ public:
                     velocityHigh = std::clamp(parsed, 0, 127);
                 ref.velocityMin = velocityLow / 127.0f;
                 ref.velocityMax = velocityHigh / 127.0f;
+                ref.midiVelocityMin = velocityLow == 0 ? 1 : velocityLow;
+                ref.midiVelocityMax = velocityHigh;
+                if (ref.midiVelocityMax < ref.midiVelocityMin)
+                    std::swap(ref.midiVelocityMin, ref.midiVelocityMax);
                 if (ref.velocityMax < ref.velocityMin)
                     std::swap(ref.velocityMin, ref.velocityMax);
 
@@ -177,12 +181,42 @@ public:
                     ref.roundRobin = parsed;
                 if (parseInteger(get("group"), parsed))
                     ref.groupId = parsed;
+                ref.takeId = sampleName + "#group" +
+                    std::to_string(ref.groupId) + "#rr" +
+                    std::to_string(ref.roundRobin);
+
+                ref.micName = get("mic_name");
+                ref.micType = get("mic_type");
+                ref.micPositionName = get("mic_position");
+                ref.micOrientation = get("mic_orientation");
+                int distanceMillimeters = -1;
+                if (parseInteger(get("mic_distance_mm"), distanceMillimeters) &&
+                    distanceMillimeters > 0 && distanceMillimeters <= 100000)
+                    ref.micDistanceMeters = distanceMillimeters / 1000.0f;
+                const std::string micContext =
+                    get("mic") + " " + get("mic_name") + " " +
+                    get("mic_type") + " " + get("mic_position") + " " +
+                    get("mic_orientation") + " " + sampleName;
+                KontaktMapper::inferMicMetadata(ref, micContext);
 
                 const std::string trigger = lower(get("trigger"));
                 const std::string label = lower(get("sw_label") + " " + get("label"));
                 if (trigger.find("release") != std::string::npos ||
                     label.find("release") != std::string::npos) {
-                    ref.articulation = KontaktArticulation::Release;
+                    ref.articulation = KontaktArticulation::KeyRelease;
+                } else if (trigger.find("attack") != std::string::npos ||
+                           label.find("keypress") != std::string::npos) {
+                    ref.articulation = KontaktArticulation::KeyPress;
+                } else if (label.find("hammer") != std::string::npos) {
+                    ref.articulation = KontaktArticulation::Hammer;
+                } else if (label.find("action") != std::string::npos) {
+                    ref.articulation = KontaktArticulation::Action;
+                } else if (label.find("damper") != std::string::npos) {
+                    ref.articulation = KontaktArticulation::Damper;
+                } else if (label.find("pedal_down") != std::string::npos) {
+                    ref.articulation = KontaktArticulation::PedalDown;
+                } else if (label.find("pedal_up") != std::string::npos) {
+                    ref.articulation = KontaktArticulation::PedalUp;
                 } else if (label.find("pedal") != std::string::npos) {
                     ref.articulation = KontaktArticulation::Pedal;
                 } else if (label.find("stacc") != std::string::npos) {
