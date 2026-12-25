@@ -127,6 +127,9 @@ struct MicrophoneProfile {
     std::string microphoneType;
     std::string position;
     std::string orientation;
+    float azimuthDegrees = 0.0f;
+    float elevationDegrees = 0.0f;
+    bool directionMeasured = false;
     float distanceMeters = -1.0f;
     float relativeDelayMs = 0.0f;
     float stereoPan = 0.0f;
@@ -156,6 +159,9 @@ struct VelocityTakeProfile {
     std::string samplePath;
     std::string micName;
     int micSlot = 0;
+    float micAzimuthDegrees = 0.0f;
+    float micElevationDegrees = 0.0f;
+    bool micDirectionMeasured = false;
     bool velocityRangeKnown = false;
     float fundamentalHz = 440.0f;
     float inharmonicityB = 0.0001f;
