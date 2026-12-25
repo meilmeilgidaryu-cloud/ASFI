@@ -78,6 +78,23 @@ int main() {
     assert(receivedCc == 1);
     assert(std::abs(receivedBend - 1.25f) < 1e-6f);
 
+    // SPSC queue FIFO, full, and empty conditions.
+    SpscQueue<RtMessage, 4> queue;
+    for (int i = 0; i < 3; ++i) {
+        RtMessage message;
+        message.note = 60 + i;
+        assert(queue.tryPush(message));
+    }
+    RtMessage overflow;
+    assert(!queue.tryPush(overflow));
+    for (int i = 0; i < 3; ++i) {
+        RtMessage received;
+        assert(queue.tryPop(received));
+        assert(received.note == 60 + i);
+    }
+    RtMessage empty;
+    assert(!queue.tryPop(empty));
+
     // Resonator pitch-bend retuning preserves the stored baseline frequency.
     ResonatorSoA pitchResonator;
     pitchResonator.setup(0, 440.0f, 1.0f, 1.0f, 48000.0f);
