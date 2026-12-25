@@ -372,6 +372,7 @@ private:
             case MeasurementStudioState::Phase::Reviewing: return "Reviewing";
             case MeasurementStudioState::Phase::SavingProfile: return "Saving";
             case MeasurementStudioState::Phase::Done: return "Done";
+            case MeasurementStudioState::Phase::Cancelled: return "Cancelled";
             case MeasurementStudioState::Phase::Error: return "Error";
         }
         return "?";
