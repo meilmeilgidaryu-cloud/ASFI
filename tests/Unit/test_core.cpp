@@ -580,6 +580,29 @@ int main() {
     assert(std::abs(stereoMetrics.interChannelDelayMs) < 2.5f);
     assert(stereoMetrics.spectralCentroidHz > 0.0f);
 
+    // A persistent non-harmonic peak is recorded as a body resonance mode,
+    // separately from the note's harmonic partial series.
+    std::vector<float> resonantNote(16384);
+    for (size_t i = 0; i < resonantNote.size(); ++i) {
+        const float t = static_cast<float>(i) / 48000.0f;
+        resonantNote[i] =
+            0.55f * std::sin(2.0f * kPi * 440.0f * t) +
+            0.14f * std::sin(2.0f * kPi * 880.0f * t) +
+            0.30f * std::sin(2.0f * kPi * 1500.0f * t) *
+                std::exp(-t * 2.0f);
+    }
+    const auto resonanceAnalysis = AnalysisPipeline::analyze(
+        resonantNote.data(), resonantNote.size(), 48000.0f, 440.0f);
+    assert(!resonanceAnalysis.bodyModes.empty());
+    const auto resonancePeak = std::min_element(
+        resonanceAnalysis.bodyModes.begin(), resonanceAnalysis.bodyModes.end(),
+        [](const ModalResonatorParams& left, const ModalResonatorParams& right) {
+            return std::abs(left.frequency - 1500.0f) <
+                   std::abs(right.frequency - 1500.0f);
+        });
+    assert(resonancePeak != resonanceAnalysis.bodyModes.end());
+    assert(std::abs(resonancePeak->frequency - 1500.0f) < 120.0f);
+
     // Microphone annotation parsing does not infer a distance from a generic
     // "close" label, but records explicitly named type, angle, distance and delay.
     KontaktSampleRef micMetadata;
@@ -602,6 +625,8 @@ int main() {
     quietTake.roundRobinIndex = 1;
     quietTake.takeId = "soft-rr1";
     quietTake.measured = true;
+    quietTake.bodyModes.push_back({1500.0f, 0.3f, 22.0f, 4.0f});
+    velocityKey.bodyModes.push_back({1500.0f, 0.3f, 22.0f, 4.0f});
     velocityKey.velocityTakes.push_back(quietTake);
     velocityKey.velocityTakeMap[0].push_back(0);
     velocityKey.velocityTakeMap[47].push_back(0);
@@ -647,6 +672,8 @@ int main() {
     assert(serializationLoaded->keys[39].takesForVelocity(1).front() == 0);
     assert(serializationLoaded->keys[39].takesForVelocity(127).front() == 1);
     assert(serializationLoaded->keys[39].velocityTakes[1].takeId == "loud-rr2");
+    assert(serializationLoaded->keys[39].bodyModes.size() == 1);
+    assert(serializationLoaded->keys[39].velocityTakes[0].bodyModes.size() == 1);
     assert(serializationLoaded->microphones.size() == 1);
     assert(serializationLoaded->microphones[0].microphoneType == "neumann");
     assert(std::abs(serializationLoaded->microphones[0].distanceMeters - 0.25f) < 1e-6f);
