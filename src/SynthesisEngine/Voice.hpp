@@ -28,6 +28,7 @@ public:
     void prepare(float sampleRate) {
         sampleRate_ = sampleRate;
         sampleRateCached_ = sampleRate;
+        sampleInterval_ = 1.0f / std::max(sampleRate_, 1.0f);
         pitchBendRatio_ = 1.0f;
         baseFundamentalHz_ = 440.0f;
         soa_.count = 0;
@@ -49,6 +50,7 @@ public:
         velocity_ = clamp(ev.velocity, 0.0f, 1.0f);
         updateStereoPan_();
         key_ = &key;
+        updateEnvelopeCoefficients_();
         masterGain_ = masterGain;
         baseFundamentalHz_ = key.fundamentalHz * centsToRatio(ev.detuneCents);
 
@@ -108,6 +110,7 @@ public:
         if (state_ == VoiceState::Idle || state_ == VoiceState::Finished) return;
         state_ = VoiceState::Release;
         releaseVel_ = releaseVelocity;
+        updateEnvelopeCoefficients_();
         if (key_) mech_.triggerKeyOff(key_->keyOffNoiseGain);
     }
 
@@ -121,6 +124,12 @@ public:
         residualFilter_.reset();
         residualBank_.reset();
         dcBlock_.reset();
+    }
+
+    // VoiceManager calls this after changing the per-voice key envelope
+    // times while the note is still active.
+    void refreshEnvelopeCoefficients() noexcept {
+        updateEnvelopeCoefficients_();
     }
 
     void setNoiseStats(const NoiseStatistics& hammer,
@@ -207,10 +216,15 @@ private:
         panRightGain_ = std::sin(angle);
     }
 
+    void updateEnvelopeCoefficients_() noexcept {
+        const float attack = key_ ? key_->attackTime : 0.005f;
+        const float release = key_ ? key_->releaseTime : 0.1f;
+        attackCoeff_ = sampleInterval_ / std::max(attack, 0.0005f);
+        releaseCoeff_ = std::exp(-sampleInterval_ / std::max(release, 0.01f));
+    }
+
     float renderOne_() noexcept {
         if (!isActive()) return 0.0f;
-
-        const float dt = 1.0f / std::max(sampleRate_, 1.0f);
         const float residualScale = (key_ && key_->residual.energy > 0.0f)
             ? key_->residual.energy * velocity_ * 0.12f : 0.0f;
 
@@ -230,19 +244,15 @@ private:
         sample = toneFilter_.process(sample);
         sample = dcBlock_.process(sample);
 
-        age_ += dt;
+        age_ += sampleInterval_;
         if (state_ == VoiceState::Attack) {
-            const float attack = key_ ? key_->attackTime : 0.005f;
-            const float attackCoeff = dt / std::max(attack, 0.0005f);
-            gain_ += (1.0f - gain_) * attackCoeff;
+            gain_ += (1.0f - gain_) * attackCoeff_;
             if (gain_ > 0.995f) {
                 gain_ = 1.0f;
                 state_ = VoiceState::Sustain;
             }
         } else if (state_ == VoiceState::Release) {
-            const float release = key_ ? key_->releaseTime : 0.1f;
-            const float releaseCoeff = std::exp(-dt / std::max(release, 0.01f));
-            gain_ *= releaseCoeff;
+            gain_ *= releaseCoeff_;
             if (gain_ < 0.00008f) {
                 forceOff();
                 return 0.0f;
@@ -265,6 +275,9 @@ private:
 
     float sampleRate_ = 48000.0f;
     float sampleRateCached_ = 48000.0f;
+    float sampleInterval_ = 1.0f / 48000.0f;
+    float attackCoeff_ = 1.0f / (48000.0f * 0.005f);
+    float releaseCoeff_ = 0.9997917f;
     float baseFundamentalHz_ = 440.0f;
     float pitchBendRatio_ = 1.0f;
     int   midiNote_ = 60;

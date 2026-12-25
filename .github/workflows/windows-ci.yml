@@ -9,6 +9,7 @@ on:
     branches: [ main, master, develop ]
   pull_request:
     branches: [ main, master ]
+  workflow_dispatch:
 
 jobs:
   build:
@@ -48,6 +49,7 @@ jobs:
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     - name: Stage distributable package
+      if: matrix.config == 'Release'
       shell: pwsh
       run: |
         $stage = Join-Path $env:GITHUB_WORKSPACE "artifacts"
@@ -69,10 +71,36 @@ jobs:
         Copy-Item -LiteralPath third_party/README.md -Destination (Join-Path $stage "third_party")
         Copy-Item -LiteralPath third_party/dr_flac.h -Destination (Join-Path $licenses "dr_flac.h")
         Copy-Item -LiteralPath third_party/STEINBERG-VST3-SDK-LICENSE.txt -Destination $licenses
+
+        # Bundle the matching MSVC 14.x runtime for systems without a separately
+        # installed Visual C++ Redistributable. Copy the complete x64 CRT set so
+        # both the standalone EXE and VST3 module keep their app-local runtime.
+        $crtDir = Join-Path $env:VCToolsRedistDir "x64/Microsoft.VC143.CRT"
+        if (-not (Test-Path -LiteralPath $crtDir -PathType Container)) {
+          throw "MSVC runtime directory is missing: $crtDir"
+        }
+        $crtFiles = Get-ChildItem -LiteralPath $crtDir -File
+        if (-not $crtFiles -or $crtFiles.Count -eq 0) {
+          throw "No app-local MSVC runtime files were found in: $crtDir"
+        }
+        $vst3RuntimeDir = Join-Path $stage "SampleFreeSynth.vst3/Contents/x86_64-win"
+        foreach ($crtFile in $crtFiles) {
+          Copy-Item -LiteralPath $crtFile.FullName -Destination $stage -Force
+          Copy-Item -LiteralPath $crtFile.FullName -Destination $vst3RuntimeDir -Force
+        }
+        foreach ($requiredRuntime in @(
+          "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"
+        )) {
+          if (-not (Test-Path -LiteralPath (Join-Path $stage $requiredRuntime) -PathType Leaf)) {
+            throw "Required app-local MSVC runtime file was not staged: $requiredRuntime"
+          }
+        }
+
         "Commit: $env:GITHUB_SHA" | Set-Content -Path (Join-Path $stage "BUILD_INFO.txt")
         "Configuration: ${{ matrix.config }}" | Add-Content -Path (Join-Path $stage "BUILD_INFO.txt")
 
     - name: Upload distributable package
+      if: matrix.config == 'Release'
       uses: actions/upload-artifact@v4
       with:
         name: SampleFreeSynth-Windows-${{ matrix.config }}

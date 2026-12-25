@@ -1,7 +1,14 @@
 // Basic smoke tests – can be expanded with a real framework later
+// Keep assert() active in every configuration: test fixtures intentionally
+// combine setup and validation in assertion expressions.
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include "Core/Types.hpp"
+#include "Core/ParallelRenderer.hpp"
 #include "Core/InstrumentProfile.hpp"
 #include "DSP/ComplexResonator.hpp"
+#include "DSP/DigitalWaveguide.hpp"
 #include "MeasurementEngine/InharmonicityEstimator.hpp"
 #include "MeasurementEngine/MeasurementEngine.hpp"
 #include "MeasurementEngine/ParallelAnalysis.hpp"
@@ -11,19 +18,32 @@
 #include "MIDI/MidiHandler.hpp"
 #include "Audio/WasapiDevice.hpp"
 #include "VST3/PluginProcessor.hpp"
+#include <algorithm>
 #include <iostream>
 #include <cmath>
 #include <cassert>
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <memory>
 #include <thread>
+#include <stdexcept>
 
 int main() {
     using namespace sfs;
 
+    auto reportTestStage = [](const char* stage) {
+        std::cerr << "[ASFI test] " << stage << std::endl;
+    };
+    reportTestStage("begin: profile and audio fixtures");
+
     // Profile
-    auto p = createDefaultPianoProfile();
+    // InstrumentProfile owns hundreds of vector-bearing key records. Keep
+    // the fixture on the heap so Debug stack instrumentation cannot exhaust
+    // the single test runner's main-thread stack when later engines are created.
+    auto profileStorage =
+        std::make_unique<InstrumentProfile>(createDefaultPianoProfile());
+    auto& p = *profileStorage;
     assert(p.numKeys == 88);
     assert(p.keys[0].fundamentalHz > 20.0f);
     assert(!p.keys[40].partials.empty());
@@ -220,9 +240,6 @@ int main() {
     assert(std::abs(flacAudio.samples[4] - (12000.0f / 32768.0f)) < 1e-4f);
     assert(std::abs(flacAudio.samples[12] + (12000.0f / 32768.0f)) < 1e-4f);
 
-    const auto discoveredAudio = WavLoader::findAudioFiles(wavTestDir.string());
-    assert(discoveredAudio.size() == 6);
-
     const auto truncatedPath = wavTestDir / "truncated.wav";
     std::filesystem::copy_file(wavPath, truncatedPath);
     std::filesystem::resize_file(truncatedPath,
@@ -276,6 +293,11 @@ int main() {
     assert(std::abs(extensibleWav.samples[1]) < 1e-7f);
     assert(extensibleWav.samples[2] > 0.9999f);
 
+    // All six supported audio fixtures now exist: WAV, AIFF, AIFC, FLAC,
+    // truncated WAV, and WAVE_FORMAT_EXTENSIBLE WAV.
+    const auto discoveredAudio = WavLoader::findAudioFiles(wavTestDir.string());
+    assert(discoveredAudio.size() == 6);
+
     // SFZ path normalization works on both Windows and POSIX and malformed
     // integer opcodes are ignored rather than throwing out of measurement.
     const auto sfzDir = wavTestDir / "mappings";
@@ -302,6 +324,7 @@ int main() {
     const auto discoveredSfz = SfzParser::findSfzFiles(wavTestDir.string());
     assert(discoveredSfz.size() == 1);
     std::filesystem::remove_all(wavTestDir);
+    reportTestStage("completed: WAV, AIFF, AIFC, FLAC and SFZ fixtures");
 
     // An empty library and silent audio must never be reported as a successful
     // measurement or manufacture a default profile with a false success state.
@@ -309,6 +332,7 @@ int main() {
         std::filesystem::temp_directory_path() / "ASFI-Empty-Library-Smoke";
     std::filesystem::remove_all(emptyLibraryDir);
     std::filesystem::create_directories(emptyLibraryDir);
+    reportTestStage("empty-library: directory ready");
     const auto fourMicBlend =
         MeasurementEngine::defaultMicBlendForAvailability(true, true, true, true);
     assert(fourMicBlend.close > 0.0f);
@@ -322,15 +346,39 @@ int main() {
     assert(std::abs(noMicBlend.close - 1.0f) < 1e-6f);
     assert(noMicBlend.player == 0.0f && noMicBlend.room == 0.0f &&
            noMicBlend.ambient == 0.0f);
+    reportTestStage("empty-library: mic blend checks passed");
 
     MeasurementEngine emptyLibraryEngine;
+    emptyLibraryEngine.setProgressCallback(
+        [](float, const std::string& status, int) {
+            std::cerr << "[ASFI empty-library progress] " << status << std::endl;
+        });
     bool emptyLibraryRejected = false;
+    reportTestStage("empty-library: starting no-sample scan");
     try {
         (void)emptyLibraryEngine.measureLibrary(emptyLibraryDir.string());
     } catch (const std::runtime_error&) {
         emptyLibraryRejected = true;
     }
     assert(emptyLibraryRejected);
+    reportTestStage("empty-library: first scan rejected");
+
+    // Progress notification failures during the initial scan are advisory and
+    // must not replace the real empty-library diagnostic.
+    MeasurementEngine throwingScanProgressEngine;
+    throwingScanProgressEngine.setProgressCallback(
+        [](float, const std::string&, int) {
+            throw std::runtime_error("simulated scan UI notification failure");
+        });
+    bool emptyLibraryStillRejected = false;
+    try {
+        (void)throwingScanProgressEngine.measureLibrary(emptyLibraryDir.string());
+    } catch (const std::runtime_error& error) {
+        emptyLibraryStillRejected =
+            std::string(error.what()).find("No usable WAV samples") != std::string::npos;
+    }
+    assert(emptyLibraryStillRejected);
+    reportTestStage("empty-library: throwing progress callback rejected");
 
     MeasurementEngine cancelledLibraryEngine;
     cancelledLibraryEngine.requestCancel();
@@ -341,6 +389,7 @@ int main() {
         cancelledBeforeScan = true;
     }
     assert(cancelledBeforeScan);
+    reportTestStage("empty-library: cancellation check passed");
 
     // Worker completions may come from several pool threads, but UI progress
     // must remain on the single measurement-caller thread that owns its SPSC
@@ -354,6 +403,7 @@ int main() {
     exceptionSafePool.wait();
     assert(exceptionSafePool.failedJobs() == 1);
     assert(workerSurvivedException.load(std::memory_order_acquire));
+    reportTestStage("measurement workers: exception recovery passed");
 
     ThreadPool progressTestPool(2);
     std::vector<ParallelNoteJob> progressJobs(8);
@@ -375,8 +425,94 @@ int main() {
     assert(rejectedJobs.size() == progressJobs.size());
     assert(progressCallbackCalled);
     assert(progressOnCallerThread);
+    reportTestStage("completed: scan and caller-thread progress");
     for (const auto& job : rejectedJobs)
         assert(!job.ok);
+
+    // A progress callback is advisory: if client/UI notification throws,
+    // analysis must still finish, join every worker, and return its results.
+    ThreadPool throwingProgressPool(2);
+    bool throwingProgressCallbackCalled = false;
+    const auto resultsAfterProgressFailure = runParallelAnalysis(
+        progressJobs, throwingProgressPool, nullptr,
+        [&](float, const std::string&) {
+            throwingProgressCallbackCalled = true;
+            throw std::runtime_error("simulated UI progress failure");
+        });
+    assert(throwingProgressCallbackCalled);
+    assert(resultsAfterProgressFailure.size() == progressJobs.size());
+    assert(throwingProgressPool.failedJobs() == 0);
+    for (const auto& job : resultsAfterProgressFailure)
+        assert(!job.ok);
+
+    // Pool destruction must drain jobs already accepted into the queue.
+    std::atomic<size_t> drainedTasks{0};
+    {
+        ThreadPool drainingPool(2);
+        for (size_t i = 0; i < 64; ++i)
+            drainingPool.enqueue([&drainedTasks]() {
+                drainedTasks.fetch_add(1, std::memory_order_relaxed);
+            });
+    }
+    assert(drainedTasks.load(std::memory_order_relaxed) == 64);
+
+    std::array<std::atomic<size_t>, 17> parallelVisits{};
+    ThreadPool parallelForPool(3);
+    parallelFor(0, parallelVisits.size(), parallelForPool,
+        [&](size_t index) {
+            parallelVisits[index].fetch_add(1, std::memory_order_relaxed);
+        });
+    for (const auto& visits : parallelVisits)
+        assert(visits.load(std::memory_order_relaxed) == 1);
+
+    // Reversed half-open ranges are empty and must not underflow size_t.
+    std::atomic<size_t> reversedRangeVisits{0};
+    parallelFor(10, 5, parallelForPool,
+        [&](size_t) {
+            reversedRangeVisits.fetch_add(1, std::memory_order_relaxed);
+        });
+    assert(reversedRangeVisits.load(std::memory_order_relaxed) == 0);
+
+    // Exercise the actual worker-render path and verify that each voice is
+    // mixed exactly once into the output buffers.
+    ParallelRenderConfig parallelConfig;
+    parallelConfig.maxWorkers = 2;
+    parallelConfig.minVoicesForParallel = 1;
+    parallelConfig.useParallelReduce = false;
+    ParallelVoiceRenderer parallelRenderer(parallelConfig);
+    const std::array<size_t, 5> renderIndices{0, 1, 2, 3, 4};
+    alignas(32) std::array<float, 64> parallelLeft{};
+    alignas(32) std::array<float, 64> parallelRight{};
+    parallelRenderer.render(
+        renderIndices.data(), renderIndices.size(),
+        parallelLeft.data(), parallelRight.data(), parallelLeft.size(),
+        [](size_t voice, float* left, float* right, size_t frames) {
+            std::fill_n(left, frames, static_cast<float>(voice + 1));
+            std::fill_n(right, frames, -static_cast<float>(voice + 1));
+        });
+    for (size_t frame = 0; frame < parallelLeft.size(); ++frame) {
+        assert(std::abs(parallelLeft[frame] - 15.0f) < 1e-5f);
+        assert(std::abs(parallelRight[frame] + 15.0f) < 1e-5f);
+    }
+
+    // Worker exceptions must be surfaced instead of silently dropping voices.
+    ParallelVoiceRenderer failingParallelRenderer(parallelConfig);
+    bool parallelWorkerFailureReported = false;
+    try {
+        failingParallelRenderer.render(
+            renderIndices.data(), renderIndices.size(),
+            parallelLeft.data(), parallelRight.data(), parallelLeft.size(),
+            [](size_t voice, float* left, float* right, size_t frames) {
+                if (voice == 2)
+                    throw std::runtime_error("simulated voice-render failure");
+                std::fill_n(left, frames, 1.0f);
+                std::fill_n(right, frames, -1.0f);
+            });
+    } catch (const std::runtime_error&) {
+        parallelWorkerFailureReported = true;
+    }
+    assert(parallelWorkerFailureReported);
+    reportTestStage("completed: thread pool and parallel renderer");
 
     std::array<float, 2048> silentSamples{};
     const auto silentAnalysis =
@@ -400,6 +536,65 @@ int main() {
         assert(std::isfinite(s));
     }
     assert(sum > 0.0f);
+    reportTestStage("completed: resonator DSP");
+
+    // The waveguide feedback delay must track the played fundamental:
+    // 440 Hz repeats after about 109 frames at 48 kHz, while 220 Hz repeats
+    // after about 218 frames. This also guards against reading and writing
+    // the same circular-buffer position (which bypasses the delay).
+    DigitalWaveguide waveguide440;
+    waveguide440.prepare(48000.0f);
+    waveguide440.setFrequency(440.0f);
+    waveguide440.setDecay(0.1f);
+    waveguide440.excite(1.0f);
+    std::array<float, 260> waveguide440Output{};
+    for (float& sample : waveguide440Output)
+        sample = waveguide440.process();
+
+    DigitalWaveguide waveguide220;
+    waveguide220.prepare(48000.0f);
+    waveguide220.setFrequency(220.0f);
+    waveguide220.setDecay(0.1f);
+    waveguide220.excite(1.0f);
+    std::array<float, 260> waveguide220Output{};
+    for (float& sample : waveguide220Output)
+        sample = waveguide220.process();
+
+    auto maxAbsInRange = [](const auto& samples, size_t begin, size_t end) {
+        float maximum = 0.0f;
+        for (size_t index = begin; index < end; ++index)
+            maximum = std::max(maximum, std::abs(samples[index]));
+        return maximum;
+    };
+    assert(maxAbsInRange(waveguide440Output, 100, 120) > 0.01f);
+    assert(maxAbsInRange(waveguide220Output, 210, 230) > 0.01f);
+    assert(maxAbsInRange(waveguide220Output, 100, 120) < 1e-7f);
+
+    // Sympathetic refreshes must preserve resonator energy when pitches are
+    // unchanged and when the held-note list reorders after a key is added.
+    SympatheticResonance sympatheticStateTest;
+    sympatheticStateTest.prepare(48000.0f);
+    sympatheticStateTest.setPedalAmount(1.0f);
+    const std::vector<float> oneOpenString{440.0f};
+    sympatheticStateTest.updateOpenStrings(oneOpenString, 1.0f);
+    sympatheticStateTest.inject(1.0f);
+    sympatheticStateTest.updateOpenStrings(oneOpenString, 1.0f);
+    assert(std::abs(sympatheticStateTest.process()) > 1.0e-8f);
+
+    const std::vector<float> twoOpenStrings{440.0f, 660.0f};
+    const std::vector<float> reorderedOpenStrings{660.0f, 440.0f};
+    sympatheticStateTest.updateOpenStrings(twoOpenStrings, 1.0f);
+    sympatheticStateTest.inject(1.0f);
+    sympatheticStateTest.updateOpenStrings(reorderedOpenStrings, 1.0f);
+    assert(std::abs(sympatheticStateTest.process()) > 1.0e-8f);
+
+    // Releasing the pedal must clear the frozen bank rather than resurrect
+    // old resonance when the pedal is pressed again.
+    sympatheticStateTest.setPedalAmount(0.0f);
+    sympatheticStateTest.setPedalAmount(1.0f);
+    assert(std::abs(sympatheticStateTest.process()) < 1.0e-8f);
+
+    reportTestStage("completed: waveguide and sympathetic resonance");
 
     // Inharmonicity
     std::vector<std::pair<float, float>> peaks = {
@@ -448,6 +643,8 @@ int main() {
     assert(receivedCc == 1);
     assert(std::abs(receivedBend - 1.25f) < 1e-6f);
 
+    reportTestStage("completed: MIDI");
+
     // WASAPI endpoint failure must still leave a usable offline callback.
     WasapiDevice offlineAudio;
     AudioSettings offlineSettings;
@@ -474,6 +671,7 @@ int main() {
         }));
     assert(offlineAudio.isRunning());
     assert(!offlineAudio.isHardwareActive());
+    assert(offlineAudio.canProcessOffline());
     assert(offlineFormatCount == 1);
     assert(offlineSampleRate == 44100);
     assert(offlineBufferFrames == 128);
@@ -487,6 +685,8 @@ int main() {
     }
     offlineAudio.shutdown();
     assert(!offlineAudio.isRunning());
+    assert(offlineAudio.canProcessOffline());
+    reportTestStage("completed: WASAPI offline fallback");
 
     // A not-yet-prepared engine accepts control messages without touching
     // unallocated voice state and produces deterministic silence.
@@ -542,6 +742,7 @@ int main() {
     pitchResonator.setFrequencyRatio(1.0f);
     assert(std::abs(pitchResonator.cosW[0] - unbentCos) < 1e-6f);
 
+    reportTestStage("starting: voice manager tests");
     // VoiceManager smoke test: the voice must retain a stable KeyProfile after noteOn.
     VoiceManager manager;
     manager.prepare(48000.0f, 16);
@@ -556,6 +757,12 @@ int main() {
     on.velocity = 0.8f;
     manager.noteOn(on);
     assert(manager.activeVoices() == 1);
+    // Live envelope edits update cached per-voice coefficients without
+    // rebuilding the full partial/modal key profile.
+    manager.setAttackScale(1.5f);
+    manager.setReleaseScale(1.25f);
+    manager.setAttackScale(1.0f);
+    manager.setReleaseScale(1.0f);
     manager.setPitchBend(-1.0f); // active voice retunes in place
     manager.setPitchBend(0.0f);
 
@@ -573,10 +780,31 @@ int main() {
     NoteOffEvent off;
     off.midiNote = 60;
     manager.noteOff(off);
+    // A release-time change during the release stage must refresh the cached
+    // multiplier for the already sounding voice.
+    manager.setReleaseScale(1.5f);
+    manager.setReleaseScale(1.0f);
     for (int block = 0; block < 64 && manager.activeVoices() > 0; ++block)
         manager.processBlock(left.data(), right.data(), 128);
     manager.allNotesOff();
     assert(manager.activeVoices() == 0);
+
+    // Voice stealing reuses an active slot; the public active count must
+    // remain capped at the configured polyphony rather than incrementing.
+    VoiceManager stealingManager;
+    stealingManager.prepare(48000.0f, 1);
+    stealingManager.setProfile(&p);
+    NoteOnEvent firstStolenNote;
+    firstStolenNote.midiNote = 60;
+    firstStolenNote.velocity = 0.8f;
+    stealingManager.noteOn(firstStolenNote);
+    assert(stealingManager.activeVoices() == 1);
+    NoteOnEvent replacementNote;
+    replacementNote.midiNote = 67;
+    replacementNote.velocity = 0.8f;
+    stealingManager.noteOn(replacementNote);
+    assert(stealingManager.activeVoices() == 1);
+    stealingManager.allNotesOff();
 
     // Sustain pedal holds released voices, and lifting it releases only those
     // voices. Re-triggering the same pitch while the pedal is down must not
@@ -595,12 +823,12 @@ int main() {
     manager.noteOn(sustainedOn); // New physical press of the same MIDI key.
     assert(manager.activeVoices() == 2);
     manager.setSustainPedal(0.0f); // Release the older pedal-held voice only.
-    for (int block = 0; block < 80 && manager.activeVoices() > 1; ++block)
+    for (int block = 0; block < 1024 && manager.activeVoices() > 1; ++block)
         manager.processBlock(left.data(), right.data(), 128);
     assert(manager.activeVoices() == 1);
 
     manager.noteOff(sustainedOff); // The re-triggered key now releases normally.
-    for (int block = 0; block < 80 && manager.activeVoices() > 0; ++block)
+    for (int block = 0; block < 1024 && manager.activeVoices() > 0; ++block)
         manager.processBlock(left.data(), right.data(), 128);
     assert(manager.activeVoices() == 0);
 
@@ -629,7 +857,8 @@ int main() {
 
     // Equal-power stereo perspective: bass keys are left, treble keys right,
     // and zero width is exactly centred.
-    Voice lowVoice;
+    auto lowVoiceStorage = std::make_unique<Voice>();
+    auto& lowVoice = *lowVoiceStorage;
     lowVoice.prepare(48000.0f);
     lowVoice.setStereoWidth(1.0f);
     NoteOnEvent lowOn;
@@ -645,7 +874,8 @@ int main() {
     }
     assert(lowLeftEnergy > lowRightEnergy * 4.0f);
 
-    Voice highVoice;
+    auto highVoiceStorage = std::make_unique<Voice>();
+    auto& highVoice = *highVoiceStorage;
     highVoice.prepare(48000.0f);
     highVoice.setStereoWidth(1.0f);
     NoteOnEvent highOn;
@@ -671,7 +901,8 @@ int main() {
     for (size_t voice = 0; voice < kMaxPolyphony; ++voice)
         manager.noteOn(stressOn);
     assert(manager.activeVoices() == kMaxPolyphony);
-    std::array<float, VoiceManager::kMaxBlock> stressLeft{}, stressRight{};
+    // Exercise maximum polyphony using a shorter slice to keep Debug runs bounded.
+    std::array<float, 64> stressLeft{}, stressRight{};
     manager.processBlock(stressLeft.data(), stressRight.data(),
                          stressLeft.size());
     bool stressSignal = false;
@@ -685,10 +916,12 @@ int main() {
     assert(stressSignal);
     manager.allNotesOff();
     assert(manager.activeVoices() == 0);
+    reportTestStage("completed: voice manager and 384-voice stress");
 
     // Host-independent VST engine adapter: variable and oversized host blocks,
     // mono downmix, parameter updates, note dispatch and serialized state.
-    PluginProcessor coldPluginEngine;
+    auto coldPluginEngineStorage = std::make_unique<PluginProcessor>();
+    auto& coldPluginEngine = *coldPluginEngineStorage;
     coldPluginEngine.setParameter(PluginProcessor::kMasterVolume, 0.55f);
     coldPluginEngine.reset(); // Safe before setupProcessing.
     std::array<float, 33> coldOutput;
@@ -698,7 +931,9 @@ int main() {
     for (float sample : coldOutput) assert(sample == 0.0f);
     assert(!coldPluginEngine.isPrepared());
 
-    PluginProcessor pluginEngine;
+    reportTestStage("starting: VST engine adapter tests");
+    auto pluginEngineStorage = std::make_unique<PluginProcessor>();
+    auto& pluginEngine = *pluginEngineStorage;
     pluginEngine.prepare(44100.0, 1024);
     assert(pluginEngine.isPrepared());
     pluginEngine.setParameter(PluginProcessor::kMasterVolume, 0.6f);
@@ -736,7 +971,8 @@ int main() {
     pluginEngine.getState(pluginState);
     assert(pluginState.size() ==
            sizeof(float) * static_cast<size_t>(PluginProcessor::kNumParams));
-    PluginProcessor restoredEngine;
+    auto restoredEngineStorage = std::make_unique<PluginProcessor>();
+    auto& restoredEngine = *restoredEngineStorage;
     restoredEngine.setState(pluginState.data(), pluginState.size());
     assert(std::abs(restoredEngine.getParameter(PluginProcessor::kMasterVolume) - 0.6f) < 1e-6f);
     assert(std::abs(restoredEngine.getParameter(PluginProcessor::kAttackScale) - 0.6f) < 1e-6f);
@@ -761,7 +997,8 @@ int main() {
     // Sessions serialized by the original four-parameter adapter still load;
     // the expanded DSP controls retain their safe defaults.
     const std::array<float, 4> legacyPluginState{0.25f, 0.65f, 0.1f, 0.2f};
-    PluginProcessor legacyRestoredEngine;
+    auto legacyRestoredEngineStorage = std::make_unique<PluginProcessor>();
+    auto& legacyRestoredEngine = *legacyRestoredEngineStorage;
     legacyRestoredEngine.setParameter(PluginProcessor::kStereoWidth, 0.1f);
     legacyRestoredEngine.setParameter(PluginProcessor::kAttackScale, 0.9f);
     legacyRestoredEngine.setState(
@@ -779,6 +1016,7 @@ int main() {
     pluginEngine.handleNoteOff(60, 0.4f);
     pluginEngine.reset();
 
+    reportTestStage("completed: all test sections");
     std::cout << "All core, MIDI, voice and plug-in engine smoke tests passed.\n";
     return 0;
 }

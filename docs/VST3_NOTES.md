@@ -7,11 +7,12 @@ Steinberg VST3 SDK 3.8.1. The SDK is pinned to commit
 `3cdf9ca5d1f5b1b21e0a86832aa4abe55607bd96` and fetched recursively by CMake.
 A local recursive checkout can be supplied with `SFS_VST3_SDK_ROOT`.
 
-Configure with:
+Configure and build on Windows 10/11 x64 with Visual Studio 2022 (MSVC):
 
-```bash
-cmake -S . -B build -DSFS_BUILD_VST3=ON -DSFS_ENABLE_AVX2=OFF
-cmake --build build --target SampleFreeSynth --parallel
+```powershell
+cmake --preset windows-msvc-release
+cmake --build --preset windows-msvc-release --config Release
+ctest --preset windows-msvc-release --build-config Release
 ```
 
 The VST3 bundle contains a native `IAudioProcessor` and `IEditController`.
@@ -35,6 +36,6 @@ rather than copying it into this repository. See the [official VST3 SDK reposito
 for the current license and usage requirements.
 
 Compile CI is necessary but not sufficient. Before release, run the SDK's VST3
-validator and load the generated bundle in at least one Windows and one Linux
-host, then validate MIDI, parameter automation, state restore, mono/stereo
-output, and block sizes under real playback.
+validator and load the generated bundle in supported Windows VST3 hosts/DAWs.
+Validate MIDI, parameter automation, state restore, mono/stereo output, and
+block sizes under real Windows playback.

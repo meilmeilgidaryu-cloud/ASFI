@@ -26,32 +26,20 @@ public:
         remaining_ = 0;
         workers_.reserve(numWorkers);
         try {
-            for (size_t i = 0; i < numWorkers; ++i)
+            for (size_t i = 0; i < numWorkers; ++i) {
                 workers_.emplace_back([this] { workerLoop(); });
-        } catch (...) {
-            // A partially constructed std::thread vector cannot be destroyed
-            // while it still contains joinable threads. Stop and join every
-            // worker already created before propagating the creation failure.
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                stop_.store(true, std::memory_order_release);
             }
-            cv_.notify_all();
-            for (auto& worker : workers_)
-                if (worker.joinable())
-                    worker.join();
+        } catch (...) {
+            // Thread creation can fail after earlier workers have started.
+            // Stop and join those workers before constructor unwinding destroys
+            // the vector of std::thread objects.
+            stopWorkers_();
             throw;
         }
     }
 
     ~ThreadPool() {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            stop_ = true;
-        }
-        cv_.notify_all();
-        for (auto& t : workers_)
-            if (t.joinable()) t.join();
+        stopWorkers_();
     }
 
     ThreadPool(const ThreadPool&) = delete;
@@ -78,6 +66,18 @@ public:
     }
 
 private:
+    void stopWorkers_() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stop_ = true;
+        }
+        cv_.notify_all();
+        for (auto& worker : workers_) {
+            if (worker.joinable())
+                worker.join();
+        }
+    }
+
     void workerLoop() {
         for (;;) {
             std::function<void()> job;

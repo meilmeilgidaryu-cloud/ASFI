@@ -39,15 +39,11 @@ cmake --build --preset windows-msvc-release --config Release
 ctest --preset windows-msvc-release -C Release
 ```
 
-Cross-platform core/standalone smoke build (for example, Linux):
-
-```bash
-cmake -S . -B build -DSFS_BUILD_STANDALONE=ON -DSFS_BUILD_VST3=ON -DSFS_ENABLE_AVX2=OFF
-cmake --build build --parallel
-ctest --test-dir build --output-on-failure
-```
-
 See `docs/BUILD.md` and `docs/DEVELOPMENT.md` for details.
+
+The Windows CI distribution includes the matching MSVC 14.x runtime files beside
+the standalone executable and in the VST3 binary directory. Keep these files
+with their binaries when installing or moving the instrument.
 
 ## Development Status
 
@@ -64,10 +60,9 @@ routed through separate single-producer/single-consumer queues; GUI model update
 back to the UI thread. The synthesis engine is prepared at the endpoint's actual sample rate
 before the audio thread starts.
 
-The portable measurement input decodes RIFF/WAVE PCM and IEEE float, WAVE_FORMAT_EXTENSIBLE
+The Windows measurement input decodes RIFF/WAVE PCM and IEEE float, WAVE_FORMAT_EXTENSIBLE
 PCM/float, AIFF PCM, common AIFC PCM/float encodings, and FLAC. FLAC decoding uses the pinned
-single-header dr_flac implementation under its included Unlicense/MIT-0 terms. Linux/GCC and Windows/MSVC
-Debug/Release CI builds and Steinberg VST3 validation are configured for every main-branch change. CI does not provide a dependable physical audio endpoint, so WASAPI playback,
+single-header dr_flac implementation under its included Unlicense/MIT-0 terms. Windows/MSVC Debug and Release CI builds and Steinberg VST3 validation are configured for every main-branch change. CI does not provide a dependable physical audio endpoint, so WASAPI playback,
 device changes, MIDI hardware, and latency still require testing on real Windows hardware.
 
 The project now contains a host-loadable VST3 processor/controller target with MIDI note input,

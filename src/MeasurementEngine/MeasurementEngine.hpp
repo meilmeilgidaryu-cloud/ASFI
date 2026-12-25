@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 #include <functional>
+#include <memory>
+#include <utility>
 #include <atomic>
 #include <map>
 #include <set>
@@ -131,7 +133,8 @@ public:
     InstrumentProfile measureLibrary(const std::string& directory,
                                      const std::string& profileName = "Measured Multi-Mic") {
         lastReport_.clear();
-        InstrumentProfile p;
+        auto profileStorage = std::make_unique<InstrumentProfile>();
+        InstrumentProfile& p = *profileStorage;
         p.name = profileName;
         p.manufacturer = "Measured (Kontakt multi-mic)";
         p.model = directory;
@@ -141,10 +144,12 @@ public:
         p.defaultMicBlend = {1.0f, 0.0f, 0.0f, 0.0f};
 
         report("Scan: " + directory);
-        if (progressCb_) progressCb_(0.0f, "Scanning...", 0);
+        emitProgress_(0.0f, "Scanning...", 0);
 
         std::vector<KontaktSampleRef> allSamples;
+        emitProgress_(0.01f, "Scanning SFZ mappings...", 0);
         auto sfzFiles = SfzParser::findSfzFiles(directory);
+        emitProgress_(0.02f, "SFZ scan complete; scanning sample filenames...", 0);
         for (const auto& sfz : sfzFiles) {
             if (cancellationRequested())
                 throw std::runtime_error("Measurement cancelled");
@@ -154,7 +159,9 @@ public:
         }
         if (cancellationRequested())
             throw std::runtime_error("Measurement cancelled");
+        emitProgress_(0.03f, "Scanning sample filenames...", 0);
         auto named = KontaktMapper::scanLibrary(directory);
+        emitProgress_(0.04f, "Sample filename scan complete.", 0);
         report("Filename scan → " + std::to_string(named.size()));
         if (allSamples.empty()) allSamples = named;
         else {
@@ -261,7 +268,7 @@ public:
         ThreadPool analysisPool(analysisWorkers);
         auto results = runParallelAnalysis(jobs, analysisPool, &cancel_,
             [this](float frac, const std::string& msg) {
-                if (progressCb_) progressCb_(0.05f + 0.9f * frac, msg, 0);
+                emitProgress_(0.05f + 0.9f * frac, msg, 0);
             });
         if (cancellationRequested()) {
             report("Measurement cancelled by user");
@@ -378,11 +385,24 @@ public:
                " learnedNoise=" + std::to_string(p.hasLearnedNoise));
         if (cancellationRequested())
             throw std::runtime_error("Measurement cancelled");
-        if (progressCb_) progressCb_(1.0f, "Done – multi-mic profile", confCount);
-        return p;
+        emitProgress_(1.0f, "Done – multi-mic profile", confCount);
+        return std::move(p);
     }
 
 private:
+    // UI progress is advisory and must never change measurement success,
+    // cancellation, or result ownership semantics.
+    void emitProgress_(float progress, const std::string& status,
+                       int keysCompleted) noexcept {
+        if (!progressCb_) return;
+        try {
+            progressCb_(progress, status, keysCompleted);
+        } catch (...) {
+            // Keep all callback sites (scan, parallel analysis, completion)
+            // consistent: caller notification failures are non-fatal.
+        }
+    }
+
     void report(const std::string& line) {
         lastReport_ += line + "\n";
         if (lastReport_.size() > 10000)

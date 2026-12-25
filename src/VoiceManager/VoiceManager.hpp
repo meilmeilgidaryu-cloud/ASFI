@@ -63,11 +63,23 @@ public:
         if (profile_) {
             micBlend_ = profile_->defaultMicBlend;
             micBlend_.normalize();
-            if (profile_->hasLearnedNoise && voices_) {
-                for (size_t i = 0; i < kMaxPolyphony; ++i)
-                    voices_[i].setNoiseStats(profile_->hammerNoise,
-                                             profile_->keyOffNoise,
-                                             profile_->pedalNoise);
+
+            // Only active voices need immediate profile-transition updates.
+            // Idle slots receive the current profile's stats when next started.
+            // Also reset stats when the new profile has no learned noise data,
+            // preventing a previous instrument's noise model from leaking over.
+            if (voices_) {
+                const NoiseStatistics defaultNoise{};
+                const auto& hammer = profile_->hasLearnedNoise
+                    ? profile_->hammerNoise : defaultNoise;
+                const auto& keyOff = profile_->hasLearnedNoise
+                    ? profile_->keyOffNoise : defaultNoise;
+                const auto& pedal = profile_->hasLearnedNoise
+                    ? profile_->pedalNoise : defaultNoise;
+                for (size_t i = 0; i < maxVoices_; ++i) {
+                    if (voices_[i].isActive())
+                        voices_[i].setNoiseStats(hammer, keyOff, pedal);
+                }
             }
             updateSympatheticFromProfile();
         }
@@ -171,10 +183,13 @@ public:
     void noteOn(const NoteOnEvent& ev) {
         if (!profile_ || !voices_ || !voiceKeys_) return;
         size_t idx = findFreeVoice();
-        if (idx == size_t(-1)) idx = stealVoice(ev.midiNote);
+        const bool stealingVoice = idx == size_t(-1);
+        if (stealingVoice) idx = stealVoice(ev.midiNote);
         if (idx == size_t(-1)) return;
 
         blendedKeyInto_(ev.midiNote, voiceKeys_[idx]);
+        blendedEnvelopeTimes_(ev.midiNote, baseAttackTime_[idx],
+                              baseReleaseTime_[idx]);
         sustainHeldVoices_[idx] = false;
         sustainReleaseVelocity_[idx] = 0.5f;
         NoteOnEvent adjustedEvent = ev;
@@ -185,11 +200,20 @@ public:
         voices_[idx].setHammerNoiseGain(hammerNoiseGain_);
         voices_[idx].setMechanicalNoiseGain(mechanicalNoiseGain_);
         voices_[idx].setStereoWidth(stereoWidth_);
+        // Slots are prepared in advance; initialize the slot's noise model
+        // here rather than rewriting every idle voice during profile reload.
+        const NoiseStatistics defaultNoise{};
+        voices_[idx].setNoiseStats(
+            profile_->hasLearnedNoise ? profile_->hammerNoise : defaultNoise,
+            profile_->hasLearnedNoise ? profile_->keyOffNoise : defaultNoise,
+            profile_->hasLearnedNoise ? profile_->pedalNoise : defaultNoise);
         voices_[idx].noteOn(adjustedEvent, voiceKeys_[idx],
                             profile_->soundboardModes, masterGain_);
         if (ev.midiNote >= 0 && ev.midiNote < static_cast<int>(heldNotes_.size()))
             heldNotes_[static_cast<size_t>(ev.midiNote)] = true;
-        ++activeCount_;
+        // Replacing an active slot does not increase the active voice count.
+        if (!stealingVoice)
+            ++activeCount_;
         updateSympatheticFromProfile();
     }
 
@@ -471,6 +495,54 @@ private:
         applyPerformanceScales_(out);
     }
 
+    // Read only the envelope fields needed for live attack/release edits.
+    // Release time follows the first non-empty weighted mic profile, matching
+    // blendedKeyInto_(); attack time is weighted across all selected mics.
+    void blendedEnvelopeTimes_(int midiNote, float& attackTime,
+                               float& releaseTime) const {
+        if (!profile_) {
+            attackTime = 0.005f;
+            releaseTime = 0.1f;
+            return;
+        }
+
+        if (!profile_->hasMicProfiles) {
+            const auto& key = profile_->getKey(midiNote);
+            attackTime = key.attackTime;
+            releaseTime = key.releaseTime;
+            return;
+        }
+
+        const MicSlot slots[4] = {
+            MicSlot::Close, MicSlot::Player, MicSlot::Room, MicSlot::Ambient
+        };
+        float weightSum = 0.0f;
+        bool foundProfile = false;
+        for (MicSlot slot : slots) {
+            const float weight = micBlend_.weight(slot);
+            if (weight < 1e-4f) continue;
+            const auto& key = profile_->getMicKey(slot, midiNote);
+            if (key.partials.empty()) continue;
+
+            if (!foundProfile) {
+                attackTime = key.attackTime;
+                releaseTime = key.releaseTime;
+                weightSum = weight;
+                foundProfile = true;
+            } else {
+                attackTime = (attackTime * weightSum + key.attackTime * weight) /
+                             (weightSum + weight);
+                weightSum += weight;
+            }
+        }
+
+        if (!foundProfile) {
+            const auto& key = profile_->getKey(midiNote);
+            attackTime = key.attackTime;
+            releaseTime = key.releaseTime;
+        }
+    }
+
     void applyPerformanceScales_(KeyProfile& key) const noexcept {
         key.attackTime = clamp(key.attackTime * attackScale_, 0.0005f, 1.0f);
         key.releaseTime = clamp(key.releaseTime * releaseScale_, 0.01f, 10.0f);
@@ -501,11 +573,19 @@ private:
     }
 
     void refreshActiveVoiceProfiles_() noexcept {
-        if (!profile_ || !voices_ || !voiceKeys_)
+        if (!voices_ || !voiceKeys_)
             return;
         for (size_t voice = 0; voice < maxVoices_; ++voice) {
-            if (voices_[voice].isActive())
-                blendedKeyInto_(voices_[voice].midiNote(), voiceKeys_[voice]);
+            if (!voices_[voice].isActive())
+                continue;
+
+            // Attack/release controls only alter envelope timing. Do not
+            // rebuild/copy every partial and modal profile on the audio thread.
+            voiceKeys_[voice].attackTime = clamp(
+                baseAttackTime_[voice] * attackScale_, 0.0005f, 1.0f);
+            voiceKeys_[voice].releaseTime = clamp(
+                baseReleaseTime_[voice] * releaseScale_, 0.01f, 10.0f);
+            voices_[voice].refreshEnvelopeCoefficients();
         }
     }
 
@@ -537,7 +617,21 @@ private:
         return q;
     }
     void updateSympatheticFromProfile() {
-        if (!profile_) return;
+        if (!profile_) {
+            // Never leave a previous profile's resonators sounding after the
+            // profile has been detached.
+            sympathetic_.setPedalAmount(0.0f);
+            sympathetic_.reset();
+            sympatheticFrequencies_.clear();
+            return;
+        }
+
+        // The sympathetic bank is inaudible with the pedal up. Defer its
+        // expensive frequency/coefficients rebuild until the pedal is pressed;
+        // setSustainPedal() calls this again after updating the pedal state.
+        if (sustainPedal_ < 0.01f)
+            return;
+
         sympatheticFrequencies_.clear();
 
         // Sustain-held notes remain acoustically open after the physical key
@@ -573,6 +667,8 @@ private:
     std::array<bool, 128> heldNotes_{};
     std::array<bool, kMaxPolyphony> sustainHeldVoices_{};
     std::array<float, kMaxPolyphony> sustainReleaseVelocity_{};
+    std::array<float, kMaxPolyphony> baseAttackTime_{};
+    std::array<float, kMaxPolyphony> baseReleaseTime_{};
     std::vector<float> sympatheticFrequencies_;
     float sampleRate_ = 48000.0f;
     size_t maxVoices_ = kDefaultPolyphony;

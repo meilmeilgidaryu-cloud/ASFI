@@ -16,14 +16,20 @@ public:
         maxDelaySamples_ = static_cast<size_t>(sampleRate * maxDelayMs * 0.001f) + 4;
         delay_.assign(maxDelaySamples_, 0.0f);
         writePos_ = 0;
-        readPos_ = 0;
         filterState_ = 0.0f;
+        excitation_ = 0.0f;
+        delaySamples_ = std::min(
+            sampleRate_ / 440.0f,
+            static_cast<float>(std::max<size_t>(1, maxDelaySamples_ - 2)));
     }
 
     void setFrequency(float hz) noexcept {
-        float period = sampleRate_ / std::max(hz, 20.0f);
-        delaySamples_ = period;
-        // Fractional delay via linear interpolation later
+        const float maximumFrequency = std::max(20.0f, sampleRate_ * 0.49f);
+        const float safeFrequency = std::isfinite(hz)
+            ? clamp(hz, 20.0f, maximumFrequency) : 440.0f;
+        const float maximumDelay = static_cast<float>(
+            std::max<size_t>(1, maxDelaySamples_ > 2 ? maxDelaySamples_ - 2 : 1));
+        delaySamples_ = clamp(sampleRate_ / safeFrequency, 1.0f, maximumDelay);
     }
 
     void setDecay(float decayPerSecond) noexcept {
@@ -32,54 +38,52 @@ public:
     }
 
     void excite(float impulse) noexcept {
-        // Inject into delay line
-        size_t pos = writePos_ % delay_.size();
-        delay_[pos] += impulse;
+        // The excitation enters the read path once; the delayed write-back
+        // then sustains it at the period selected by setFrequency().
+        excitation_ += impulse;
     }
 
     float process() noexcept {
-        if (delay_.empty()) return 0.0f;
-
-        // Read with simple linear interpolation
-        float read = readPos_;
-        size_t i0 = static_cast<size_t>(read) % delay_.size();
-        size_t i1 = (i0 + 1) % delay_.size();
-        float frac = read - std::floor(read);
-        float y = delay_[i0] * (1.0f - frac) + delay_[i1] * frac;
-
-        // Simple averaging filter (lowpass) + loss
-        float filtered = 0.5f * (y + filterState_);
-        filterState_ = y;
-        filtered *= loss_;
-
-        // Write back
-        delay_[writePos_ % delay_.size()] = filtered;
-        writePos_ = (writePos_ + 1) % delay_.size();
-
-        // Advance read pointer
-        readPos_ += 1.0f;
-        if (readPos_ >= static_cast<float>(delay_.size())) {
-            readPos_ -= static_cast<float>(delay_.size());
+        if (delay_.size() < 3) {
+            excitation_ = 0.0f;
+            return 0.0f;
         }
 
+        const float bufferSize = static_cast<float>(delay_.size());
+        float readPosition = static_cast<float>(writePos_) - delaySamples_;
+        if (readPosition < 0.0f)
+            readPosition += bufferSize;
+
+        const size_t i0 = static_cast<size_t>(readPosition);
+        const size_t i1 = (i0 + 1) % delay_.size();
+        const float fraction = readPosition - static_cast<float>(i0);
+        const float y = delay_[i0] * (1.0f - fraction) +
+                        delay_[i1] * fraction + excitation_;
+        excitation_ = 0.0f;
+
+        // Fractional delay read + one-pole loop damping.
+        const float filtered = 0.5f * (y + filterState_) * loss_;
+        filterState_ = y;
+        delay_[writePos_] = filtered;
+        writePos_ = (writePos_ + 1) % delay_.size();
         return filtered;
     }
 
     void reset() noexcept {
         std::fill(delay_.begin(), delay_.end(), 0.0f);
         filterState_ = 0.0f;
+        excitation_ = 0.0f;
         writePos_ = 0;
-        readPos_ = 0.0f;
     }
 
 private:
     std::vector<float> delay_;
     size_t maxDelaySamples_ = 0;
     size_t writePos_ = 0;
-    float readPos_ = 0.0f;
     float delaySamples_ = 100.0f;
     float loss_ = 0.999f;
     float filterState_ = 0.0f;
+    float excitation_ = 0.0f;
     float sampleRate_ = 48000.0f;
 };
 
