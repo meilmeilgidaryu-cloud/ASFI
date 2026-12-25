@@ -514,7 +514,7 @@ int main() {
                "<region> sample=\"Grand Piano/Range D4.wav\" lokey=61 hikey=64 seq_position=3\n"
                "<group> group=18 lovel=30 hivel=80 "
                "<region> sample=E4.wav pitch_keycenter=65 trigger=release // trailing comment\n"
-               "<region> sample=Pedal_Down.wav label=pedal_down trigger=attack\n";
+               "<region> sample=Pedal_Down.wav label=pedal_down\n";
     }
     const auto layeredRegions =
         SfzParser::parse(layeredSfzPath.string(), sfzDir.string());
