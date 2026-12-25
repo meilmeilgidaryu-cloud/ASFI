@@ -33,6 +33,12 @@ public:
         voiceKeys_ = std::make_unique<KeyProfile[]>(kMaxPolyphony);
         for (size_t i = 0; i < kMaxPolyphony; ++i) {
             voices_[i].prepare(sampleRate);
+            voices_[i].setPitchBend(pitchBendSemitones_);
+            voices_[i].setBrightness(brightness_);
+            voices_[i].setResonanceScale(resonanceScale_);
+            voices_[i].setHammerNoiseGain(hammerNoiseGain_);
+            voices_[i].setMechanicalNoiseGain(mechanicalNoiseGain_);
+            voices_[i].setStereoWidth(stereoWidth_);
             voiceKeys_[i].partials.reserve(kMaxPartialsPerVoice);
             voiceKeys_[i].bodyModes.reserve(kMaxModes);
         }
@@ -497,12 +503,10 @@ private:
     void ensureRenderer_() {
         if (renderer_) return;
         ParallelRenderConfig config;
-        const size_t hardware = std::max<size_t>(1, std::thread::hardware_concurrency());
-        config.maxWorkers = std::min<size_t>(8, hardware > 1 ? hardware - 1 : 1);
         // The current ThreadPool dispatch uses a mutex and std::function jobs.
         // Keep it out of the real-time callback until a bounded lock-free
-        // worker handoff is implemented and measured. Also avoid spawning
-        // workers that this engine configuration can never use.
+        // worker handoff is implemented and measured. The serial-only renderer
+        // also avoids creating any idle worker threads for this engine.
         config.minVoicesForParallel = kMaxPolyphony + 1;
         config.useParallel = false;
         renderer_ = std::make_unique<ParallelVoiceRenderer>(config);
