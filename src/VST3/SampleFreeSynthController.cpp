@@ -12,7 +12,7 @@ Steinberg::tresult PLUGIN_API SampleFreeSynthController::initialize(
         return result;
 
     using namespace Steinberg::Vst;
-    const int32 flags = ParameterInfo::kCanAutomate;
+    const Steinberg::int32 flags = ParameterInfo::kCanAutomate;
 
     parameters.addParameter(STR16("Master Volume"), STR16("%"), 0, 0.4,
                             flags, kMasterVolumeId);
@@ -33,7 +33,7 @@ Steinberg::tresult PLUGIN_API SampleFreeSynthController::setComponentState(
     Steinberg::IBStream* state) {
     if (!state) return Steinberg::kInvalidArgument;
 
-    Steinberg::IBStreamer streamer(state, Steinberg::kLittleEndian);
+    Steinberg::IBStreamer streamer(state, kLittleEndian);
     const Steinberg::Vst::ParamID ids[] = {
         kMasterVolumeId, kBrightnessId, kReverbId, kSympatheticId
     };
