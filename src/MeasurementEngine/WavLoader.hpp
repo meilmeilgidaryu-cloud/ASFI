@@ -97,6 +97,13 @@ public:
                 wav.error = "RF64 is missing a valid ds64 chunk";
                 return wav;
             }
+            // Keep the payload start separately: the parser consumes the
+            // fixed header and table before seeking to the chunk's padded end.
+            const std::streamoff ds64ChunkDataStart = input.tellg();
+            if (ds64ChunkDataStart < 0) {
+                wav.error = "Invalid RF64 ds64 chunk position";
+                return wav;
+            }
             std::array<uint8_t, 28> ds64{};
             input.read(reinterpret_cast<char*>(ds64.data()),
                        static_cast<std::streamsize>(ds64.size()));
@@ -127,18 +134,16 @@ public:
                 rf64ChunkSizes.emplace_back(chunkId, readU64(entry.data() + 4));
             }
             riffEndUnsigned = uint64_t{8} + rf64RiffSize;
-            const std::streamoff ds64DataPosition = input.tellg();
             const uint64_t ds64Advance =
                 uint64_t{ds64Size} + (ds64Size & 1u);
-            if (ds64DataPosition < 0 ||
-                ds64Advance > static_cast<uint64_t>(
+            if (ds64Advance > static_cast<uint64_t>(
                     std::numeric_limits<std::streamoff>::max()) ||
-                static_cast<uint64_t>(ds64DataPosition) + ds64Advance >
+                static_cast<uint64_t>(ds64ChunkDataStart) + ds64Advance >
                     static_cast<uint64_t>(fileLength)) {
                 wav.error = "RF64 ds64 chunk exceeds file bounds";
                 return wav;
             }
-            input.seekg(ds64DataPosition +
+            input.seekg(ds64ChunkDataStart +
                         static_cast<std::streamoff>(ds64Advance),
                         std::ios::beg);
             if (!input) {
