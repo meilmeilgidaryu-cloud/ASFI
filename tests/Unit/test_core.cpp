@@ -513,11 +513,12 @@ int main() {
                "mic_distance_mm=250 micdelay=0.35ms\n"
                "<region> sample=\"Grand Piano/Range D4.wav\" lokey=61 hikey=64 seq_position=3\n"
                "<group> group=18 lovel=30 hivel=80 "
-               "<region> sample=E4.wav pitch_keycenter=65 trigger=release // trailing comment\n";
+               "<region> sample=E4.wav pitch_keycenter=65 trigger=release // trailing comment\n"
+               "<region> sample=Pedal_Down.wav label=pedal_down trigger=attack\n";
     }
     const auto layeredRegions =
         SfzParser::parse(layeredSfzPath.string(), sfzDir.string());
-    assert(layeredRegions.size() == 3);
+    assert(layeredRegions.size() == 4);
     assert(layeredRegions[0].midiNote == 60);
     assert(layeredRegions[0].groupId == 17);
     assert(layeredRegions[0].roundRobin == 2);
@@ -541,6 +542,8 @@ int main() {
     assert(layeredRegions[2].articulation == KontaktArticulation::KeyRelease);
     assert(std::abs(layeredRegions[2].velocityMin - 30.0f / 127.0f) < 1e-6f);
     assert(std::abs(layeredRegions[2].velocityMax - 80.0f / 127.0f) < 1e-6f);
+    assert(layeredRegions[3].midiNote == -1);
+    assert(layeredRegions[3].articulation == KontaktArticulation::PedalDown);
     const auto discoveredSfz = SfzParser::findSfzFiles(wavTestDir.string());
     assert(discoveredSfz.size() == 2);
 
@@ -551,13 +554,20 @@ int main() {
     for (const char* filename : {
              "C4_vel64_RR1_Neumann_Close_dist25cm.wav",
              "C4_vel96_RR2_Neumann_Close_dist25cm.wav",
-             "C4_velocity20-100_RR3_DPA_Room_cardioid.wav"}) {
+             "C4_velocity20-100_RR3_DPA_Room_cardioid.wav",
+             "key_press.wav",
+             "key_release.wav",
+             "hammer_noise.wav",
+             "action.wav",
+             "damper.wav",
+             "pedal_down.wav",
+             "pedal_up.wav"}) {
         std::ofstream out(namedTakeDir / filename, std::ios::binary);
         out.write("fixture", 7);
         assert(out.good());
     }
     const auto namedTakes = KontaktMapper::scanLibrary(namedTakeDir.string());
-    assert(namedTakes.size() == 3);
+    assert(namedTakes.size() == 10);
     for (const auto& take : namedTakes)
         assert(take.midiNote == 60);
     const auto exactVelocityTake = std::find_if(
@@ -581,6 +591,20 @@ int main() {
     assert(rangeTake->micType == "dpa");
     assert(rangeTake->micPositionName == "Room");
     assert(exactVelocityTake->takeId != rangeTake->takeId);
+
+    const auto findEvent = [&](KontaktArticulation articulation) {
+        return std::find_if(namedTakes.begin(), namedTakes.end(),
+            [articulation](const KontaktSampleRef& sample) {
+                return sample.articulation == articulation;
+            });
+    };
+    assert(findEvent(KontaktArticulation::KeyPress) != namedTakes.end());
+    assert(findEvent(KontaktArticulation::KeyRelease) != namedTakes.end());
+    assert(findEvent(KontaktArticulation::Hammer) != namedTakes.end());
+    assert(findEvent(KontaktArticulation::Action) != namedTakes.end());
+    assert(findEvent(KontaktArticulation::Damper) != namedTakes.end());
+    assert(findEvent(KontaktArticulation::PedalDown) != namedTakes.end());
+    assert(findEvent(KontaktArticulation::PedalUp) != namedTakes.end());
 
     std::filesystem::remove_all(wavTestDir);
     shutdownMediaFoundation();
