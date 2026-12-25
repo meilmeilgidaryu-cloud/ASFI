@@ -625,6 +625,9 @@ int main() {
     assert(eventMetrics.durationMs > 5.0f);
     assert(eventMetrics.peakLevel > 0.1f);
     assert(eventMetrics.spectralCentroidHz > 0.0f);
+    assert(eventMetrics.bandDecayMeasured);
+    for (float rate : eventMetrics.bandDecayRates)
+        assert(std::isfinite(rate));
 
     // Stereo metrics are retained alongside the mono pitch-analysis signal.
     std::vector<float> stereoLeft(8192);
