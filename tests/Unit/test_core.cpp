@@ -215,6 +215,41 @@ int main() {
     assert(profileV1Loaded->eventProfiles.empty());
     std::filesystem::remove(profileV1Path);
 
+    // A synthetic piano note with a non-harmonic low resonance verifies that
+    // resonance extraction does not simply relabel integer string partials.
+    {
+        constexpr float sampleRate = 44100.0f;
+        constexpr float durationSeconds = 2.0f;
+        constexpr float silenceSeconds = 0.15f;
+        const size_t sampleCount =
+            static_cast<size_t>(sampleRate * durationSeconds);
+        std::vector<float> resonanceFixture(sampleCount, 0.0f);
+        for (size_t i = static_cast<size_t>(sampleRate * silenceSeconds);
+             i < sampleCount; ++i) {
+            const float time = static_cast<float>(i) / sampleRate -
+                               silenceSeconds;
+            const float stringTone = 0.65f * std::sin(
+                2.0f * 3.14159265358979323846f * 440.0f * time) *
+                std::exp(-1.2f * time);
+            const float bodyResonance = 0.20f * std::sin(
+                2.0f * 3.14159265358979323846f * 172.0f * time) *
+                std::exp(-2.0f * time);
+            resonanceFixture[i] = stringTone + bodyResonance;
+        }
+        const auto analysis = AnalysisPipeline::analyze(
+            resonanceFixture.data(), resonanceFixture.size(), sampleRate, 440.0f);
+        assert(analysis.confidence > 0.05f);
+        assert(analysis.onsetDelaySeconds > 0.10f);
+        assert(analysis.onsetDelaySeconds < 0.20f);
+        const bool foundBodyMode = std::any_of(
+            analysis.resonanceModes.begin(), analysis.resonanceModes.end(),
+            [](const ModalResonatorParams& mode) {
+                return std::abs(mode.frequency - 172.0f) < 12.0f &&
+                       mode.q >= 2.0f && mode.decay > 0.0f;
+            });
+        assert(foundBodyMode);
+    }
+
     // WAV reader: chunk padding, stereo downmix, recursive discovery, and
     // strict detection of truncated RIFF payloads.
     auto writeU16Le = [](std::ofstream& out, uint16_t value) {
