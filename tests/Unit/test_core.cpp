@@ -510,7 +510,8 @@ int main() {
                "<group> group=17 seq_length=3\n"
                "<region> sample=\"Grand Piano/Sample C4.wav\" key=60 seq_position=2 "
                "mic_type=Neumann mic_position=Close mic_orientation=cardioid "
-               "mic_distance_mm=250 micdelay=0.35ms\n"
+               "mic_distance_mm=250 micdelay=0.35ms "
+               "mic_azimuth_deg=45 mic_elevation_deg=-10\n"
                "<region> sample=\"Grand Piano/Range D4.wav\" lokey=61 hikey=64 seq_position=3\n"
                "<group> group=18 lovel=30 hivel=80 "
                "<region> sample=E4.wav pitch_keycenter=65 trigger=release // trailing comment\n"
@@ -530,6 +531,9 @@ int main() {
     assert(layeredRegions[0].micOrientation == "cardioid");
     assert(std::abs(layeredRegions[0].micDistanceMeters - 0.25f) < 1e-6f);
     assert(std::abs(layeredRegions[0].explicitMicDelayMs - 0.35f) < 1e-5f);
+    assert(layeredRegions[0].micDirectionMeasured);
+    assert(std::abs(layeredRegions[0].micAzimuthDegrees - 45.0f) < 1e-6f);
+    assert(std::abs(layeredRegions[0].micElevationDegrees + 10.0f) < 1e-6f);
     assert(std::abs(layeredRegions[0].velocityMin - 12.0f / 127.0f) < 1e-6f);
     assert(std::abs(layeredRegions[0].velocityMax - 96.0f / 127.0f) < 1e-6f);
     assert(std::filesystem::path(layeredRegions[0].path) ==
@@ -552,7 +556,7 @@ int main() {
     const auto namedTakeDir = wavTestDir / "named-takes";
     std::filesystem::create_directories(namedTakeDir);
     for (const char* filename : {
-             "C4_vel64_RR1_Neumann_Close_dist25cm.wav",
+             "C4_vel64_RR1_Neumann_Close_dist25cm_az_45deg_el_-10deg.wav",
              "C4_vel96_RR2_Neumann_Close_dist25cm.wav",
              "C4_velocity20-100_RR3_group7_DPA_Room_cardioid.wav",
              "key_press.wav",
@@ -581,6 +585,9 @@ int main() {
     assert(exactVelocityTake->micType == "neumann");
     assert(exactVelocityTake->micPositionName == "Close");
     assert(std::abs(exactVelocityTake->micDistanceMeters - 0.25f) < 1e-6f);
+    assert(exactVelocityTake->micDirectionMeasured);
+    assert(std::abs(exactVelocityTake->micAzimuthDegrees - 45.0f) < 1e-6f);
+    assert(std::abs(exactVelocityTake->micElevationDegrees + 10.0f) < 1e-6f);
     const auto rangeTake = std::find_if(
         namedTakes.begin(), namedTakes.end(),
         [](const KontaktSampleRef& take) {
@@ -762,6 +769,9 @@ int main() {
     serializedMic.microphoneType = "neumann";
     serializedMic.position = "Close";
     serializedMic.orientation = "cardioid";
+    serializedMic.azimuthDegrees = 45.0f;
+    serializedMic.elevationDegrees = -10.0f;
+    serializedMic.directionMeasured = true;
     serializedMic.distanceMeters = 0.25f;
     serializedMic.relativeDelayMs = 0.35f;
     serializedMic.frequencyResponseDb[3] = -2.5f;
@@ -786,6 +796,9 @@ int main() {
     assert(serializationLoaded->microphones.size() == 1);
     assert(serializationLoaded->microphones[0].microphoneType == "neumann");
     assert(std::abs(serializationLoaded->microphones[0].distanceMeters - 0.25f) < 1e-6f);
+    assert(serializationLoaded->microphones[0].directionMeasured);
+    assert(std::abs(serializationLoaded->microphones[0].azimuthDegrees - 45.0f) < 1e-6f);
+    assert(std::abs(serializationLoaded->microphones[0].elevationDegrees + 10.0f) < 1e-6f);
     assert(std::abs(serializationLoaded->microphones[0].frequencyResponseDb[3] + 2.5f) < 1e-6f);
     assert(serializationLoaded->eventProfiles[
         static_cast<size_t>(AcousticEventKind::Hammer)].measured);
