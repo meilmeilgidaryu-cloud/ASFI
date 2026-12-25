@@ -24,6 +24,7 @@ public:
         float attackTime = 0.005f;
         float onsetDelaySeconds = 0.0f;
         std::array<float, 8> frequencyBandDecayRates{};
+        std::vector<ModalResonatorParams> resonanceModes;
         float percussiveEnergy = 0.0f;
         float harmonicEnergy = 0.0f;
     };
@@ -87,7 +88,7 @@ public:
         // 2. CQT
         CQT cqt;
         CQT::Params cp;
-        cp.minFreq = std::max(20.0f, expectedF0 * 0.7f);
+        cp.minFreq = std::max(20.0f, expectedF0 * 0.2f);
         cp.maxFreq = std::min(sampleRate * 0.45f, expectedF0 * 48.0f);
         cp.binsPerOctave = 36;
         cp.sampleRate = sampleRate;
@@ -183,6 +184,9 @@ public:
 
         auto inh = InharmonicityEstimator::estimate(peaksForInh, expectedF0);
         result.inharmonicityB = inh.B;
+        result.resonanceModes = estimateResonanceModes(
+            hpss.harmonic, cqt.frequencies(), expectedF0, inh.B,
+            cqt.hopSize(), sampleRate);
 
         // 7. Convert to engine Partials (blend measured + model)
         result.partials = PartialRefiner::toEnginePartials(refined, expectedF0, inh.B);
@@ -216,6 +220,156 @@ public:
         }
 
         return result;
+    }
+
+private:
+    // Pick stable, non-harmonic resonances from the measured spectral field.
+    // The Q estimate uses the local half-power width; decay is fitted from
+    // each candidate bin's post-peak log-amplitude envelope.
+    static std::vector<ModalResonatorParams> estimateResonanceModes(
+        const std::vector<std::vector<float>>& harmonic,
+        const std::vector<float>& frequencies,
+        float expectedF0, float inharmonicityB,
+        size_t hopSize, float sampleRate) {
+        std::vector<ModalResonatorParams> modes;
+        if (harmonic.empty() || frequencies.size() < 5 ||
+            !std::isfinite(expectedF0) || expectedF0 <= 0.0f)
+            return modes;
+
+        const size_t frameCount = harmonic.size();
+        const size_t binCount = frequencies.size();
+        std::vector<float> average(binCount, 0.0f);
+        for (const auto& frame : harmonic) {
+            const size_t count = std::min(binCount, frame.size());
+            for (size_t bin = 0; bin < count; ++bin)
+                if (std::isfinite(frame[bin]) && frame[bin] > 0.0f)
+                    average[bin] += frame[bin];
+        }
+        const float inverseFrames = 1.0f / static_cast<float>(frameCount);
+        for (float& value : average)
+            value *= inverseFrames;
+        const float maximum = *std::max_element(average.begin(), average.end());
+        if (!std::isfinite(maximum) || maximum < 1.0e-8f)
+            return modes;
+
+        const float secondsPerFrame =
+            static_cast<float>(hopSize) / std::max(sampleRate, 1.0f);
+        const float minimumFrequency = std::max(25.0f, expectedF0 * 0.15f);
+        const float maximumFrequency = std::min(6000.0f, sampleRate * 0.4f);
+
+        for (size_t bin = 2; bin + 2 < binCount; ++bin) {
+            const float frequency = frequencies[bin];
+            const float amplitude = average[bin];
+            if (!std::isfinite(frequency) || !std::isfinite(amplitude) ||
+                frequency < minimumFrequency || frequency > maximumFrequency ||
+                amplitude < maximum * 0.025f ||
+                amplitude <= average[bin - 1] ||
+                amplitude <= average[bin + 1])
+                continue;
+
+            bool nearStringPartial = false;
+            for (int partial = 1; partial <= 96; ++partial) {
+                const float partialRatio = inharmonicPartialFreq(
+                    1.0f, inharmonicityB, partial);
+                const float partialFrequency = expectedF0 * partialRatio;
+                if (partialFrequency > frequency * 1.08f)
+                    break;
+                const float tolerance = std::max(
+                    frequency * 0.028f,
+                    frequencies[bin + 1] - frequencies[bin - 1]);
+                if (std::abs(frequency - partialFrequency) <= tolerance) {
+                    nearStringPartial = true;
+                    break;
+                }
+            }
+            if (nearStringPartial)
+                continue;
+
+            const float halfPower = amplitude * 0.70710678f;
+            size_t left = bin;
+            size_t right = bin;
+            while (left > 1 && average[left - 1] >= halfPower)
+                --left;
+            while (right + 1 < binCount &&
+                   average[right + 1] >= halfPower)
+                ++right;
+            float bandwidth = frequencies[right] - frequencies[left];
+            if (!std::isfinite(bandwidth) || bandwidth <= 0.0f)
+                bandwidth = frequency *
+                    (std::pow(2.0f, 1.0f / 36.0f) -
+                     std::pow(2.0f, -1.0f / 36.0f));
+            const float q = clamp(frequency / std::max(bandwidth, 1.0f), 2.0f, 120.0f);
+
+            size_t peakFrame = 0;
+            float peakEnvelope = 0.0f;
+            for (size_t frame = 0; frame < frameCount; ++frame) {
+                if (bin >= harmonic[frame].size())
+                    continue;
+                const float value = harmonic[frame][bin];
+                if (std::isfinite(value) && value > peakEnvelope) {
+                    peakEnvelope = value;
+                    peakFrame = frame;
+                }
+            }
+
+            double sumX = 0.0, sumY = 0.0, sumXX = 0.0, sumXY = 0.0;
+            size_t regressionCount = 0;
+            for (size_t frame = peakFrame; frame < frameCount; ++frame) {
+                if (bin >= harmonic[frame].size())
+                    continue;
+                const float value = harmonic[frame][bin];
+                if (!std::isfinite(value) || value < peakEnvelope * 0.01f)
+                    continue;
+                const double time =
+                    static_cast<double>(frame - peakFrame) * secondsPerFrame;
+                const double logAmplitude = std::log(
+                    std::max(static_cast<double>(value), 1.0e-12));
+                sumX += time;
+                sumY += logAmplitude;
+                sumXX += time * time;
+                sumXY += time * logAmplitude;
+                ++regressionCount;
+            }
+            const double denominator =
+                static_cast<double>(regressionCount) * sumXX - sumX * sumX;
+            float decaySeconds = 1.0f;
+            if (regressionCount >= 3 && std::abs(denominator) > 1.0e-12) {
+                const double slope =
+                    (static_cast<double>(regressionCount) * sumXY -
+                     sumX * sumY) / denominator;
+                if (std::isfinite(slope) && slope < -1.0e-4)
+                    decaySeconds = clamp(
+                        static_cast<float>(-1.0 / slope), 0.03f, 10.0f);
+            }
+
+            ModalResonatorParams mode;
+            mode.frequency = frequency;
+            mode.gain = clamp(amplitude / maximum, 0.001f, 0.5f);
+            mode.q = q;
+            mode.decay = decaySeconds;
+            modes.push_back(mode);
+        }
+
+        std::sort(modes.begin(), modes.end(),
+            [](const ModalResonatorParams& a,
+               const ModalResonatorParams& b) {
+                return a.gain > b.gain;
+            });
+        std::vector<ModalResonatorParams> uniqueModes;
+        uniqueModes.reserve(6);
+        for (const auto& mode : modes) {
+            const bool duplicate = std::any_of(
+                uniqueModes.begin(), uniqueModes.end(),
+                [&](const ModalResonatorParams& existing) {
+                    return std::abs(existing.frequency - mode.frequency) /
+                        std::max(existing.frequency, 1.0f) < 0.035f;
+                });
+            if (!duplicate)
+                uniqueModes.push_back(mode);
+            if (uniqueModes.size() >= 6)
+                break;
+        }
+        return uniqueModes;
     }
 };
 
