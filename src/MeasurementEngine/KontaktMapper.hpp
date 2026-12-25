@@ -39,6 +39,7 @@ struct KontaktSampleRef {
     float velocityMin = 0.0f;
     float velocityMax = 1.0f;
     bool hasVelocityMapping = false;
+    bool hasExplicitVelocityMapping = false;
     int roundRobin = 0;
     int groupId = 0;
     KontaktArticulation articulation = KontaktArticulation::Sustain;
