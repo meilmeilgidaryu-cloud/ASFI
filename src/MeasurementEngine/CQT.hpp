@@ -44,6 +44,7 @@ public:
         // Simplified: process with overlapping frames using Goertzel-like kernels
         const size_t maxWindow = static_cast<size_t>(params_.sampleRate * Q_ / params_.minFreq);
         const size_t hop = std::max(size_t(64), maxWindow / 8);
+        lastHopSize_ = hop;
 
         for (size_t pos = 0; pos + 512 < numSamples; pos += hop) {
             std::vector<float> frameMags(numBins_, 0.0f);
@@ -74,11 +75,13 @@ public:
 
     const std::vector<float>& frequencies() const { return freqs_; }
     int numBins() const { return numBins_; }
+    size_t frameHop() const noexcept { return lastHopSize_; }
 
 private:
     Params params_;
     int numBins_ = 0;
     float Q_ = 34.0f;
+    size_t lastHopSize_ = 0;
     std::vector<float> freqs_;
 };
 
