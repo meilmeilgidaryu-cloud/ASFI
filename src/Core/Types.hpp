@@ -119,6 +119,7 @@ struct AcousticEventProfile {
     float transientness = 0.0f;
     std::array<float, 8> bandEnergy{};
     std::array<float, 8> bandDecayRates{};
+    bool bandDecayMeasured = false;
 };
 
 struct MicrophoneProfile {
