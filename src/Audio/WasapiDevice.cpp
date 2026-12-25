@@ -303,7 +303,32 @@ bool WasapiDevice::startSharedMode(const AudioSettings& settings) {
 
     hr = client_->GetMixFormat(&mixFormat_);
     if (FAILED(hr) || !mixFormat_ || mixFormat_->nSamplesPerSec == 0 ||
-        mixFormat_->nChannels == 0)
+        mixFormat_->nChannels == 0 || mixFormat_->nBlockAlign == 0)
+        return false;
+
+    const bool extensibleMix = isExtensibleFormat(mixFormat_);
+    const auto* extendedMix = extensibleMix
+        ? reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(mixFormat_) : nullptr;
+    const bool mixFloat =
+        mixFormat_->wFormatTag == WAVE_FORMAT_IEEE_FLOAT ||
+        (extendedMix && IsEqualGUID(extendedMix->SubFormat,
+                                    KSDATAFORMAT_SUBTYPE_IEEE_FLOAT));
+    const bool mixPcm =
+        mixFormat_->wFormatTag == WAVE_FORMAT_PCM ||
+        (extendedMix && IsEqualGUID(extendedMix->SubFormat,
+                                    KSDATAFORMAT_SUBTYPE_PCM));
+    const int mixBits = static_cast<int>(mixFormat_->wBitsPerSample);
+    const bool supportedFloat = mixFloat && mixBits == 32;
+    const bool supportedPcm = mixPcm &&
+        (mixBits == 16 || mixBits == 24 || mixBits == 32);
+    const size_t expectedBlockAlign =
+        static_cast<size_t>(mixFormat_->nChannels) * (mixBits / 8);
+    if ((!supportedFloat && !supportedPcm) ||
+        expectedBlockAlign != mixFormat_->nBlockAlign)
+        return false;
+    if (extendedMix && extendedMix->Samples.wValidBitsPerSample != 0 &&
+        (extendedMix->Samples.wValidBitsPerSample > mixBits ||
+         extendedMix->Samples.wValidBitsPerSample == 0))
         return false;
 
     // For shared-mode event-driven streams Windows chooses the engine's
@@ -385,16 +410,12 @@ void WasapiDevice::audioThreadFunc() {
 
     while (running_.load(std::memory_order_acquire)) {
         const DWORD waitResult = WaitForMultipleObjects(2, events, FALSE, INFINITE);
-        if (waitResult == WAIT_OBJECT_0 || !running_.load(std::memory_order_acquire))
+        if (waitResult == WAIT_OBJECT_0 ||
+            !running_.load(std::memory_order_acquire))
             break;
         if (waitResult != WAIT_OBJECT_0 + 1) {
-            if (waitResult == WAIT_FAILED) {
-                hardwareActive_.store(false, std::memory_order_release);
-                running_.store(false, std::memory_order_release);
-                if (stopEvent_) SetEvent(stopEvent_);
-                break;
-            }
-            continue;
+            markDeviceUnavailable();
+            break;
         }
 
         if (!client_ || !renderClient_ || !mixFormat_) {
