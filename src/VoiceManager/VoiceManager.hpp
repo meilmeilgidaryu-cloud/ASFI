@@ -63,11 +63,23 @@ public:
         if (profile_) {
             micBlend_ = profile_->defaultMicBlend;
             micBlend_.normalize();
-            if (profile_->hasLearnedNoise && voices_) {
-                for (size_t i = 0; i < kMaxPolyphony; ++i)
-                    voices_[i].setNoiseStats(profile_->hammerNoise,
-                                             profile_->keyOffNoise,
-                                             profile_->pedalNoise);
+
+            // Only active voices need immediate profile-transition updates.
+            // Idle slots receive the current profile's stats when next started.
+            // Also reset stats when the new profile has no learned noise data,
+            // preventing a previous instrument's noise model from leaking over.
+            if (voices_) {
+                const NoiseStatistics defaultNoise{};
+                const auto& hammer = profile_->hasLearnedNoise
+                    ? profile_->hammerNoise : defaultNoise;
+                const auto& keyOff = profile_->hasLearnedNoise
+                    ? profile_->keyOffNoise : defaultNoise;
+                const auto& pedal = profile_->hasLearnedNoise
+                    ? profile_->pedalNoise : defaultNoise;
+                for (size_t i = 0; i < maxVoices_; ++i) {
+                    if (voices_[i].isActive())
+                        voices_[i].setNoiseStats(hammer, keyOff, pedal);
+                }
             }
             updateSympatheticFromProfile();
         }
@@ -187,6 +199,13 @@ public:
         voices_[idx].setHammerNoiseGain(hammerNoiseGain_);
         voices_[idx].setMechanicalNoiseGain(mechanicalNoiseGain_);
         voices_[idx].setStereoWidth(stereoWidth_);
+        // Slots are prepared in advance; initialize the slot's noise model
+        // here rather than rewriting every idle voice during profile reload.
+        const NoiseStatistics defaultNoise{};
+        voices_[idx].setNoiseStats(
+            profile_->hasLearnedNoise ? profile_->hammerNoise : defaultNoise,
+            profile_->hasLearnedNoise ? profile_->keyOffNoise : defaultNoise,
+            profile_->hasLearnedNoise ? profile_->pedalNoise : defaultNoise);
         voices_[idx].noteOn(adjustedEvent, voiceKeys_[idx],
                             profile_->soundboardModes, masterGain_);
         if (ev.midiNote >= 0 && ev.midiNote < static_cast<int>(heldNotes_.size()))
