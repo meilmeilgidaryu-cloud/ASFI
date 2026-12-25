@@ -333,7 +333,18 @@ void WasapiDevice::audioThreadFunc() {
         return;
     }
 
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+    // Register with MMCSS so the audio callback receives bounded,
+    // multimedia-aware scheduling without assigning the process a global
+    // TIME_CRITICAL thread priority.
+    DWORD mmcssTaskIndex = 0;
+    HANDLE mmcssHandle =
+        AvSetMmThreadCharacteristicsW(L"Pro Audio", &mmcssTaskIndex);
+    if (mmcssHandle) {
+        AvSetMmThreadPriority(mmcssHandle, AVRT_PRIORITY_HIGH);
+    } else {
+        // Older or restricted Windows environments may not expose MMCSS.
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    }
 
     const size_t capacity = std::max<size_t>(bufferFrameCount_, 256);
     std::vector<float> left(capacity, 0.0f);
@@ -460,6 +471,8 @@ void WasapiDevice::audioThreadFunc() {
         renderClient_->ReleaseBuffer(framesAvailable, 0);
     }
 
+    if (mmcssHandle)
+        AvRevertMmThreadCharacteristics(mmcssHandle);
     if (shouldUninitialize)
         CoUninitialize();
 }
