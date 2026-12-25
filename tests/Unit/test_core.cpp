@@ -345,6 +345,16 @@ int main() {
     // Worker completions may come from several pool threads, but UI progress
     // must remain on the single measurement-caller thread that owns its SPSC
     // queue. Invalid paths keep this test independent of external audio files.
+    ThreadPool exceptionSafePool(1);
+    std::atomic<bool> workerSurvivedException{false};
+    exceptionSafePool.enqueue([]() { throw std::runtime_error("test worker exception"); });
+    exceptionSafePool.enqueue([&]() {
+        workerSurvivedException.store(true, std::memory_order_release);
+    });
+    exceptionSafePool.wait();
+    assert(exceptionSafePool.failedJobs() == 1);
+    assert(workerSurvivedException.load(std::memory_order_acquire));
+
     ThreadPool progressTestPool(2);
     std::vector<ParallelNoteJob> progressJobs(8);
     for (size_t index = 0; index < progressJobs.size(); ++index) {
