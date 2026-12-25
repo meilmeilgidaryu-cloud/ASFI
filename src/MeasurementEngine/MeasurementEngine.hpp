@@ -319,6 +319,7 @@ public:
                         tonal.attackDelaySeconds = analysis.onsetDelaySeconds;
                         tonal.frequencyBandDecayRates =
                             analysis.frequencyBandDecayRates;
+                        eventAudio.applyStereoFeatures(tonal);
                         tonal.confidence = analysis.confidence;
                         if (sample.midiNote < 30) tonal.numStrings = 1;
                         else if (sample.midiNote < 50) tonal.numStrings = 2;
