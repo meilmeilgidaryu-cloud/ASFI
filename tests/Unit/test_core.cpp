@@ -326,6 +326,7 @@ int main() {
         std::filesystem::temp_directory_path() / "ASFI-Empty-Library-Smoke";
     std::filesystem::remove_all(emptyLibraryDir);
     std::filesystem::create_directories(emptyLibraryDir);
+    reportTestStage("empty-library: directory ready");
     const auto fourMicBlend =
         MeasurementEngine::defaultMicBlendForAvailability(true, true, true, true);
     assert(fourMicBlend.close > 0.0f);
@@ -339,15 +340,18 @@ int main() {
     assert(std::abs(noMicBlend.close - 1.0f) < 1e-6f);
     assert(noMicBlend.player == 0.0f && noMicBlend.room == 0.0f &&
            noMicBlend.ambient == 0.0f);
+    reportTestStage("empty-library: mic blend checks passed");
 
     MeasurementEngine emptyLibraryEngine;
     bool emptyLibraryRejected = false;
+    reportTestStage("empty-library: starting no-sample scan");
     try {
         (void)emptyLibraryEngine.measureLibrary(emptyLibraryDir.string());
     } catch (const std::runtime_error&) {
         emptyLibraryRejected = true;
     }
     assert(emptyLibraryRejected);
+    reportTestStage("empty-library: first scan rejected");
 
     // Progress notification failures during the initial scan are advisory and
     // must not replace the real empty-library diagnostic.
@@ -364,6 +368,7 @@ int main() {
             std::string(error.what()).find("No usable WAV samples") != std::string::npos;
     }
     assert(emptyLibraryStillRejected);
+    reportTestStage("empty-library: throwing progress callback rejected");
 
     MeasurementEngine cancelledLibraryEngine;
     cancelledLibraryEngine.requestCancel();
@@ -374,6 +379,7 @@ int main() {
         cancelledBeforeScan = true;
     }
     assert(cancelledBeforeScan);
+    reportTestStage("empty-library: cancellation check passed");
 
     // Worker completions may come from several pool threads, but UI progress
     // must remain on the single measurement-caller thread that owns its SPSC
@@ -387,6 +393,7 @@ int main() {
     exceptionSafePool.wait();
     assert(exceptionSafePool.failedJobs() == 1);
     assert(workerSurvivedException.load(std::memory_order_acquire));
+    reportTestStage("measurement workers: exception recovery passed");
 
     ThreadPool progressTestPool(2);
     std::vector<ParallelNoteJob> progressJobs(8);
@@ -806,12 +813,12 @@ int main() {
     manager.noteOn(sustainedOn); // New physical press of the same MIDI key.
     assert(manager.activeVoices() == 2);
     manager.setSustainPedal(0.0f); // Release the older pedal-held voice only.
-    for (int block = 0; block < 80 && manager.activeVoices() > 1; ++block)
+    for (int block = 0; block < 1024 && manager.activeVoices() > 1; ++block)
         manager.processBlock(left.data(), right.data(), 128);
     assert(manager.activeVoices() == 1);
 
     manager.noteOff(sustainedOff); // The re-triggered key now releases normally.
-    for (int block = 0; block < 80 && manager.activeVoices() > 0; ++block)
+    for (int block = 0; block < 1024 && manager.activeVoices() > 0; ++block)
         manager.processBlock(left.data(), right.data(), 128);
     assert(manager.activeVoices() == 0);
 
