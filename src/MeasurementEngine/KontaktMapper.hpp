@@ -49,6 +49,7 @@ struct KontaktSampleRef {
     int groupId = 0;
     int midiVelocityMin = 1;
     int midiVelocityMax = 127;
+    bool velocityRangeKnown = false;
     KontaktArticulation articulation = KontaktArticulation::Sustain;
     KontaktMicPosition mic = KontaktMicPosition::Unknown;
     std::string takeId;
