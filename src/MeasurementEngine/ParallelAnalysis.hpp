@@ -98,6 +98,7 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
                             key.attackTime = analysis.attackTime;
                             key.attackDelaySeconds = analysis.onsetDelaySeconds;
                             key.frequencyBandDecayRates = analysis.frequencyBandDecayRates;
+                            key.bodyModes = std::move(analysis.resonanceModes);
                             wav.applyStereoFeatures(key);
                             key.confidence = analysis.confidence;
                             key.releaseTime = 0.08f + 0.05f *
