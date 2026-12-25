@@ -223,6 +223,8 @@ public:
         key.takes.push_back(take);
         if (!take.velocityRangeKnown)
             return;
+        if (key.midiVelocityMap.size() != 127)
+            key.midiVelocityMap.resize(127);
         const int low = std::clamp(take.midiVelocityMin, 1, 127);
         const int high = std::clamp(take.midiVelocityMax, low, 127);
         for (int velocity = low; velocity <= high; ++velocity) {
