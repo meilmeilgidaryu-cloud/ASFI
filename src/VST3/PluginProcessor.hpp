@@ -7,6 +7,8 @@
 #include <string>
 #include <array>
 #include <atomic>
+#include <algorithm>
+#include <cstring>
 
 namespace sfs {
 
@@ -32,7 +34,12 @@ public:
         maxBlockSize_ = maxBlockSize;
         voiceManager_.prepare(static_cast<float>(sampleRate), maxVoices_);
         voiceManager_.setProfile(&profile_);
+        voiceManager_.setMasterGain(masterVolume_);
+        voiceManager_.setBrightness(brightness_);
+        voiceManager_.setPitchBend(0.0f);
+        voiceManager_.setSympatheticGain(sympathetic_);
         reverb_.prepare(static_cast<float>(sampleRate));
+        reverb_.setMix(reverbMix_);
     }
 
     void reset() {
@@ -41,26 +48,38 @@ public:
     }
 
     void process(float** outputs, int numChannels, int numSamples,
-                 const float* /*midiIn*/ = nullptr, int /*numMidi*/ = 0) {
-        // Simple stereo assumption
-        float* left  = (numChannels > 0) ? outputs[0] : nullptr;
-        float* right = (numChannels > 1) ? outputs[1] : left;
+                 const float* /*midiIn*/ = nullptr, int /*numMidi*/ = 0) noexcept {
+        if (!outputs || numChannels <= 0 || numSamples <= 0 || !outputs[0])
+            return;
 
-        if (!left) return;
+        float* left = outputs[0];
+        const bool hasStereoOutput =
+            numChannels > 1 && outputs[1] && outputs[1] != left;
+        float* right = hasStereoOutput ? outputs[1] : scratchRight_.data();
 
-        // Temporary buffers if needed
-        std::vector<float> tmpL(numSamples, 0.0f);
-        std::vector<float> tmpR(numSamples, 0.0f);
+        int offset = 0;
+        while (offset < numSamples) {
+            const int blockFrames = std::min<int>(
+                static_cast<int>(VoiceManager::kMaxBlock), numSamples - offset);
+            float* blockLeft = left + offset;
+            float* blockRight = right + offset;
 
-        voiceManager_.processBlock(tmpL.data(), tmpR.data(), static_cast<size_t>(numSamples));
+            voiceManager_.processBlock(blockLeft, blockRight,
+                                       static_cast<size_t>(blockFrames));
+            for (int frame = 0; frame < blockFrames; ++frame)
+                reverb_.process(blockLeft[frame], blockRight[frame]);
 
-        for (int i = 0; i < numSamples; ++i) {
-            float l = tmpL[i];
-            float r = tmpR[i];
-            reverb_.process(l, r);
-            left[i]  = l;
-            if (right && right != left) right[i] = r;
+            if (!hasStereoOutput) {
+                for (int frame = 0; frame < blockFrames; ++frame)
+                    blockLeft[frame] = 0.5f * (blockLeft[frame] + blockRight[frame]);
+            }
+            offset += blockFrames;
         }
+
+        // Clear any additional output channels deterministically.
+        for (int channel = 2; channel < numChannels; ++channel)
+            if (outputs[channel])
+                std::fill_n(outputs[channel], numSamples, 0.0f);
     }
 
     // MIDI event injection (called from VST3 process)
@@ -74,11 +93,16 @@ public:
     void handleNoteOff(int note, float /*relVel*/ = 0.5f) {
         NoteOffEvent ev;
         ev.midiNote = note;
+        ev.releaseVelocity = 0.5f;
         voiceManager_.noteOff(ev);
     }
 
     void handleSustainPedal(float value) {
         voiceManager_.setSustainPedal(value);
+    }
+
+    void handlePitchBend(float semitones) {
+        voiceManager_.setPitchBend(semitones);
     }
 
     void handleCC(int controller, float value) {
@@ -114,7 +138,7 @@ public:
                 break;
             case kBrightness:
                 brightness_ = value;
-                // Would scale partial amplitudes in a full implementation
+                voiceManager_.setBrightness(value);
                 break;
             case kReverb:
                 reverbMix_ = value;
@@ -122,7 +146,7 @@ public:
                 break;
             case kSympathetic:
                 sympathetic_ = value;
-                // Applied via profile pedal model
+                voiceManager_.setSympatheticGain(value);
                 break;
         }
     }
@@ -149,16 +173,17 @@ public:
 
     void setState(const uint8_t* data, size_t size) {
         if (size >= sizeof(float) * 4) {
-            const float* p = reinterpret_cast<const float*>(data);
-            setParameter(kMasterVolume, p[0]);
-            setParameter(kBrightness, p[1]);
-            setParameter(kReverb, p[2]);
-            setParameter(kSympathetic, p[3]);
+            float params[4]{};
+            std::memcpy(params, data, sizeof(params));
+            setParameter(kMasterVolume, params[0]);
+            setParameter(kBrightness, params[1]);
+            setParameter(kReverb, params[2]);
+            setParameter(kSympathetic, params[3]);
         }
     }
 
     void setMaxVoices(size_t n) {
-        maxVoices_ = std::min(n, kMaxPolyphony);
+        maxVoices_ = std::max<size_t>(1, std::min(n, kMaxPolyphony));
         voiceManager_.setMaxVoices(maxVoices_);
     }
 
@@ -169,6 +194,7 @@ private:
     InstrumentProfile profile_;
     VoiceManager voiceManager_;
     FDNReverb reverb_;
+    std::array<float, VoiceManager::kMaxBlock> scratchRight_{};
 
     double sampleRate_ = 48000.0;
     int maxBlockSize_ = 512;
