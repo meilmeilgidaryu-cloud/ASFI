@@ -26,12 +26,12 @@ public:
         sampleRate_ = sampleRate;
         maxVoices_ = std::max<size_t>(1, std::min(maxVoices, kMaxPolyphony));
 
-        // Each voice contains sizeable resonator/filter state. Keep this
-        // fixed-capacity storage on the heap rather than inflating the
-        // VoiceManager stack footprint (the default Windows stack is small).
+        // Keep the large fixed-capacity voice arrays on the heap. Prepare all
+        // slots here so a later polyphony change never allocates DSP state on
+        // the real-time audio thread.
         voices_ = std::make_unique<Voice[]>(kMaxPolyphony);
         voiceKeys_ = std::make_unique<KeyProfile[]>(kMaxPolyphony);
-        for (size_t i = 0; i < maxVoices_; ++i)
+        for (size_t i = 0; i < kMaxPolyphony; ++i)
             voices_[i].prepare(sampleRate);
         sympathetic_.prepare(sampleRate);
         activeCount_ = 0;
@@ -61,19 +61,14 @@ public:
     }
     MicBlendSettings micBlend() const { return micBlend_; }
 
-    void setMaxVoices(size_t n) {
+    void setMaxVoices(size_t n) noexcept {
         const size_t requested = std::max<size_t>(1, std::min(n, kMaxPolyphony));
-        if (voices_) {
-            if (requested < maxVoices_) {
-                for (size_t i = requested; i < maxVoices_; ++i)
-                    voices_[i].forceOff();
-            } else {
-                for (size_t i = maxVoices_; i < requested; ++i)
-                    voices_[i].prepare(sampleRate_);
-            }
+        if (requested < maxVoices_ && voices_) {
+            for (size_t i = requested; i < maxVoices_; ++i)
+                voices_[i].forceOff();
         }
+        // All slots were prepared during prepare(), so this is allocation-free.
         maxVoices_ = requested;
-        ensureRenderer_();
     }
     size_t maxVoices() const noexcept { return maxVoices_; }
     size_t activeVoices() const noexcept { return activeCount_; }
