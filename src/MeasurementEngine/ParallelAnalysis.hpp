@@ -9,6 +9,7 @@
 #include <vector>
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <string>
 #include <thread>
 
@@ -97,7 +98,16 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
 
     // The progress callback belongs to the thread that invoked measurement,
     // not to arbitrary pool workers. This preserves the single-producer
-    // contract of the measurement-to-UI SPSC queue.
+    // contract of the measurement-to-UI SPSC queue. A UI notification failure
+    // must never unwind while pool jobs still reference the result vector.
+    const auto notifyProgress = [&](size_t completed) noexcept {
+        if (!progress) return;
+        try {
+            notifyProgress(completed);
+        } catch (...) {
+            // Progress is advisory; analysis results remain authoritative.
+        }
+    };
     size_t lastReported = 0;
     auto lastReportTime = std::chrono::steady_clock::now();
     while (done.load(std::memory_order_acquire) < total) {
@@ -117,9 +127,7 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
     pool.wait();
     const size_t completed = done.load(std::memory_order_acquire);
     if (progress && completed > lastReported) {
-        progress(static_cast<float>(completed) / static_cast<float>(total),
-                 "Parallel analyze " + std::to_string(completed) +
-                     "/" + std::to_string(total));
+        notifyProgress(completed);
     }
     return results;
 }
