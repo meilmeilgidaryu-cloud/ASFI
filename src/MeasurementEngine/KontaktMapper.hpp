@@ -147,36 +147,42 @@ public:
             return key;
         };
 
-        std::unordered_map<std::string, size_t> mappedByPath;
+        // One audio file may be referenced by multiple SFZ regions (different
+        // keys, velocity layers, or groups). Apply filename hints to every
+        // matching region while retaining every region as an independent take.
+        std::unordered_map<std::string, std::vector<size_t>> mappedByPath;
         mappedByPath.reserve(mappedSamples.size() + filenameSamples.size());
         for (size_t i = 0; i < mappedSamples.size(); ++i)
-            mappedByPath.emplace(pathKey(mappedSamples[i].path), i);
+            mappedByPath[pathKey(mappedSamples[i].path)].push_back(i);
 
         for (const auto& filename : filenameSamples) {
             const std::string key = pathKey(filename.path);
             const auto found = mappedByPath.find(key);
             if (found == mappedByPath.end()) {
-                mappedByPath.emplace(key, mappedSamples.size());
+                const size_t newIndex = mappedSamples.size();
                 mappedSamples.push_back(filename);
+                mappedByPath[key].push_back(newIndex);
                 continue;
             }
 
-            auto& mapped = mappedSamples[found->second];
-            if (!mapped.hasVelocityMapping && filename.hasVelocityMapping) {
-                mapped.velocityMin = filename.velocityMin;
-                mapped.velocityMax = filename.velocityMax;
-                mapped.hasVelocityMapping = true;
-                mapped.hasExplicitVelocityMapping = false;
+            for (const size_t index : found->second) {
+                auto& mapped = mappedSamples[index];
+                if (!mapped.hasVelocityMapping && filename.hasVelocityMapping) {
+                    mapped.velocityMin = filename.velocityMin;
+                    mapped.velocityMax = filename.velocityMax;
+                    mapped.hasVelocityMapping = true;
+                    mapped.hasExplicitVelocityMapping = false;
+                }
+                if (mapped.mic == KontaktMicPosition::Unknown &&
+                    filename.mic != KontaktMicPosition::Unknown)
+                    mapped.mic = filename.mic;
+                if (!mapped.hasArticulationMapping &&
+                    filename.articulation != KontaktArticulation::Unknown)
+                    mapped.articulation = filename.articulation;
+                if (!filename.rawName.empty() &&
+                    mapped.rawName.find(filename.rawName) == std::string::npos)
+                    mapped.rawName += " " + filename.rawName;
             }
-            if (mapped.mic == KontaktMicPosition::Unknown &&
-                filename.mic != KontaktMicPosition::Unknown)
-                mapped.mic = filename.mic;
-            if (!mapped.hasArticulationMapping &&
-                filename.articulation != KontaktArticulation::Unknown)
-                mapped.articulation = filename.articulation;
-            if (!filename.rawName.empty() &&
-                mapped.rawName.find(filename.rawName) == std::string::npos)
-                mapped.rawName += " " + filename.rawName;
         }
     }
 
