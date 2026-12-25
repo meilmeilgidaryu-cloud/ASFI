@@ -117,6 +117,7 @@ struct KeyProfile {
     float attackDelaySeconds = 0.0f;
     float stereoPosition = 0.0f; // -1 = left, +1 = right; zero when not measured
     float stereoWidth = 0.0f;    // 0..1; zero when not measured
+    bool hasStereoMeasurement = false;
     std::array<float, 8> frequencyBandDecayRates{};
     float releaseTime = 0.1f;
     float keyOffNoiseGain = 0.05f;
