@@ -19,8 +19,7 @@ It registers stereo instrument output and a 16-channel MIDI event input. Note
 On, Note Off, sustain pedal, all-notes-off, and pitch bend events are forwarded
 to the shared synthesis engine. Host parameter changes are processed at their
 sample offsets for thirteen controls: master volume, brightness, reverb,
-sympathetic resonance, attack/decay/release time scales, inharmonicity, string
-detune, resonator mix, hammer and mechanical noise, and stereo width. The processor
+sympathetic resonance, attack/decay/release time, inharmonicity, tuning offset, resonator mix, hammer and mechanical noise, and stereo width. The processor
 accepts 32-bit floating-point audio, handles arbitrary host block sizes by
 splitting them into the engine's bounded block size, and saves/restores all
 thirteen parameters.
