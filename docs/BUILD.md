@@ -16,10 +16,10 @@ cmake --build --preset windows-msvc-release --config Release
 - `SampleFreeSynth.vst3` in the generated VST3 bundle output directory
 
 ## Notes on Dependencies
-- The Windows CI distribution stages the matching MSVC 14.x runtime DLLs and
-  manifest beside the standalone executable and inside the VST3 architecture
-  directory. Keep these app-local runtime files with the binaries when copying
-  or installing the instrument.
+- The Windows CI distribution stages the matching MSVC 14.x runtime DLLs
+  beside the standalone executable and inside the VST3 architecture directory.
+  Keep these app-local runtime files with the binaries when copying or
+  installing the instrument.
 - Core engines are self-contained (no external DSP libraries).
 - The standalone includes a native Win32 window, WinMM MIDI input, and an
   event-driven WASAPI shared-mode output backend. Physical device behavior must
