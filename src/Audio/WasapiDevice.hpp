@@ -51,14 +51,21 @@ public:
                     AudioFormatCallback formatCallback = {});
     void shutdown();
 
-    bool isRunning() const noexcept { return running_.load(); }
-    bool isHardwareActive() const noexcept { return hardwareActive_.load(); }
-    float getCpuLoad() const noexcept { return cpuLoad_.load(); }
+    bool isRunning() const noexcept { return running_.load(std::memory_order_acquire); }
+    bool isHardwareActive() const noexcept { return hardwareActive_.load(std::memory_order_acquire); }
+    // Offline processing may take over only after a failed/stopped WASAPI
+    // render thread has fully exited; hardwareActive_ is cleared earlier.
+    bool canProcessOffline() const noexcept {
+        return !isHardwareActive() &&
+               audioThreadExited_.load(std::memory_order_acquire);
+    }
+    float getCpuLoad() const noexcept { return cpuLoad_.load(std::memory_order_relaxed); }
     int getActualSampleRate() const noexcept { return actualSampleRate_; }
     int getActualBufferSize() const noexcept { return actualBufferSize_; }
 
     void processOffline(float* left, float* right, size_t numFrames) {
-        if (callback_) callback_(left, right, numFrames);
+        if (callback_ && canProcessOffline())
+            callback_(left, right, numFrames);
     }
 
 private:
@@ -84,6 +91,8 @@ private:
     AudioCallback callback_;
     std::atomic<bool> running_{false};
     std::atomic<bool> hardwareActive_{false};
+    // False from CreateThread until audioThreadFunc's final cleanup has run.
+    std::atomic<bool> audioThreadExited_{true};
     std::atomic<float> cpuLoad_{0.0f};
     int actualSampleRate_ = 48000;
     int actualBufferSize_ = 256;

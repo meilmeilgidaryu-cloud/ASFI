@@ -323,7 +323,7 @@ public:
                 // If WASAPI has fallen back to offline mode, keep the same
                 // engine callback running so GUI keyboard/MIDI events still
                 // advance the synth and update meters (output remains silent).
-                if (!audio_.isHardwareActive())
+                if (audio_.canProcessOffline())
                     processOfflineBlock(offlineLeft.data(), offlineRight.data(),
                                         offlineLeft.size());
 
@@ -521,7 +521,7 @@ private:
     void updateGuiFromAudio_() {
         // When no hardware stream is active, the UI thread is the sole
         // consumer of profile handoff messages (the audio callback is absent).
-        if (!audio_.isHardwareActive())
+        if (audio_.canProcessOffline())
             applyPendingProfile_();
 
         const auto* published = publishedProfile_.load(std::memory_order_acquire);

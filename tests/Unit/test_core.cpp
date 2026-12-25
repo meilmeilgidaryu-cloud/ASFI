@@ -652,6 +652,7 @@ int main() {
         }));
     assert(offlineAudio.isRunning());
     assert(!offlineAudio.isHardwareActive());
+    assert(offlineAudio.canProcessOffline());
     assert(offlineFormatCount == 1);
     assert(offlineSampleRate == 44100);
     assert(offlineBufferFrames == 128);
@@ -665,6 +666,7 @@ int main() {
     }
     offlineAudio.shutdown();
     assert(!offlineAudio.isRunning());
+    assert(offlineAudio.canProcessOffline());
     reportTestStage("completed: WASAPI offline fallback");
 
     // A not-yet-prepared engine accepts control messages without touching

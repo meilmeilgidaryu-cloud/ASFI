@@ -51,6 +51,13 @@ bool isExtensibleFormat(const WAVEFORMATEX* format) noexcept {
            format->cbSize >= sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
 }
 
+struct AudioThreadExitGuard {
+    std::atomic<bool>& exited;
+    ~AudioThreadExitGuard() noexcept {
+        exited.store(true, std::memory_order_release);
+    }
+};
+
 } // namespace
 #endif
 
@@ -185,10 +192,12 @@ bool WasapiDevice::initialize(const AudioSettings& settings,
             // storage have been prepared using the endpoint's actual format.
             if (SUCCEEDED(client_->Start())) {
                 hardwareActive_.store(true, std::memory_order_release);
+                audioThreadExited_.store(false, std::memory_order_release);
                 audioThreadHandle_ = CreateThread(nullptr, 0, audioThreadProc,
                                                   this, 0, nullptr);
                 if (audioThreadHandle_)
                     return true;
+                audioThreadExited_.store(true, std::memory_order_release);
             }
         }
 
@@ -229,6 +238,9 @@ void WasapiDevice::shutdown() {
         CloseHandle(audioThreadHandle_);
         audioThreadHandle_ = nullptr;
     }
+    // A missing handle means no render thread is alive; otherwise the wait
+    // above joins it before offline callbacks are allowed to take over.
+    audioThreadExited_.store(true, std::memory_order_release);
 
     if (client_)
         client_->Stop();
@@ -367,6 +379,7 @@ DWORD WINAPI WasapiDevice::audioThreadProc(LPVOID param) {
 }
 
 void WasapiDevice::audioThreadFunc() {
+    AudioThreadExitGuard exitGuard{audioThreadExited_};
     const HRESULT comHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     const bool shouldUninitialize = SUCCEEDED(comHr);
     if (FAILED(comHr) && comHr != RPC_E_CHANGED_MODE) {
