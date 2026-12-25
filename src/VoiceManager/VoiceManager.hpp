@@ -169,7 +169,12 @@ public:
             voices_[i].setPitchBend(pitchBendSemitones_);
     }
 
-    void setMasterGain(float g) noexcept { masterGain_ = g; }
+    void setSympatheticGain(float gain) noexcept {
+        sympatheticGainScale_ = clamp(gain, 0.0f, 2.0f);
+        updateSympatheticFromProfile();
+    }
+
+    void setMasterGain(float g) noexcept { masterGain_ = clamp(g, 0.0f, 4.0f); }
 
     void setBrightness(float b) noexcept {
         brightness_ = clamp(b, 0.0f, 1.0f);
@@ -369,7 +374,7 @@ private:
         }
         sympathetic_.setPedalAmount(sustainPedal_);
         sympathetic_.updateOpenStrings(sympatheticFrequencies_,
-                                        profile_->pedal.sympatheticGain);
+                                        profile_->pedal.sympatheticGain * sympatheticGainScale_);
     }
 
     std::unique_ptr<Voice[]> voices_;
@@ -385,6 +390,7 @@ private:
     float masterGain_ = 0.5f;
     float brightness_ = 0.5f;
     float pitchBendSemitones_ = 0.0f;
+    float sympatheticGainScale_ = 1.0f;
     float sustainPedal_ = 0.0f;
 
     std::vector<size_t> activeIdx_;
