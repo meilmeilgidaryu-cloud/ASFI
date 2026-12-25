@@ -20,9 +20,11 @@ namespace sfs {
 
 struct WavData {
     std::vector<float> samples; // Mono fold-down used by spectral analysis.
-    std::vector<float> leftSamples;
-    std::vector<float> rightSamples;
     bool hasStereoChannels = false;
+    double stereoLeftEnergy = 0.0;
+    double stereoRightEnergy = 0.0;
+    double stereoMidEnergy = 0.0;
+    double stereoSideEnergy = 0.0;
     int sampleRate = 44100;
     int numChannels = 1;
     int bitsPerSample = 16;
@@ -32,30 +34,17 @@ struct WavData {
 
     // Populate stereo metadata only when the decoder preserved front L/R.
     void applyStereoFeatures(KeyProfile& key) const noexcept {
-        if (!hasStereoChannels || leftSamples.size() != samples.size() ||
-            rightSamples.size() != samples.size() || samples.empty())
+        if (!hasStereoChannels || samples.empty())
             return;
-        double leftEnergy = 0.0, rightEnergy = 0.0;
-        double midEnergy = 0.0, sideEnergy = 0.0;
-        for (size_t i = 0; i < samples.size(); ++i) {
-            const double left = leftSamples[i];
-            const double right = rightSamples[i];
-            const double mid = 0.5 * (left + right);
-            const double side = 0.5 * (right - left);
-            leftEnergy += left * left;
-            rightEnergy += right * right;
-            midEnergy += mid * mid;
-            sideEnergy += side * side;
-        }
-        const double totalEnergy = leftEnergy + rightEnergy;
+        const double totalEnergy = stereoLeftEnergy + stereoRightEnergy;
         if (!std::isfinite(totalEnergy) || totalEnergy < 1.0e-12)
             return;
         key.stereoPosition = static_cast<float>(
-            std::clamp((rightEnergy - leftEnergy) / totalEnergy, -1.0, 1.0));
-        const double stereoEnergy = midEnergy + sideEnergy;
+            std::clamp((stereoRightEnergy - stereoLeftEnergy) / totalEnergy, -1.0, 1.0));
+        const double stereoEnergy = stereoMidEnergy + stereoSideEnergy;
         key.stereoWidth = stereoEnergy > 1.0e-12
             ? static_cast<float>(std::clamp(
-                std::sqrt(sideEnergy / stereoEnergy), 0.0, 1.0))
+                std::sqrt(stereoSideEnergy / stereoEnergy), 0.0, 1.0))
             : 0.0f;
         key.hasStereoMeasurement = true;
     }
@@ -412,11 +401,7 @@ public:
                 (channelMask & (uint32_t{1} << 0)) != 0 &&
                 (channelMask & (uint32_t{1} << 1)) != 0;
         }
-        if (hasFrontLeftRight) {
-            wav.leftSamples.resize(frames);
-            wav.rightSamples.resize(frames);
-            wav.hasStereoChannels = true;
-        }
+        wav.hasStereoChannels = hasFrontLeftRight;
         input.clear();
         input.seekg(dataPosition, std::ios::beg);
         if (!input) {
@@ -554,12 +539,12 @@ public:
                 wav.samples[frameOffset + frame] =
                     std::isfinite(output) ? output : 0.0f;
                 if (wav.hasStereoChannels) {
-                    const float left = static_cast<float>(leftSample);
-                    const float right = static_cast<float>(rightSample);
-                    wav.leftSamples[frameOffset + frame] =
-                        std::isfinite(left) ? left : 0.0f;
-                    wav.rightSamples[frameOffset + frame] =
-                        std::isfinite(right) ? right : 0.0f;
+                    const double mid = 0.5 * (leftSample + rightSample);
+                    const double side = 0.5 * (rightSample - leftSample);
+                    wav.stereoLeftEnergy += leftSample * leftSample;
+                    wav.stereoRightEnergy += rightSample * rightSample;
+                    wav.stereoMidEnergy += mid * mid;
+                    wav.stereoSideEnergy += side * side;
                 }
             }
 
@@ -807,11 +792,7 @@ private:
         audio.bitsPerSample = sampleBits;
         audio.numFrames = frames;
         audio.samples.resize(frames);
-        if (channels >= 2) {
-            audio.leftSamples.resize(frames);
-            audio.rightSamples.resize(frames);
-            audio.hasStereoChannels = true;
-        }
+        audio.hasStereoChannels = channels >= 2;
         input.clear();
         input.seekg(samplePosition, std::ios::beg);
         if (!input) {
@@ -906,12 +887,12 @@ private:
                 audio.samples[frameOffset + frame] =
                     std::isfinite(mono) ? mono : 0.0f;
                 if (audio.hasStereoChannels) {
-                    const float left = static_cast<float>(leftSample);
-                    const float right = static_cast<float>(rightSample);
-                    audio.leftSamples[frameOffset + frame] =
-                        std::isfinite(left) ? left : 0.0f;
-                    audio.rightSamples[frameOffset + frame] =
-                        std::isfinite(right) ? right : 0.0f;
+                    const double mid = 0.5 * (leftSample + rightSample);
+                    const double side = 0.5 * (rightSample - leftSample);
+                    audio.stereoLeftEnergy += leftSample * leftSample;
+                    audio.stereoRightEnergy += rightSample * rightSample;
+                    audio.stereoMidEnergy += mid * mid;
+                    audio.stereoSideEnergy += side * side;
                 }
             }
             frameOffset += framesThisRead;
