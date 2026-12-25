@@ -227,8 +227,14 @@ public:
         const auto eventTypeFor = [](const KontaktSampleRef& sample) {
             if (sample.articulation == KontaktArticulation::Release)
                 return SampleEventType::NoteRelease;
-            if (sample.articulation == KontaktArticulation::Pedal)
+            if (sample.articulation == KontaktArticulation::Pedal) {
+                std::string label = sample.rawName;
+                for (char& c : label)
+                    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (label.find("damper") != std::string::npos)
+                    return SampleEventType::DamperAction;
                 return SampleEventType::SustainPedal;
+            }
             if (sample.articulation == KontaktArticulation::SoftPedal)
                 return SampleEventType::SoftPedal;
             if (sample.articulation == KontaktArticulation::Staccato)
