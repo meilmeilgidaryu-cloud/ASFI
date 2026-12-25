@@ -33,6 +33,25 @@ inline MicSlot kontaktMicToSlot(KontaktMicPosition m) {
     }
 }
 
+inline std::string measurementMicIdentity(const KontaktSampleRef& sample) {
+    std::string identity = !sample.micName.empty()
+        ? sample.micName
+        : (!sample.micType.empty() ? sample.micType
+            : (!sample.micPositionName.empty()
+                ? sample.micPositionName : "Unidentified microphone"));
+    if (!sample.micPositionName.empty())
+        identity += " | position=" + sample.micPositionName;
+    if (!sample.micOrientation.empty())
+        identity += " | orientation=" + sample.micOrientation;
+    if (sample.micDistanceMeters > 0.0f)
+        identity += " | distance-m=" + std::to_string(sample.micDistanceMeters);
+    if (sample.micDirectionMeasured) {
+        identity += " | azimuth=" + std::to_string(sample.micAzimuthDegrees);
+        identity += " | elevation=" + std::to_string(sample.micElevationDegrees);
+    }
+    return identity;
+}
+
 class MeasurementEngine {
 public:
     using ProgressCallback = std::function<void(float, const std::string&, int)>;
@@ -362,11 +381,7 @@ public:
             if (!hasMicEvidence)
                 continue;
             const MicSlot slot = kontaktMicToSlot(sample.mic);
-            const std::string identity = !sample.micName.empty()
-                ? sample.micName
-                : (!sample.micType.empty() ? sample.micType
-                    : (!sample.micPositionName.empty()
-                        ? sample.micPositionName : "Unidentified microphone"));
+            const std::string identity = measurementMicIdentity(sample);
             auto& descriptor = microphoneDescriptors[identity];
             descriptor.name = identity;
             if (descriptor.microphoneType.empty())
@@ -452,17 +467,11 @@ public:
                     j.roundRobinIndex = ref.roundRobin;
                     j.groupId = ref.groupId;
                     j.takeId = !ref.takeId.empty() ? ref.takeId : ref.rawName;
-                    if (!ref.micName.empty())
-                        j.micName = ref.micName;
-                    else if (!ref.micType.empty())
-                        j.micName = ref.micType;
-                    else if (!ref.micPositionName.empty())
-                        j.micName = ref.micPositionName;
-                    else if (!ref.micOrientation.empty() ||
-                             ref.micDistanceMeters > 0.0f)
-                        j.micName = "Unidentified microphone";
-                    else
-                        j.micName.clear();
+                    j.micName = (
+                        !ref.micName.empty() || !ref.micType.empty() ||
+                        !ref.micPositionName.empty() || !ref.micOrientation.empty() ||
+                        ref.micDistanceMeters > 0.0f || ref.micDirectionMeasured)
+                        ? measurementMicIdentity(ref) : std::string{};
                     j.explicitMicDelayMs = ref.explicitMicDelayMs;
                     j.micAzimuthDegrees = ref.micAzimuthDegrees;
                     j.micElevationDegrees = ref.micElevationDegrees;
