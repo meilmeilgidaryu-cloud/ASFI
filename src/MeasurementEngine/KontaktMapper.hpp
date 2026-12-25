@@ -315,45 +315,59 @@ private:
         return ref;
     }
 
-    static int detectMidiNote(const std::string& name, const std::string& /*fullPath*/) {
-        // MIDI number 21-108
+    static int detectMidiNote(const std::string& name,
+                              const std::string& /*fullPath*/) {
+        // A musical note token is more specific than the many other numbers
+        // in common sample names (velocity, RR index, mic distance, etc.).
         {
-            std::regex re(R"((?:^|[^0-9])(0?(?:10[0-8]|[2-9][0-9]|1[0-9]{2}))(?:[^0-9]|$))");
-            std::smatch m;
-            if (std::regex_search(name, m, re)) {
-                int v = std::stoi(m[1].str());
-                if (v >= 21 && v <= 108) return v;
-            }
-        }
-        // Note name with sharp/flat + octave (supports C4, c#3, Db2, F-1)
-        {
-            std::regex re(R"(([A-Ga-g])([#b]?)(-?[0-9]))");
-            std::smatch m;
-            if (std::regex_search(name, m, re)) {
-                char note = static_cast<char>(std::toupper(m[1].str()[0]));
-                std::string acc = m[2].str();
-                int oct = std::stoi(m[3].str());
-                int semi = 0;
+            static const std::regex noteRegex(R"(([A-Ga-g])([#b]?)(-?[0-9]))");
+            std::smatch match;
+            if (std::regex_search(name, match, noteRegex)) {
+                const char note = static_cast<char>(
+                    std::toupper(static_cast<unsigned char>(match[1].str()[0])));
+                const std::string accidental = match[2].str();
+                const int octave = std::stoi(match[3].str());
+                int semitone = 0;
                 switch (note) {
-                    case 'C': semi = 0; break; case 'D': semi = 2; break;
-                    case 'E': semi = 4; break; case 'F': semi = 5; break;
-                    case 'G': semi = 7; break; case 'A': semi = 9; break;
-                    case 'B': semi = 11; break;
+                    case 'C': semitone = 0; break;
+                    case 'D': semitone = 2; break;
+                    case 'E': semitone = 4; break;
+                    case 'F': semitone = 5; break;
+                    case 'G': semitone = 7; break;
+                    case 'A': semitone = 9; break;
+                    case 'B': semitone = 11; break;
                 }
-                if (acc == "#") ++semi;
-                if (acc == "b") --semi;
-                // C4 = 60 convention (most Kontakt libs)
-                int midi = (oct + 1) * 12 + semi;
-                if (midi >= 21 && midi <= 108) return midi;
+                if (accidental == "#") ++semitone;
+                if (accidental == "b") --semitone;
+                const int midi = (octave + 1) * 12 + semitone;
+                if (midi >= 21 && midi <= 108)
+                    return midi;
             }
         }
-        // Alternative: key_XX style
+
+        // Explicit key_XX tokens are MIDI numbers and should be preferred
+        // to unlabelled numeric fields such as RR, velocity and mic distance.
         {
-            std::regex re(R"(key[_\-]?(\d{1,3})", std::regex::icase);
-            std::smatch m;
-            if (std::regex_search(name, m, re)) {
-                int v = std::stoi(m[1].str());
-                if (v >= 21 && v <= 108) return v;
+            static const std::regex keyRegex(
+                R"(key[_\-]?(\d{1,3}))", std::regex::icase);
+            std::smatch match;
+            if (std::regex_search(name, match, keyRegex)) {
+                const int midi = std::stoi(match[1].str());
+                if (midi >= 21 && midi <= 108)
+                    return midi;
+            }
+        }
+
+        // Last-resort numeric note label for libraries whose naming convention
+        // contains only a MIDI number and no musical note spelling.
+        {
+            static const std::regex midiRegex(
+                R"((?:^|[^0-9])(0?(?:10[0-8]|[2-9][0-9]|1[0-9]{2}))(?:[^0-9]|$))");
+            std::smatch match;
+            if (std::regex_search(name, match, midiRegex)) {
+                const int midi = std::stoi(match[1].str());
+                if (midi >= 21 && midi <= 108)
+                    return midi;
             }
         }
         return -1;
