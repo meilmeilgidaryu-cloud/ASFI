@@ -40,4 +40,6 @@ jobs:
         path: |
           build/**/bin/**
           build/**/lib/**
+          build/**/*.vst3/**
+          build/**/VST3/**
         if-no-files-found: ignore
