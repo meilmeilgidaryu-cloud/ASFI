@@ -104,10 +104,35 @@ settings for sample paths, velocity layers, group IDs, and articulation. It also
 uses the center of a lokey/hikey range when no explicit key center is provided.
 This is a measurement-oriented SFZ subset, not a complete SFZ virtual machine:
 macros, advanced modulators, controller logic, and arbitrary script features are
-not evaluated. Windows/MSVC Debug and Release CI builds and Steinberg VST3 validation
-are configured for every main-branch change. CI does not provide a dependable
-physical audio endpoint, so WASAPI playback, device changes, MIDI hardware, and
-latency still require testing on real Windows hardware.
+not evaluated.
+
+Measurement profiles now retain independent sample Takes for every mapped note and
+microphone. Explicit SFZ `lovel`/`hivel` regions and explicitly numbered filename
+velocity tags are stored as integer MIDI velocity ranges (1–127); numbered
+`velNN` tags are exact velocity points. Round-robin and group identifiers remain
+separate Takes. Unlabelled or descriptive-only velocity layers are still preserved
+as Takes, but are not falsely assigned to MIDI velocity buckets without an explicit
+mapping.
+
+The analysis also records onset/attack and envelope estimates, frequency-band decay,
+stereo pan/width/correlation and inter-channel delay, plus candidate non-harmonic
+body-resonance modes. Dedicated recordings named as key press/release, hammer,
+action, damper, pedal-down/up, or mechanical events are analyzed into separate event
+profiles. Those event fields remain unmeasured when the library does not contain
+matching recordings.
+
+Microphone make/type, position, orientation, and distance are captured only when
+provided by SFZ opcodes or recognizable file/folder annotations. Relative latency
+and frequency-response curves are estimated by comparing matching note, velocity,
+round-robin and group recordings across mic positions; they are sample-derived
+comparisons, not calibrated physical measurements or anechoic microphone
+specifications. The profile format is version 2 and continues to read version-1
+profiles.
+
+Windows/MSVC Debug and Release CI builds and Steinberg VST3 validation are configured
+for every main-branch change. CI does not provide a dependable physical audio
+endpoint, so WASAPI playback, device changes, MIDI hardware, and latency still
+require testing on real Windows hardware.
 
 The project now contains a host-loadable VST3 processor/controller target with MIDI note input,
 controller handling, sample-offset parameter automation, mono/stereo rendering, and state save/restore.
