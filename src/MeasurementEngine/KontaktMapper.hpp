@@ -475,7 +475,33 @@ private:
             }
         }
 
-        // Legacy vNN and layer_NN labels are retained as descriptive sample
+        // Short vNN tokens are common in sample libraries. Treat values
+        // 17..127 as explicit MIDI velocities; v01..v16 remain legacy layer
+        // labels unless zero-padded to three digits (v001..v016), which is
+        // unambiguous and therefore also an exact MIDI velocity.
+        {
+            static const std::regex compactVelocityRegex(
+                R"((?:^|[_\-\s])v(\d{1,3})(?:[_\-\s]|$))",
+                std::regex::icase);
+            std::smatch match;
+            if (std::regex_search(lowerName, match, compactVelocityRegex)) {
+                const std::string digits = match[1].str();
+                const int velocity = std::stoi(digits);
+                const bool zeroPaddedExact = digits.size() == 3 &&
+                                             digits[0] == '0';
+                if (velocity >= 1 && velocity <= 127 &&
+                    (velocity >= 17 || zeroPaddedExact)) {
+                    ref.midiVelocityMin = velocity;
+                    ref.midiVelocityMax = velocity;
+                    ref.velocityMin = velocity / 127.0f;
+                    ref.velocityMax = ref.velocityMin;
+                    ref.velocityRangeKnown = true;
+                    return;
+                }
+            }
+        }
+
+        // Legacy v01..v16 and layer_NN labels are retained as descriptive sample
         // hints only. Their actual MIDI bounds depend on the library mapping,
         // so they must not be advertised as measured 1..127 coverage.
         {
