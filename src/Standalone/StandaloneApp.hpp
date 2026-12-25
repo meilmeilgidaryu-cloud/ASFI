@@ -27,29 +27,29 @@ public:
         gui_.statusText = "Initialized";
         gui_.polyphonySetting = 128;
 
-        // Parameter → engine
+        // UI controls publish commands; the audio callback applies them at
+        // a block boundary so the GUI never mutates live DSP state directly.
         gui_.setParameterChangedCallback([this](const std::string& id, float v) {
-            if (id == "master_volume") voiceManager_.setMasterGain(v);
-            else if (id == "brightness") voiceManager_.setBrightness(v);
-            else if (id == "reverb") reverb_.setMix(v);
+            RtMessage msg;
+            msg.type = RtMessageType::Param;
+            msg.value = v;
+
+            if (id == "master_volume") msg.paramId = 0;
+            else if (id == "brightness") msg.paramId = 1;
+            else if (id == "reverb") msg.paramId = 2;
+            else if (id == "mic_close") msg.paramId = 3;
+            else if (id == "mic_player") msg.paramId = 4;
+            else if (id == "mic_room") msg.paramId = 5;
+            else if (id == "mic_ambient") msg.paramId = 6;
             else if (id == "polyphony") {
-                size_t n = static_cast<size_t>(v);
-                voiceManager_.setMaxVoices(n);
-                gui_.polyphonySetting = static_cast<int>(n);
-            } else if (id == "mic_close" || id == "mic_player" || id == "mic_room" || id == "mic_ambient") {
-                MicBlendSettings b;
-                b.close   = gui_.getParameter("mic_close");
-                b.player  = gui_.getParameter("mic_player");
-                b.room    = gui_.getParameter("mic_room");
-                b.ambient = gui_.getParameter("mic_ambient");
-                // apply the parameter just changed
-                if (id == "mic_close") b.close = v;
-                if (id == "mic_player") b.player = v;
-                if (id == "mic_room") b.room = v;
-                if (id == "mic_ambient") b.ambient = v;
-                b.normalize();
-                voiceManager_.setMicBlend(b);
+                msg.paramId = 7;
+                gui_.polyphonySetting = static_cast<int>(clamp(v, 1.0f,
+                    static_cast<float>(kMaxPolyphony)));
+            } else {
+                return;
             }
+
+            pushUiMessage(msg);
         });
 
         auto cb = [this](float* left, float* right, size_t n) {
@@ -276,8 +276,25 @@ private:
             voiceManager_.allNotesOff();
             break;
         case RtMessageType::Param:
-            if (msg.paramId == 0) voiceManager_.setMasterGain(msg.value);
-            else if (msg.paramId == 1) voiceManager_.setBrightness(msg.value);
+            if (msg.paramId == 0) {
+                voiceManager_.setMasterGain(msg.value);
+            } else if (msg.paramId == 1) {
+                voiceManager_.setBrightness(msg.value);
+            } else if (msg.paramId == 2) {
+                reverb_.setMix(msg.value);
+            } else if (msg.paramId >= 3 && msg.paramId <= 6) {
+                MicBlendSettings blend = voiceManager_.micBlend();
+                if (msg.paramId == 3) blend.close = msg.value;
+                else if (msg.paramId == 4) blend.player = msg.value;
+                else if (msg.paramId == 5) blend.room = msg.value;
+                else blend.ambient = msg.value;
+                blend.normalize();
+                voiceManager_.setMicBlend(blend);
+            } else if (msg.paramId == 7) {
+                const size_t voices = static_cast<size_t>(clamp(
+                    msg.value, 1.0f, static_cast<float>(kMaxPolyphony)));
+                voiceManager_.setMaxVoices(voices);
+            }
             break;
         default:
             break;
