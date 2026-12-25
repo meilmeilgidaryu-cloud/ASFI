@@ -762,6 +762,8 @@ int main() {
     // the expanded DSP controls retain their safe defaults.
     const std::array<float, 4> legacyPluginState{0.25f, 0.65f, 0.1f, 0.2f};
     PluginProcessor legacyRestoredEngine;
+    legacyRestoredEngine.setParameter(PluginProcessor::kStereoWidth, 0.1f);
+    legacyRestoredEngine.setParameter(PluginProcessor::kAttackScale, 0.9f);
     legacyRestoredEngine.setState(
         reinterpret_cast<const uint8_t*>(legacyPluginState.data()),
         sizeof(legacyPluginState));
@@ -771,6 +773,8 @@ int main() {
         PluginProcessor::kAttackScale) - 0.04040404f) < 1e-6f);
     assert(std::abs(legacyRestoredEngine.getParameter(
         PluginProcessor::kDetune) - 0.575f) < 1e-6f);
+    assert(std::abs(legacyRestoredEngine.getParameter(
+        PluginProcessor::kStereoWidth) - 0.75f) < 1e-6f);
 
     pluginEngine.handleNoteOff(60, 0.4f);
     pluginEngine.reset();
