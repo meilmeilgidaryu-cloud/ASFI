@@ -107,12 +107,14 @@ macros, advanced modulators, controller logic, and arbitrary script features are
 not evaluated.
 
 Measurement profiles now retain independent sample Takes for every mapped note and
-microphone. Explicit SFZ `lovel`/`hivel` regions and explicitly numbered filename
-velocity tags are stored as integer MIDI velocity ranges (1–127); numbered
-`velNN` tags are exact velocity points. Round-robin and group identifiers remain
-separate Takes. Unlabelled or descriptive-only velocity layers are still preserved
-as Takes, but are not falsely assigned to MIDI velocity buckets without an explicit
-mapping.
+microphone, outside the real-time key records. Explicit SFZ `lovel`/`hivel` regions
+and explicitly numbered filename velocity tags are stored as integer MIDI velocity
+ranges (1–127); numbered `velNN` tags are exact velocity points. Round-robin and
+group identifiers remain separate Takes. When explicit velocity coverage has gaps,
+all 127 MIDI input values resolve to the nearest measured velocity layer, while a
+per-velocity flag distinguishes directly covered/measured values from nearest-layer
+fallbacks. Unlabelled or descriptive-only velocity layers are preserved as Takes
+but are not used to invent velocity coverage.
 
 The analysis also records onset/attack and envelope estimates, frequency-band decay,
 stereo pan/width/correlation and inter-channel delay, plus candidate non-harmonic
