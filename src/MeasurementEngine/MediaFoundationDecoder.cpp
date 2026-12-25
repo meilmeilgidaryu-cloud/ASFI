@@ -8,6 +8,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -221,9 +222,10 @@ WavData loadMediaFoundationAudio(const std::string& path) {
             }
 
             const bool aligned = currentLength % frameBytes == 0;
-            const size_t frames = aligned
+            const bool withinBuffer = currentLength <= maxLength;
+            const size_t frames = aligned && withinBuffer
                 ? static_cast<size_t>(currentLength / frameBytes) : 0;
-            if (!aligned ||
+            if (!aligned || !withinBuffer ||
                 frames > audio.samples.max_size() - audio.samples.size()) {
                 (void)buffer->Unlock();
                 audio.samples.clear();
