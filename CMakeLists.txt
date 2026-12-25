@@ -75,7 +75,7 @@ add_library(sfs_audio STATIC
 target_link_libraries(sfs_audio PUBLIC sfs_core)
 target_include_directories(sfs_audio PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 if(WIN32)
-    target_link_libraries(sfs_audio PUBLIC ole32 winmm)
+    target_link_libraries(sfs_audio PUBLIC ole32 winmm avrt)
 endif()
 
 add_library(sfs_gui INTERFACE)
