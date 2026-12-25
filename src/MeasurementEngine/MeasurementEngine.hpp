@@ -112,7 +112,6 @@ public:
 
     InstrumentProfile measureLibrary(const std::string& directory,
                                      const std::string& profileName = "Measured Multi-Mic") {
-        resetCancel();
         lastReport_.clear();
         InstrumentProfile p;
         p.name = profileName;
