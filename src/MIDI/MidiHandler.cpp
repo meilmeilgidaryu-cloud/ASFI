@@ -15,14 +15,14 @@ std::vector<MidiDeviceInfo> MidiHandler::enumerateDevices() {
 #ifdef _WIN32
     UINT numIn = midiInGetNumDevs();
     for (UINT i = 0; i < numIn; ++i) {
-        MIDIINCAPS caps{};
-        if (midiInGetDevCaps(i, &caps, sizeof(caps)) == MMSYSERR_NOERROR) {
+        MIDIINCAPSA caps{};
+        if (midiInGetDevCapsA(i, &caps, sizeof(caps)) == MMSYSERR_NOERROR) {
             MidiDeviceInfo info;
             info.id = "in:" + std::to_string(i);
-            // Simple conversion
-            char name[64] = {};
-            WideCharToMultiByte(CP_UTF8, 0, caps.szPname, -1, name, sizeof(name), nullptr, nullptr);
-            info.name = name;
+            // The ANSI WinMM capability structure already exposes a narrow
+            // device name. Avoid passing it to WideCharToMultiByte, which
+            // requires a wide-character source buffer.
+            info.name = caps.szPname;
             info.isInput = true;
             devices.push_back(info);
         }
