@@ -698,6 +698,9 @@ int main() {
     quietTake.velocityRangeKnown = true;
     quietTake.roundRobinIndex = 1;
     quietTake.takeId = "soft-rr1";
+    quietTake.micAzimuthDegrees = 45.0f;
+    quietTake.micElevationDegrees = -10.0f;
+    quietTake.micDirectionMeasured = true;
     quietTake.measured = true;
     quietTake.bodyModes.push_back({1500.0f, 0.3f, 22.0f, 4.0f});
     velocityKey.takes.push_back(quietTake);
@@ -789,6 +792,9 @@ int main() {
     assert(serializationLoaded->keyVelocityTakes[39].isVelocityMeasured(1));
     assert(serializationLoaded->keyVelocityTakes[39].isVelocityMeasured(127));
     assert(serializationLoaded->keyVelocityTakes[39].takes[1].takeId == "loud-rr2");
+    assert(serializationLoaded->keyVelocityTakes[39].takes[0].micDirectionMeasured);
+    assert(std::abs(serializationLoaded->keyVelocityTakes[39].takes[0].micAzimuthDegrees - 45.0f) < 1e-6f);
+    assert(std::abs(serializationLoaded->keyVelocityTakes[39].takes[0].micElevationDegrees + 10.0f) < 1e-6f);
     assert(serializationLoaded->keys[39].bodyModes.size() == 1);
     assert(serializationLoaded->keyVelocityTakes[39].takes[0].bodyModes.size() == 1);
     assert(serializationLoaded->micKeyVelocityTakes[
