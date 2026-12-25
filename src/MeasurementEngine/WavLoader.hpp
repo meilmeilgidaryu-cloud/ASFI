@@ -13,6 +13,7 @@
 #include <limits>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 namespace sfs {
@@ -82,6 +83,7 @@ public:
         }
 
         uint64_t rf64DataSize = 0;
+        std::vector<std::pair<std::array<char, 4>, uint64_t>> rf64ChunkSizes;
         uint64_t riffEndUnsigned = uint64_t{8} + riffSize;
         if (rf64) {
             // RF64 requires ds64 immediately after the WAVE signature. Its
@@ -108,6 +110,20 @@ public:
                 rf64RiffSize > std::numeric_limits<uint64_t>::max() - 8u) {
                 wav.error = "Invalid RF64 ds64 size table";
                 return wav;
+            }
+            rf64ChunkSizes.reserve(tableLength);
+            for (uint32_t entryIndex = 0; entryIndex < tableLength;
+                 ++entryIndex) {
+                std::array<uint8_t, 12> entry{};
+                input.read(reinterpret_cast<char*>(entry.data()),
+                           static_cast<std::streamsize>(entry.size()));
+                if (!input) {
+                    wav.error = "Truncated RF64 ds64 size table";
+                    return wav;
+                }
+                std::array<char, 4> chunkId{};
+                std::memcpy(chunkId.data(), entry.data(), chunkId.size());
+                rf64ChunkSizes.emplace_back(chunkId, readU64(entry.data() + 4));
             }
             riffEndUnsigned = uint64_t{8} + rf64RiffSize;
             const std::streamoff ds64DataPosition = input.tellg();
@@ -181,9 +197,18 @@ public:
             if (rf64 && chunkSize == 0xFFFFFFFFu &&
                 std::memcmp(chunkId, "data", 4) == 0) {
                 chunkSize64 = rf64DataSize;
-            } else if (chunkSize == 0xFFFFFFFFu) {
-                wav.error = "Unsupported 64-bit RF64 chunk size";
-                return wav;
+            } else if (rf64 && chunkSize == 0xFFFFFFFFu) {
+                std::array<char, 4> wantedId{};
+                std::memcpy(wantedId.data(), chunkId, wantedId.size());
+                const auto sizeEntry = std::find_if(
+                    rf64ChunkSizes.begin(), rf64ChunkSizes.end(),
+                    [&](const auto& entry) { return entry.first == wantedId; });
+                if (sizeEntry == rf64ChunkSizes.end()) {
+                    wav.error = "RF64 chunk size is missing from ds64 table";
+                    return wav;
+                }
+                chunkSize64 = sizeEntry->second;
+                rf64ChunkSizes.erase(sizeEntry);
             }
 
             const std::streamoff chunkDataPosition = input.tellg();
