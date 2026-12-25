@@ -389,11 +389,19 @@ public:
             if (cancellationRequested())
                 throw std::runtime_error("Measurement cancelled");
             if (s.midiNote < 21 || s.midiNote > 108) continue;
-            if (s.articulation == KontaktArticulation::Noise) continue;
-            if (s.articulation == KontaktArticulation::Release) continue;
-            if (s.articulation == KontaktArticulation::Pedal) continue;
-            if (s.articulation == KontaktArticulation::SoftPedal) continue;
-            if (s.articulation == KontaktArticulation::Staccato) continue;
+            if (s.articulation == KontaktArticulation::Noise ||
+                s.articulation == KontaktArticulation::Release ||
+                s.articulation == KontaktArticulation::KeyPress ||
+                s.articulation == KontaktArticulation::KeyRelease ||
+                s.articulation == KontaktArticulation::Hammer ||
+                s.articulation == KontaktArticulation::Action ||
+                s.articulation == KontaktArticulation::Damper ||
+                s.articulation == KontaktArticulation::PedalDown ||
+                s.articulation == KontaktArticulation::PedalUp ||
+                s.articulation == KontaktArticulation::Pedal ||
+                s.articulation == KontaktArticulation::SoftPedal ||
+                s.articulation == KontaktArticulation::Staccato)
+                continue;
             MicSlot slot = kontaktMicToSlot(s.mic);
             byNoteMic[s.midiNote][slot].push_back(s);
         }
@@ -403,13 +411,23 @@ public:
         jobs.reserve(256);
         for (auto& [midi, mics] : byNoteMic) {
             for (auto& [slot, vec] : mics) {
-                KontaktMapper::normalizeVelocityLayers(vec);
                 for (const auto& ref : vec) {
                     ParallelNoteJob j;
                     j.midiNote = midi;
                     j.mic = slot;
                     j.path = ref.path;
-                    j.velocityCenter = 0.5f * (ref.velocityMin + ref.velocityMax);
+                    j.midiVelocityMin = ref.midiVelocityMin;
+                    j.midiVelocityMax = ref.midiVelocityMax;
+                    j.velocityRangeKnown = ref.velocityRangeKnown;
+                    j.roundRobinIndex = ref.roundRobin;
+                    j.groupId = ref.groupId;
+                    j.takeId = !ref.takeId.empty() ? ref.takeId : ref.rawName;
+                    j.micName = !ref.micName.empty()
+                        ? ref.micName : micSlotName(slot);
+                    j.explicitMicDelayMs = ref.explicitMicDelayMs;
+                    j.velocityCenter = 0.5f *
+                        static_cast<float>(j.midiVelocityMin + j.midiVelocityMax) /
+                        127.0f;
                     jobs.push_back(std::move(j));
                 }
             }
