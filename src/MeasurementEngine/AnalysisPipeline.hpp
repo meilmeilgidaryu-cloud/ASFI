@@ -9,6 +9,7 @@
 #include <vector>
 #include <cmath>
 #include <algorithm>
+#include <cstdio>
 
 namespace sfs {
 
@@ -84,6 +85,7 @@ public:
             static_cast<float>((attackIdx - onsetIdx) * hop) / sampleRate,
             0.001f, 0.05f);
         result.decay = DecayFitter::fit(envelope, sampleRate / static_cast<float>(hop));
+        traceStage_("envelope and decay complete");
 
         // 2. CQT
         CQT cqt;
@@ -93,8 +95,10 @@ public:
         cp.binsPerOctave = 36;
         cp.sampleRate = sampleRate;
         cqt.prepare(cp);
+        traceStage_("CQT prepared");
 
         auto spectrogram = cqt.process(samples, numSamples);
+        traceStage_("CQT processed");
         if (spectrogram.empty()) {
             result.confidence = 0.2f;
             return result;
@@ -102,6 +106,7 @@ public:
 
         // 3. HPSS
         auto hpss = HPSS::separate(spectrogram, 17, 17);
+        traceStage_("HPSS separated");
 
         float hEnergy = 0.0f, pEnergy = 0.0f;
         for (const auto& fr : hpss.harmonic)
@@ -169,6 +174,7 @@ public:
 
         // 4. Peak picking on harmonic spectrogram
         auto tracked = PartialTracker::track(hpss.harmonic, cqt.frequencies(), expectedF0, sampleRate);
+        traceStage_("partial tracking complete");
 
         std::vector<std::pair<float, float>> rawPeaks;
         for (const auto& t : tracked)
@@ -176,6 +182,7 @@ public:
 
         // 5. Refine partials
         auto refined = PartialRefiner::refine(rawPeaks, expectedF0, sampleRate, 40);
+        traceStage_("partial refinement complete");
 
         // 6. Inharmonicity from refined peaks
         std::vector<std::pair<float, float>> peaksForInh;
@@ -183,10 +190,12 @@ public:
             peaksForInh.emplace_back(r.frequency, r.amplitude);
 
         auto inh = InharmonicityEstimator::estimate(peaksForInh, expectedF0);
+        traceStage_("inharmonicity estimate complete");
         result.inharmonicityB = inh.B;
         result.resonanceModes = estimateResonanceModes(
             hpss.harmonic, cqt.frequencies(), expectedF0, inh.B,
             cqt.hopSize(), sampleRate);
+        traceStage_("resonance mode estimate complete");
 
         // 7. Convert to engine Partials (blend measured + model)
         result.partials = PartialRefiner::toEnginePartials(refined, expectedF0, inh.B);
@@ -223,6 +232,11 @@ public:
     }
 
 private:
+    static void traceStage_(const char* stage) noexcept {
+        std::fprintf(stderr, "[ASFI analysis] %s\n", stage);
+        std::fflush(stderr);
+    }
+
     // Pick stable, non-harmonic resonances from the measured spectral field.
     // The Q estimate uses the local half-power width; decay is fitted from
     // each candidate bin's post-peak log-amplitude envelope.
