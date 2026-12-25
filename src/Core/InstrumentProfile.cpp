@@ -319,9 +319,12 @@ bool saveInstrumentProfile(const InstrumentProfile& profile,
     // V3 provenance sidecar for the existing Take arrays. This preserves
     // the exact SFZ-vs-filename distinction without changing the v2 records.
     const auto writeTakeProvenance = [&](const KeyVelocityTakes& takeSet) {
-        const uint32_t count = static_cast<uint32_t>(takeSet.takes.size());
+        const uint32_t count = static_cast<uint32_t>(
+            std::min(takeSet.takes.size(),
+                     static_cast<size_t>(kMaximumVelocityTakesPerKey)));
         writePod(count);
-        for (const auto& take : takeSet.takes) {
+        for (uint32_t i = 0; i < count; ++i) {
+            const auto& take = takeSet.takes[i];
             writePod(take.hasExplicitVelocityMapping);
             writePod(take.hasVelocityHint);
         }
