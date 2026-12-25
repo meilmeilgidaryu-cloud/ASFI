@@ -8,6 +8,9 @@
 #include <regex>
 #include <algorithm>
 #include <cctype>
+#include <charconv>
+#include <filesystem>
+#include <system_error>
 
 namespace sfs {
 
@@ -22,9 +25,23 @@ public:
 
         std::string base = baseDir;
         if (base.empty()) {
-            size_t slash = sfzPath.find_last_of("/\\");
-            base = (slash == std::string::npos) ? "." : sfzPath.substr(0, slash);
+            const auto sourcePath = std::filesystem::u8path(sfzPath);
+            const auto parent = sourcePath.parent_path();
+            const auto parent8 = parent.u8string();
+            base.assign(reinterpret_cast<const char*>(parent8.data()),
+                        parent8.size());
+            if (base.empty()) base = ".";
         }
+        for (char& ch : base)
+            if (ch == '\\\\') ch = '/';
+
+        auto parseInteger = [](const std::string& text, int& value) noexcept {
+            if (text.empty()) return false;
+            const char* begin = text.data();
+            const char* end = begin + text.size();
+            const auto result = std::from_chars(begin, end, value);
+            return result.ec == std::errc{} && result.ptr == end;
+        };
 
         std::string line;
         KontaktSampleRef cur;
@@ -131,29 +148,40 @@ public:
         return result;
     }
 
-    static std::vector<std::string> findSfzFiles(const std::string& directory) {
+    static std::vector<std::string> findSfzFiles(
+        const std::string& directory) {
         std::vector<std::string> files;
-#ifdef _WIN32
-        std::string pattern = directory;
-        if (!pattern.empty() && pattern.back() != '\\' && pattern.back() != '/')
-            pattern += "\\";
-        pattern += "*.sfz";
-        WIN32_FIND_DATAA fd;
-        HANDLE h = FindFirstFileA(pattern.c_str(), &fd);
-        if (h != INVALID_HANDLE_VALUE) {
-            do {
-                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
-                    std::string full = directory;
-                    if (!full.empty() && full.back() != '\\' && full.back() != '/') full += "\\";
-                    full += fd.cFileName;
-                    files.push_back(full);
+        std::error_code error;
+        const auto root = std::filesystem::u8path(directory);
+        std::filesystem::recursive_directory_iterator it(
+            root, std::filesystem::directory_options::skip_permission_denied,
+            error);
+        const std::filesystem::recursive_directory_iterator end;
+
+        while (!error && it != end) {
+            std::error_code entryError;
+            if (it->is_regular_file(entryError) && !entryError) {
+                const auto extension8 = it->path().extension().u8string();
+                std::string extension(
+                    reinterpret_cast<const char*>(extension8.data()),
+                    extension8.size());
+                std::transform(extension.begin(), extension.end(),
+                               extension.begin(), [](unsigned char ch) {
+                                   return static_cast<char>(std::tolower(ch));
+                               });
+                if (extension == ".sfz") {
+                    const auto path8 = it->path().u8string();
+                    files.emplace_back(
+                        reinterpret_cast<const char*>(path8.data()),
+                        path8.size());
                 }
-            } while (FindNextFileA(h, &fd));
-            FindClose(h);
+            }
+
+            it.increment(error);
+            if (error) error.clear();
         }
-#endif
+        std::sort(files.begin(), files.end());
         return files;
-    }
-};
+    }};
 
 } // namespace sfs
