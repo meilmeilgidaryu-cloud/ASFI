@@ -4,6 +4,7 @@
 #include "DSP/ComplexResonator.hpp"
 #include "MeasurementEngine/InharmonicityEstimator.hpp"
 #include "VoiceManager/VoiceManager.hpp"
+#include "MIDI/MidiHandler.hpp"
 #include <iostream>
 #include <cmath>
 #include <cassert>
@@ -35,6 +36,38 @@ int main() {
     };
     auto res = InharmonicityEstimator::estimate(peaks, 440.0f);
     assert(res.B > 0.0f && res.B < 0.01f);
+
+    // MIDI callback dispatch (hardware-independent injection path).
+    MidiHandler midi;
+    int receivedNoteOn = 0;
+    int receivedNoteOff = 0;
+    int receivedCc = 0;
+    float receivedBend = 0.0f;
+    midi.setNoteOnCallback([&](const NoteOnEvent& event) {
+        assert(event.midiNote == 60);
+        assert(event.velocity > 0.74f && event.velocity < 0.76f);
+        ++receivedNoteOn;
+    });
+    midi.setNoteOffCallback([&](const NoteOffEvent& event) {
+        assert(event.midiNote == 60);
+        ++receivedNoteOff;
+    });
+    midi.setCcCallback([&](int controller, float value) {
+        assert(controller == 64);
+        assert(value > 0.49f && value < 0.51f);
+        ++receivedCc;
+    });
+    midi.setPitchBendCallback([&](float semitones) {
+        receivedBend = semitones;
+    });
+    midi.injectNoteOn(60, 0.75f);
+    midi.injectNoteOff(60);
+    midi.injectCC(64, 0.5f);
+    midi.injectPitchBend(1.25f);
+    assert(receivedNoteOn == 1);
+    assert(receivedNoteOff == 1);
+    assert(receivedCc == 1);
+    assert(std::abs(receivedBend - 1.25f) < 1e-6f);
 
     // VoiceManager smoke test: the voice must retain a stable KeyProfile after noteOn.
     VoiceManager manager;
