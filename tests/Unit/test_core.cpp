@@ -7,6 +7,7 @@
 #include "Core/Types.hpp"
 #include "Core/ParallelRenderer.hpp"
 #include "Core/InstrumentProfile.hpp"
+#include "GUI/MainComponent.hpp"
 #include "DSP/ComplexResonator.hpp"
 #include "DSP/DigitalWaveguide.hpp"
 #include "MeasurementEngine/InharmonicityEstimator.hpp"
@@ -31,6 +32,15 @@
 
 int main() {
     using namespace sfs;
+
+    // The measurement log must preserve entries beyond the former 200-line
+    // cap so the scrollable GUI can expose the complete history.
+    MeasurementStudioState measurementLog;
+    for (int i = 0; i < 250; ++i)
+        measurementLog.addLog("Measurement event " + std::to_string(i));
+    assert(measurementLog.logLines.size() == 250);
+    assert(measurementLog.logLines.front() == "Measurement event 0");
+    assert(measurementLog.logLines.back() == "Measurement event 249");
 
     auto reportTestStage = [](const char* stage) {
         std::cerr << "[ASFI test] " << stage << std::endl;

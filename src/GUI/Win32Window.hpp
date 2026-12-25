@@ -337,10 +337,22 @@ private:
                 self->onMouseMove(GET_X_LPARAM(lParam),
                                   GET_Y_LPARAM(lParam));
                 return 0;
-            case WM_MOUSEWHEEL:
-                self->shiftKeyboardOctave(GET_WHEEL_DELTA_WPARAM(wParam) > 0
-                                              ? 1 : -1);
+            case WM_MOUSEWHEEL: {
+                POINT cursor{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+                ScreenToClient(hwnd, &cursor);
+                if (self->activeTab_ == Tab::Measure) {
+                    if (contains(self->logViewport_, cursor.x, cursor.y) ||
+                        contains(self->logScrollbarTrack_, cursor.x, cursor.y)) {
+                        const int notches =
+                            GET_WHEEL_DELTA_WPARAM(wParam) / WHEEL_DELTA;
+                        self->scrollMeasurementLogBy_(-notches * 72);
+                    }
+                } else {
+                    self->shiftKeyboardOctave(
+                        GET_WHEEL_DELTA_WPARAM(wParam) > 0 ? 1 : -1);
+                }
                 return 0;
+            }
             case WM_KEYDOWN:
                 self->onKeyDown(static_cast<int>(wParam),
                     (static_cast<uint64_t>(lParam) & (1ull << 30)) != 0);
@@ -785,22 +797,24 @@ private:
         const auto& measurement = component_->measurement();
         const int infoTop = folderButton_.bottom + 36;
         drawText(dc, L"ANALYSIS LOG",
-                 rect(libraryCard.left + 18, infoTop, libraryCard.right - 18,
-                      infoTop + 24),
+                 rect(libraryCard.left + 18, infoTop,
+                      libraryCard.right - 190, infoTop + 24),
                  10, kAccentBlue, true);
-        int logY = infoTop + 30;
-        const int visibleLogs = std::min<int>(
-            5, static_cast<int>(measurement.logLines.size()));
-        const int first = static_cast<int>(measurement.logLines.size()) -
-                          visibleLogs;
-        for (int i = 0; i < visibleLogs; ++i) {
-            drawText(dc, L"| " + toWide(measurement.logLines[
-                static_cast<size_t>(first + i)]),
-                rect(libraryCard.left + 18, logY,
-                     libraryCard.right - 18, logY + 25),
-                9, kMuted);
-            logY += 27;
-        }
+        drawText(dc, std::to_wstring(measurement.logLines.size()) +
+                          L" ENTRIES",
+                 rect(libraryCard.right - 184, infoTop,
+                      libraryCard.right - 42, infoTop + 24),
+                 8, kMuted, true, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+
+        // Reserve a dedicated rail beside the log viewport. The viewport
+        // scrolls through every retained entry and wraps long messages.
+        logViewport_ = rect(libraryCard.left + 18, infoTop + 30,
+                            libraryCard.right - 42, libraryCard.bottom - 18);
+        logScrollbarTrack_ = rect(libraryCard.right - 28,
+                                  logViewport_.top,
+                                  libraryCard.right - 18,
+                                  logViewport_.bottom);
+        drawMeasurementLog_(dc, measurement);
 
         drawText(dc, L"PROFILE ANALYSIS",
                  rect(progressCard.left + 18, progressCard.top + 14,
@@ -841,6 +855,136 @@ private:
                  rect(progressCard.left + 18, progressCard.top + 356,
                       progressCard.right - 18, progressCard.top + 390),
                  11, kText, true);
+    }
+
+    void drawMeasurementLog_(HDC dc,
+                             const MeasurementStudioState& measurement) {
+        roundedFill(dc, logViewport_, RGB(15, 22, 35), 7, kBorder);
+
+        const int textLeft = logViewport_.left + 9;
+        const int textRight = logViewport_.right - 8;
+        const int textWidth = std::max(1, textRight - textLeft);
+        HFONT logFont = CreateFontW(
+            -9, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+            DEFAULT_PITCH, L"Segoe UI");
+
+        const int saved = SaveDC(dc);
+        SelectObject(dc, logFont);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, kMuted);
+
+        std::vector<int> entryHeights;
+        entryHeights.reserve(measurement.logLines.size());
+        int contentHeight = 0;
+        for (const auto& entry : measurement.logLines) {
+            const std::wstring text = L"• " + toWide(entry);
+            RECT measured{0, 0, textWidth, 0};
+            DrawTextW(dc, text.c_str(), -1, &measured,
+                      DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+            const int entryHeight = std::max(
+                22, static_cast<int>(measured.bottom - measured.top) + 8);
+            entryHeights.push_back(entryHeight);
+            contentHeight += entryHeight + 2;
+        }
+
+        const int viewportHeight = std::max(
+            1, static_cast<int>(logViewport_.bottom - logViewport_.top));
+        logContentHeight_ = contentHeight;
+        logMaxScrollPx_ = std::max(0, contentHeight - viewportHeight);
+        if (logFollowLatest_) {
+            logScrollOffsetPx_ = logMaxScrollPx_;
+        } else {
+            logScrollOffsetPx_ = std::clamp(
+                logScrollOffsetPx_, 0, logMaxScrollPx_);
+        }
+
+        const int clipState = SaveDC(dc);
+        IntersectClipRect(dc, logViewport_.left, logViewport_.top,
+                          logViewport_.right, logViewport_.bottom);
+        int entryTop = logViewport_.top - logScrollOffsetPx_;
+        for (size_t i = 0; i < measurement.logLines.size(); ++i) {
+            const int entryHeight = entryHeights[i];
+            const int entryBottom = entryTop + entryHeight;
+            if (entryBottom > logViewport_.top &&
+                entryTop < logViewport_.bottom) {
+                RECT textArea{
+                    textLeft, entryTop + 3, textRight, entryBottom - 3};
+                const std::wstring text =
+                    L"• " + toWide(measurement.logLines[i]);
+                DrawTextW(dc, text.c_str(), -1, &textArea,
+                          DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX);
+                if (i + 1 < measurement.logLines.size()) {
+                    HPEN separator = CreatePen(
+                        PS_SOLID, 1, RGB(34, 45, 62));
+                    HGDIOBJ oldPen = SelectObject(dc, separator);
+                    MoveToEx(dc, logViewport_.left + 7, entryBottom + 1,
+                             nullptr);
+                    LineTo(dc, logViewport_.right - 7, entryBottom + 1);
+                    SelectObject(dc, oldPen);
+                    DeleteObject(separator);
+                }
+            }
+            entryTop += entryHeight + 2;
+        }
+        RestoreDC(dc, clipState);
+
+        // Always show the scroll rail. Its thumb fills the rail when all
+        // entries fit and shrinks proportionally when history overflows.
+        roundedFill(dc, logScrollbarTrack_, RGB(11, 17, 28), 4, kBorder);
+        const int trackHeight = std::max(
+            1, static_cast<int>(logScrollbarTrack_.bottom -
+                               logScrollbarTrack_.top));
+        int thumbHeight = trackHeight;
+        if (contentHeight > viewportHeight) {
+            thumbHeight = std::max(
+                28, static_cast<int>(std::lround(
+                    static_cast<double>(trackHeight) * viewportHeight /
+                    static_cast<double>(contentHeight))));
+            thumbHeight = std::min(trackHeight, thumbHeight);
+        }
+        const int thumbTravel = std::max(0, trackHeight - thumbHeight);
+        const double scrollRatio = logMaxScrollPx_ > 0
+            ? static_cast<double>(logScrollOffsetPx_) / logMaxScrollPx_
+            : 0.0;
+        const int thumbTop = logScrollbarTrack_.top +
+            static_cast<int>(std::lround(thumbTravel * scrollRatio));
+        logScrollbarThumb_ = rect(
+            logScrollbarTrack_.left + 1, thumbTop,
+            logScrollbarTrack_.right - 1, thumbTop + thumbHeight);
+        roundedFill(dc, logScrollbarThumb_, RGB(76, 105, 133), 4,
+                    RGB(91, 126, 157));
+
+        RestoreDC(dc, saved);
+        DeleteObject(logFont);
+    }
+
+    void scrollMeasurementLogBy_(int amount) {
+        if (logMaxScrollPx_ <= 0 || amount == 0) return;
+        logScrollOffsetPx_ = std::clamp(
+            logScrollOffsetPx_ + amount, 0, logMaxScrollPx_);
+        logFollowLatest_ = logScrollOffsetPx_ >= logMaxScrollPx_;
+        requestRedraw();
+    }
+
+    void updateMeasurementLogScrollFromMouse_(int y) {
+        const int thumbHeight = static_cast<int>(
+            logScrollbarThumb_.bottom - logScrollbarThumb_.top);
+        const int trackHeight = static_cast<int>(
+            logScrollbarTrack_.bottom - logScrollbarTrack_.top);
+        const int travel = trackHeight - thumbHeight;
+        if (travel <= 0 || logMaxScrollPx_ <= 0) return;
+
+        const int thumbTop = std::clamp(
+            y - logThumbGrabOffset_,
+            static_cast<int>(logScrollbarTrack_.top),
+            static_cast<int>(logScrollbarTrack_.top) + travel);
+        const double ratio = static_cast<double>(
+            thumbTop - logScrollbarTrack_.top) / travel;
+        logScrollOffsetPx_ = static_cast<int>(
+            std::lround(ratio * logMaxScrollPx_));
+        logFollowLatest_ = logScrollOffsetPx_ >= logMaxScrollPx_;
+        requestRedraw();
     }
 
     void drawSettingsPage(HDC dc, int width, int top, int bottom) {
@@ -1171,6 +1315,21 @@ private:
 
     void onMouseDown(int x, int y) {
         if (!component_) return;
+        if (activeTab_ == Tab::Measure &&
+            contains(logScrollbarTrack_, x, y)) {
+            if (contains(logScrollbarThumb_, x, y)) {
+                draggingLogScrollbar_ = true;
+                logThumbGrabOffset_ = y - logScrollbarThumb_.top;
+            } else {
+                scrollMeasurementLogBy_(
+                    y < logScrollbarThumb_.top
+                        ? -static_cast<int>(logViewport_.bottom -
+                                            logViewport_.top)
+                        : static_cast<int>(logViewport_.bottom -
+                                           logViewport_.top));
+            }
+            return;
+        }
         for (int i = 0; i < 4; ++i) {
             if (contains(tabRects_[static_cast<size_t>(i)], x, y)) {
                 activeTab_ = static_cast<Tab>(i);
@@ -1256,9 +1415,14 @@ private:
     void onMouseUp() {
         endMouseNote();
         draggingParam_ = -1;
+        draggingLogScrollbar_ = false;
     }
 
     void onMouseMove(int x, int y) {
+        if (draggingLogScrollbar_) {
+            updateMeasurementLogScrollFromMouse_(y);
+            return;
+        }
         if (draggingParam_ >= 0) {
             updateParameterFromMouse(x, draggingParam_);
             return;
@@ -1457,6 +1621,15 @@ private:
     RECT octaveUpButton_{};
     RECT folderButton_{};
     RECT measureButton_{};
+    RECT logViewport_{};
+    RECT logScrollbarTrack_{};
+    RECT logScrollbarThumb_{};
+    int logContentHeight_ = 0;
+    int logMaxScrollPx_ = 0;
+    int logScrollOffsetPx_ = 0;
+    int logThumbGrabOffset_ = 0;
+    bool logFollowLatest_ = true;
+    bool draggingLogScrollbar_ = false;
     std::array<RECT, 4> tabRects_{};
     RECT audioDeviceButton_{};
     RECT midiDeviceButton_{};
