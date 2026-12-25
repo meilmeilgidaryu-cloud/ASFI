@@ -74,7 +74,7 @@ int main() {
     retainedTake.roundRobinIndex = 2;
     retainedTake.groupId = 456;
     retainedTake.microphone = MicSlot::Player;
-    retainedTake.sourcePath = "Samples\Piano C4 RR3.wav";
+    retainedTake.sourcePath = "Samples\\Piano C4 RR3.wav";
     retainedTake.parameters = profileV2Source->keys[39];
     profileV2Source->velocityTakes[39].push_back(retainedTake);
 
@@ -86,7 +86,7 @@ int main() {
     releaseEvent.measuredVelocity = 0;
     releaseEvent.takeIndex = 1;
     releaseEvent.groupId = 789;
-    releaseEvent.sourcePath = "Samples\Release C4.wav";
+    releaseEvent.sourcePath = "Samples\\Release C4.wav";
     releaseEvent.audioFeatures.energy = 0.125f;
     releaseEvent.hasTonalFeatures = true;
     releaseEvent.tonalFeatures = profileV2Source->keys[39];
