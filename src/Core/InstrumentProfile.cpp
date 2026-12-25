@@ -183,6 +183,8 @@ bool saveInstrumentProfile(const InstrumentProfile& profile,
                 writePod(takeIndex);
             }
         }
+        for (const bool measured : takeSet.midiVelocityMeasured)
+            writePod(measured);
         return out.good();
     };
 
@@ -285,6 +287,7 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
         takeSet.takes.clear();
         for (auto& mapped : takeSet.midiVelocityMap)
             mapped.clear();
+        takeSet.midiVelocityMeasured.fill(false);
     };
     for (auto& takeSet : profile.keyVelocityTakes)
         clearTakeSet(takeSet);
@@ -413,6 +416,10 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
                     if (!readPod(takeIndex) || takeIndex >= takeCount)
                         return false;
                 }
+            }
+            for (auto& measured : takeSet.midiVelocityMeasured) {
+                if (!readPod(measured))
+                    return false;
             }
             return in.good();
         };
