@@ -7,6 +7,8 @@
 
 #if defined(_MSC_VER)
     #include <intrin.h>
+#elif defined(__i386__) || defined(__x86_64__)
+    #include <cpuid.h>
 #endif
 
 #if defined(__AVX2__) || (defined(_MSC_VER) && defined(__AVX2__))
@@ -36,25 +38,78 @@ struct CpuFeatures {
     bool avx512 = false;
 
     static CpuFeatures detect() noexcept {
-        CpuFeatures f{};
-#if defined(_MSC_VER)
+        CpuFeatures features{};
+#if defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))
         int info[4] = {};
         __cpuid(info, 0);
-        int nIds = info[0];
-        if (nIds >= 1) {
-            __cpuid(info, 1);
-            f.sse2  = (info[3] & (1 << 26)) != 0;
-            f.sse41 = (info[2] & (1 << 19)) != 0;
-            f.avx   = (info[2] & (1 << 28)) != 0;
-            f.fma   = (info[2] & (1 << 12)) != 0;
+        const int maxBasicLeaf = info[0];
+        bool osxsave = false;
+        bool hasAvx = false;
+        bool hasFma = false;
+        uint64_t xcr0 = 0;
+
+        if (maxBasicLeaf >= 1) {
+            __cpuidex(info, 1, 0);
+            features.sse2 = (info[3] & (1 << 26)) != 0;
+            features.sse41 = (info[2] & (1 << 19)) != 0;
+            osxsave = (info[2] & (1 << 27)) != 0;
+            hasAvx = (info[2] & (1 << 28)) != 0;
+            hasFma = (info[2] & (1 << 12)) != 0;
         }
-        if (nIds >= 7) {
+
+        // AVX requires both CPU support and OS-managed XMM/YMM state.
+        if (osxsave)
+            xcr0 = _xgetbv(0);
+        const bool ymmState = (xcr0 & 0x6u) == 0x6u;
+        features.avx = hasAvx && osxsave && ymmState;
+        features.fma = hasFma && features.avx;
+
+        if (maxBasicLeaf >= 7) {
             __cpuidex(info, 7, 0);
-            f.avx2   = (info[1] & (1 << 5)) != 0;
-            f.avx512 = (info[1] & (1 << 16)) != 0;
+            features.avx2 = features.avx && (info[1] & (1 << 5)) != 0;
+            const bool zmmState = (xcr0 & 0xE6u) == 0xE6u;
+            features.avx512 = features.avx && zmmState &&
+                              (info[1] & (1 << 16)) != 0;
+        }
+#elif (defined(__i386__) || defined(__x86_64__)) &&       (defined(__GNUC__) || defined(__clang__))
+        unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
+        const unsigned int maxBasicLeaf = __get_cpuid_max(0, nullptr);
+        bool osxsave = false;
+        bool hasAvx = false;
+        bool hasFma = false;
+        uint64_t xcr0 = 0;
+
+        if (maxBasicLeaf >= 1 &&
+            __get_cpuid(1, &eax, &ebx, &ecx, &edx)) {
+            features.sse2 = (edx & bit_SSE2) != 0;
+            features.sse41 = (ecx & bit_SSE4_1) != 0;
+            osxsave = (ecx & bit_OSXSAVE) != 0;
+            hasAvx = (ecx & bit_AVX) != 0;
+            hasFma = (ecx & bit_FMA) != 0;
+        }
+
+        if (osxsave) {
+            unsigned int xcr0Low = 0, xcr0High = 0;
+            // XGETBV is guarded by OSXSAVE. Use the opcode directly so this
+            // baseline translation unit does not require -mxsave.
+            __asm__ volatile(".byte 0x0f, 0x01, 0xd0"
+                             : "=a"(xcr0Low), "=d"(xcr0High) : "c"(0));
+            xcr0 = (static_cast<uint64_t>(xcr0High) << 32) | xcr0Low;
+        }
+
+        const bool ymmState = (xcr0 & 0x6u) == 0x6u;
+        features.avx = hasAvx && osxsave && ymmState;
+        features.fma = hasFma && features.avx;
+
+        if (maxBasicLeaf >= 7 &&
+            __get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx)) {
+            features.avx2 = features.avx && (ebx & bit_AVX2) != 0;
+            const bool zmmState = (xcr0 & 0xE6u) == 0xE6u;
+            features.avx512 = features.avx && zmmState &&
+                              (ebx & bit_AVX512F) != 0;
         }
 #endif
-        return f;
+        return features;
     }
 
     // Resolve runtime instruction support exactly once. Call cached() from
