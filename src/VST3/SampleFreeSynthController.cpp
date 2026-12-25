@@ -18,9 +18,9 @@ constexpr std::array<Steinberg::Vst::ParamID, 13> kControllerParameterIds{
 };
 
 constexpr std::array<float, 13> kControllerParameterDefaults{
-    0.4f, 0.5f, 0.15f, 0.35f,
-    0.5f, 0.5f, 0.5f, 0.5f, 0.575f,
-    1.0f / 3.0f, 1.0f / 3.0f, 1.0f / 3.0f, 0.75f
+    0.35f, 0.5f, 0.18f, 0.35f,
+    0.04040404f, 0.19191919f, 0.05527638f, 0.5f, 0.575f,
+    0.35f, 0.4f, 0.3f, 0.75f
 };
 
 bool readControllerState(
@@ -63,29 +63,29 @@ Steinberg::tresult PLUGIN_API SampleFreeSynthController::initialize(
     using namespace Steinberg::Vst;
     const Steinberg::int32 flags = ParameterInfo::kCanAutomate;
 
-    parameters.addParameter(STR16("Master Volume"), STR16("%"), 0, 0.4,
+    parameters.addParameter(STR16("Master Volume"), STR16("%"), 0, 0.35,
                             flags, kMasterVolumeId);
     parameters.addParameter(STR16("Brightness"), STR16("%"), 0, 0.5,
                             flags, kBrightnessId);
-    parameters.addParameter(STR16("Reverb"), STR16("%"), 0, 0.15,
+    parameters.addParameter(STR16("Reverb"), STR16("%"), 0, 0.18,
                             flags, kReverbId);
     parameters.addParameter(STR16("Sympathetic Resonance"), STR16("%"), 0, 0.35,
                             flags, kSympatheticId);
-    parameters.addParameter(STR16("Attack Time Scale"), STR16("%"), 0, 0.5,
+    parameters.addParameter(STR16("Attack Time"), STR16("s"), 0, 0.04040404,
                             flags, kAttackScaleId);
-    parameters.addParameter(STR16("Decay Time Scale"), STR16("%"), 0, 0.5,
+    parameters.addParameter(STR16("Decay Time"), STR16("s"), 0, 0.19191919,
                             flags, kDecayScaleId);
-    parameters.addParameter(STR16("Release Time Scale"), STR16("%"), 0, 0.5,
+    parameters.addParameter(STR16("Release Time"), STR16("s"), 0, 0.05527638,
                             flags, kReleaseScaleId);
     parameters.addParameter(STR16("Inharmonicity"), STR16("%"), 0, 0.5,
                             flags, kInharmonicityId);
-    parameters.addParameter(STR16("String Detune"), STR16("%"), 0, 0.575,
+    parameters.addParameter(STR16("Tuning Offset"), STR16("cents"), 0, 0.575,
                             flags, kDetuneId);
-    parameters.addParameter(STR16("Resonance"), STR16("%"), 0, 1.0 / 3.0,
+    parameters.addParameter(STR16("Resonance"), STR16("%"), 0, 0.35,
                             flags, kResonanceId);
-    parameters.addParameter(STR16("Hammer Noise"), STR16("%"), 0, 1.0 / 3.0,
+    parameters.addParameter(STR16("Hammer Noise"), STR16("%"), 0, 0.4,
                             flags, kHammerNoiseId);
-    parameters.addParameter(STR16("Mechanical Noise"), STR16("%"), 0, 1.0 / 3.0,
+    parameters.addParameter(STR16("Mechanical Noise"), STR16("%"), 0, 0.3,
                             flags, kMechanicalNoiseId);
     parameters.addParameter(STR16("Stereo Width"), STR16("%"), 0, 0.75,
                             flags, kStereoWidthId);
