@@ -15,6 +15,8 @@
 - Route hardware MIDI, GUI keyboard input, and audio-to-UI note visuals through separate SPSC queues; publish audio meters through atomics.
 - Apply GUI engine parameters on the audio callback at block boundaries.
 - Move the fixed-capacity voice arrays to the heap and prepare all voice slots during setup so polyphony changes do not prepare new voices on the audio thread.
+- Add a native Windows VST3 editor with Play/Sound pages, a 36-key virtual piano, computer-keyboard notes, octave selection, sustain, and all 13 host-automatable controls.
+- Route editor note and sustain events through VST3 controller/processor messaging into a bounded SPSC queue consumed on the audio thread.
 
 ## Next development milestones
 
@@ -22,7 +24,7 @@
 2. **MIDI behavior:** verify pitch-bend range, multiple channels and controllers on real hardware, handle input-device disconnects, and add hardware-independent raw-message decoder tests.
 3. **Measurement correctness:** broaden WAV/AIFF/AIFC/FLAC fixture coverage, SFZ/Kontakt mapping edge cases, deterministic profile round-trips, and numerical reference tests.
 4. **Realtime safety:** audit allocations, locks, and unbounded operations in the audio callback. Current voice selection, mic blending, sympathetic-resonance updates, and parallel rendering still need a measured RT-safety pass.
-5. **Instrument UI and plugin host:** complete the standalone interaction layer, add a custom VST3 editor, and validate the processor/controller in Steinberg's VST3 validator and real DAWs.
+5. **Instrument UI and plugin host:** validate the completed standalone and native VST3 editors in real DAWs, confirm keyboard focus and resizing behavior, and check host automation/preset restoration.
 6. **Perceptual validation:** compare measured profiles and synthesized output across register, velocity, pedal, release, and microphone blends.
 
 The supported CI matrix is Windows/MSVC Debug and Release on GitHub-hosted Windows runners. CI validates compilation, unit tests, and VST3 packaging; it does not replace physical audio/MIDI device testing.
