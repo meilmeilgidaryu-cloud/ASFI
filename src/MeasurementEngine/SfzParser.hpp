@@ -101,9 +101,11 @@ public:
                     if (ch == '\\') ch = '/';
             } else if (key == "sample") {
                 std::string sampleName = val;
-                if (sampleName.size() >= 2 &&
+                const bool quoted =
+                    sampleName.size() >= 2 &&
                     ((sampleName.front() == '"' && sampleName.back() == '"') ||
-                     (sampleName.front() == '\'' && sampleName.back() == '\''))
+                     (sampleName.front() == '\'' && sampleName.back() == '\''));
+                if (quoted)
                     sampleName = sampleName.substr(1, sampleName.size() - 2);
 
                 for (char& ch : sampleName)
