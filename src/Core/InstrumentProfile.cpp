@@ -210,12 +210,17 @@ bool saveInstrumentProfile(const InstrumentProfile& profile,
             writePod(take.measured);
         }
 
-        for (const auto& mappedTakes : takeSet.midiVelocityMap) {
-            const uint32_t mappedCount = static_cast<uint32_t>(
-                std::min(mappedTakes.size(), static_cast<size_t>(takeCount)));
+        for (size_t velocityIndex = 0; velocityIndex < 127;
+             ++velocityIndex) {
+            const std::vector<uint16_t>* mappedTakes =
+                velocityIndex < takeSet.midiVelocityMap.size()
+                    ? &takeSet.midiVelocityMap[velocityIndex] : nullptr;
+            const uint32_t mappedCount = mappedTakes
+                ? static_cast<uint32_t>(std::min(
+                    mappedTakes->size(), static_cast<size_t>(takeCount))) : 0;
             writePod(mappedCount);
             for (uint32_t index = 0; index < mappedCount; ++index) {
-                const uint16_t takeIndex = mappedTakes[index];
+                const uint16_t takeIndex = (*mappedTakes)[index];
                 if (takeIndex >= takeCount)
                     return false;
                 writePod(takeIndex);
@@ -324,8 +329,7 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
     profile.eventProfiles = {};
     const auto clearTakeSet = [](KeyVelocityTakes& takeSet) {
         takeSet.takes.clear();
-        for (auto& mapped : takeSet.midiVelocityMap)
-            mapped.clear();
+        takeSet.midiVelocityMap.clear();
         takeSet.midiVelocityMeasured.fill(false);
     };
     for (auto& takeSet : profile.keyVelocityTakes)
@@ -488,15 +492,28 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
                     take.midiVelocityMax, take.midiVelocityMin, 127);
             }
 
-            for (auto& mappedTakes : takeSet.midiVelocityMap) {
+            std::array<std::vector<uint16_t>, 127> serializedVelocityMap{};
+            bool hasMappedVelocity = false;
+            for (auto& mappedTakes : serializedVelocityMap) {
                 uint32_t mappedCount = 0;
                 if (!readPod(mappedCount) || mappedCount > takeCount)
                     return false;
                 mappedTakes.resize(mappedCount);
+                if (mappedCount != 0)
+                    hasMappedVelocity = true;
                 for (auto& takeIndex : mappedTakes) {
                     if (!readPod(takeIndex) || takeIndex >= takeCount)
                         return false;
                 }
+            }
+            if (hasMappedVelocity) {
+                takeSet.midiVelocityMap.resize(127);
+                for (size_t velocityIndex = 0; velocityIndex < 127;
+                     ++velocityIndex)
+                    takeSet.midiVelocityMap[velocityIndex] =
+                        std::move(serializedVelocityMap[velocityIndex]);
+            } else {
+                takeSet.midiVelocityMap.clear();
             }
             for (auto& measured : takeSet.midiVelocityMeasured) {
                 if (!readPod(measured))
