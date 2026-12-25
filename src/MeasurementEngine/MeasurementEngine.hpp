@@ -180,19 +180,20 @@ public:
         return aggregate;
     }
 
-    static void appendVelocityTake(KeyProfile& key,
+    static void appendVelocityTake(KeyVelocityTakes& key,
                                    const VelocityTakeProfile& take) {
-        if (key.velocityTakes.size() >=
+        if (key.takes.size() >=
             static_cast<size_t>(std::numeric_limits<uint16_t>::max()))
             return;
-        const auto index = static_cast<uint16_t>(key.velocityTakes.size());
-        key.velocityTakes.push_back(take);
+        const auto index = static_cast<uint16_t>(key.takes.size());
+        key.takes.push_back(take);
         if (!take.velocityRangeKnown)
             return;
         const int low = std::clamp(take.midiVelocityMin, 1, 127);
         const int high = std::clamp(take.midiVelocityMax, low, 127);
         for (int velocity = low; velocity <= high; ++velocity) {
-            auto& indices = key.velocityTakeMap[static_cast<size_t>(velocity - 1)];
+            auto& indices =
+                key.midiVelocityMap[static_cast<size_t>(velocity - 1)];
             if (std::find(indices.begin(), indices.end(), index) == indices.end())
                 indices.push_back(index);
         }
@@ -599,9 +600,14 @@ public:
         for (const auto& result : results) {
             if (!result.ok)
                 continue;
-            appendVelocityTake(p.getMicKey(result.mic, result.midiNote),
+            const size_t keyIndex =
+                static_cast<size_t>(result.midiNote - kMidiNoteMin);
+            const size_t micIndex = static_cast<size_t>(result.mic);
+            if (keyIndex >= kNumKeys || micIndex >= kMaxMicSlots)
+                continue;
+            appendVelocityTake(p.micKeyVelocityTakes[micIndex][keyIndex],
                                result.take);
-            appendVelocityTake(p.getKey(result.midiNote), result.take);
+            appendVelocityTake(p.keyVelocityTakes[keyIndex], result.take);
         }
 
         // Publish measured microphone geometry and relative response. Only
