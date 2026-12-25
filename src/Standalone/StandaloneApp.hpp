@@ -464,9 +464,7 @@ private:
             voiceManager_.allNotesOff();
             voiceManager_.setSustainPedal(0.0f);
 
-            RtMessage visualReset;
-            visualReset.type = RtMessageType::AllNotesOff;
-            visualQueue_.tryPush(visualReset);
+            visualResetRequested_.store(true, std::memory_order_release);
             return;
         }
 
@@ -524,13 +522,16 @@ private:
         gui_.updateCpuMeter(gui_.cpuUsage);
 
         RtMessage visual;
+        if (visualResetRequested_.exchange(false, std::memory_order_acq_rel)) {
+            gui_.allNotesOffVisual();
+            // Discard stale visual events queued before the panic reset.
+            while (visualQueue_.tryPop(visual)) {}
+        }
         while (visualQueue_.tryPop(visual)) {
             if (visual.type == RtMessageType::NoteOn)
                 gui_.noteOnVisual(visual.note, visual.value);
             else if (visual.type == RtMessageType::NoteOff)
                 gui_.noteOffVisual(visual.note);
-            else if (visual.type == RtMessageType::AllNotesOff)
-                gui_.allNotesOffVisual();
         }
     }
 
@@ -540,6 +541,7 @@ private:
     MidiSpscQueue visualQueue_; // audio thread -> UI thread
     std::atomic<bool> midiQueueOverflowed_{false};
     std::atomic<bool> uiQueueOverflowed_{false};
+    std::atomic<bool> visualResetRequested_{false};
     std::atomic<float> outputPeakLeft_{0.0f};
     std::atomic<float> outputPeakRight_{0.0f};
     std::atomic<float> audioCpuLoad_{0.0f};
