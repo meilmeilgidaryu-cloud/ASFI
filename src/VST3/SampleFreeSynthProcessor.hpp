@@ -2,9 +2,14 @@
 
 #include "PluginCIDs.hpp"
 #include "PluginProcessor.hpp"
+#include "Vst3EditorEvent.hpp"
+#include "Core/SpscQueue.hpp"
 #include "public.sdk/source/vst/vstaudioeffect.h"
 #include "pluginterfaces/vst/ivstparameterchanges.h"
 #include "pluginterfaces/vst/ivstevents.h"
+#include "pluginterfaces/vst/ivstmessage.h"
+
+#include <atomic>
 
 namespace sfs::vst3 {
 
@@ -29,6 +34,7 @@ public:
         Steinberg::Vst::ProcessData& data) SMTG_OVERRIDE;
     Steinberg::tresult PLUGIN_API setState(Steinberg::IBStream* state) SMTG_OVERRIDE;
     Steinberg::tresult PLUGIN_API getState(Steinberg::IBStream* state) SMTG_OVERRIDE;
+    Steinberg::tresult PLUGIN_API notify(Steinberg::Vst::IMessage* message) SMTG_OVERRIDE;
 
 private:
     struct ParameterCursor {
@@ -48,6 +54,8 @@ private:
                      Steinberg::int32 frames) noexcept;
 
     PluginProcessor engine_;
+    SpscQueue<EditorEvent, 128> editorEventQueue_;
+    std::atomic<bool> editorEventOverflowed_{false};
 };
 
 } // namespace sfs::vst3
