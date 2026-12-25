@@ -225,6 +225,8 @@ public:
             return;
         if (key.midiVelocityMap.size() != 127)
             key.midiVelocityMap.resize(127);
+        if (key.midiVelocityMeasured.size() != 127)
+            key.midiVelocityMeasured.assign(127, 0);
         const int low = std::clamp(take.midiVelocityMin, 1, 127);
         const int high = std::clamp(take.midiVelocityMax, low, 127);
         for (int velocity = low; velocity <= high; ++velocity) {
@@ -232,7 +234,7 @@ public:
                 key.midiVelocityMap[static_cast<size_t>(velocity - 1)];
             if (std::find(indices.begin(), indices.end(), index) == indices.end())
                 indices.push_back(index);
-            key.midiVelocityMeasured[static_cast<size_t>(velocity - 1)] = true;
+            key.midiVelocityMeasured[static_cast<size_t>(velocity - 1)] = 1;
         }
     }
 
