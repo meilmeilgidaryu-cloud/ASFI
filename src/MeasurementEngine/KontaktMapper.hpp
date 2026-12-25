@@ -311,7 +311,12 @@ private:
             if (n >= 21) ref.midiNote = n;
         }
 
-        ref.valid = (ref.midiNote >= 21 && ref.midiNote <= 108);
+        const bool hasPitchedNote =
+            ref.midiNote >= 21 && ref.midiNote <= 108;
+        const bool hasStandaloneEvent =
+            ref.articulation != KontaktArticulation::Unknown &&
+            ref.articulation != KontaktArticulation::Sustain;
+        ref.valid = hasPitchedNote || hasStandaloneEvent;
         return ref;
     }
 
