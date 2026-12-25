@@ -799,10 +799,10 @@ public:
         p.defaultMicBlend =
             defaultMicBlendForAvailability(hasClose, hasPlayer, hasRoom, hasAmb);
 
-        auto def = createDefaultPianoProfile();
+        auto def = createDefaultPianoProfileStorage();
         for (int i = 0; i < kNumKeys; ++i) {
             if (p.keys[static_cast<size_t>(i)].partials.empty()) {
-                p.keys[static_cast<size_t>(i)] = def.keys[static_cast<size_t>(i)];
+                p.keys[static_cast<size_t>(i)] = def->keys[static_cast<size_t>(i)];
                 p.keys[static_cast<size_t>(i)].confidence *= 0.3f;
             }
         }
