@@ -18,6 +18,17 @@
 - Add a native Windows VST3 editor with Play/Sound pages, a 36-key virtual piano, computer-keyboard notes, octave selection, sustain, and all 13 host-automatable controls.
 - Route editor note and sustain events through VST3 controller/processor messaging into a bounded SPSC queue consumed on the audio thread.
 
+## Measurement profile v2 progress
+
+- Retain each analyzed source take independently at each MIDI key and velocity.
+- Preserve SFZ `lovel`/`hivel` bounds as exact mappings; filename dynamics and velocity tags remain flagged as inferred hints.
+- Store take index, Round Robin index, group, microphone slot, source file, and take-local synthesis parameters.
+- Keep note-release, hammer/action, damper, sustain-pedal, soft-pedal, staccato, harmonic, and mechanical-noise events as separate profile records.
+- Separate note onset delay from attack rise time and estimate eight frequency-band decay slopes.
+- Serialize take, event, per-microphone, noise, and soundboard data in profile format v2 while retaining v1 profile loading.
+
+The take/event model is now committed on `feature/velocity-take-event-profiles`. The legacy per-key profile remains the playback compatibility layer. Stereo measurement is still pending because decoded input is currently mono-folded; event sample tags do not replace raw MIDI controller capture.
+
 ## Next development milestones
 
 1. **Physical Windows hardware validation:** test the WASAPI stream on real endpoints, including device removal/recovery, sample formats, underruns, shutdown, latency, and selected-device switching.
