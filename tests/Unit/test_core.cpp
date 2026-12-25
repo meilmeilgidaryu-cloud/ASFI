@@ -754,9 +754,21 @@ int main() {
                "<region> sample=E4.wav pitch_keycenter=65 trigger=release // trailing comment\n"
                "<region> sample=fx/damper.wav label=\"Damper Action\"\n";
     }
+    const auto filenameHintDir = sfzDir / "alternate samples" / "Grand Piano";
+    std::filesystem::create_directories(filenameHintDir);
+    const auto filenameHintWav = filenameHintDir / "Sample C4 vel64 close.wav";
+    std::filesystem::copy_file(
+        wavPath, filenameHintWav,
+        std::filesystem::copy_options::overwrite_existing);
+    {
+        std::ofstream out(layeredSfzPath, std::ios::app);
+        assert(out.good());
+        out << "<group> group=19\\n"
+               "<region> sample=\\"Grand Piano/Sample C4 vel64 close.wav\\" key=60\\n";
+    }
     const auto layeredRegions =
         SfzParser::parse(layeredSfzPath.string(), sfzDir.string());
-    assert(layeredRegions.size() == 4);
+    assert(layeredRegions.size() == 5);
     assert(layeredRegions[0].midiNote == 60);
     assert(layeredRegions[0].groupId == 17);
     assert(layeredRegions[0].roundRobin == 2);
@@ -775,6 +787,23 @@ int main() {
     assert(layeredRegions[3].midiNote == -1);
     assert(layeredRegions[3].articulation == KontaktArticulation::Noise);
     assert(layeredRegions[3].rawName.find("Damper Action") != std::string::npos);
+
+    // SFZ bounds take precedence, while filename tags fill missing velocity
+    // and microphone metadata without being mislabeled as exact mappings.
+    auto mergedRegions = layeredRegions;
+    const auto filenameReferences =
+        KontaktMapper::scanLibrary(wavTestDir.string());
+    KontaktMapper::mergeFilenameMetadata(mergedRegions, filenameReferences);
+    assert(mergedRegions[4].hasVelocityMapping);
+    assert(!mergedRegions[4].hasExplicitVelocityMapping);
+    assert(mergedRegions[4].mic == KontaktMicPosition::Close);
+    assert(mergedRegions[4].midiNote == 60);
+    assert(std::abs(0.5f * (mergedRegions[4].velocityMin +
+                            mergedRegions[4].velocityMax) -
+                    64.0f / 127.0f) < 1.0e-4f);
+    assert(mergedRegions[0].hasExplicitVelocityMapping);
+    assert(mergedRegions[0].velocityMin == 20.0f / 127.0f ||
+           std::abs(mergedRegions[0].velocityMin - 20.0f / 127.0f) < 1.0e-6f);
     const auto discoveredSfz = SfzParser::findSfzFiles(wavTestDir.string());
     assert(discoveredSfz.size() == 2);
     std::filesystem::remove_all(wavTestDir);
