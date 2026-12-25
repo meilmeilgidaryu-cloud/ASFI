@@ -25,6 +25,8 @@ struct ParallelNoteJob {
     int roundRobinIndex = 0;
     int groupId = 0;
     bool velocityRangeKnown = false;
+    bool hasExplicitVelocityMapping = false;
+    bool hasVelocityHint = false;
     float explicitMicDelayMs = 0.0f;
     float micAzimuthDegrees = 0.0f;
     float micElevationDegrees = 0.0f;
@@ -100,8 +102,13 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
                                 jobs[i].midiVelocityMin, 1, 127);
                             take.midiVelocityMax = std::clamp(
                                 jobs[i].midiVelocityMax, take.midiVelocityMin, 127);
+                            take.hasExplicitVelocityMapping =
+                                jobs[i].hasExplicitVelocityMapping;
+                            take.hasVelocityHint = jobs[i].hasVelocityHint;
                             take.midiVelocity =
-                                (take.midiVelocityMin + take.midiVelocityMax) / 2;
+                                (take.hasExplicitVelocityMapping || take.hasVelocityHint)
+                                    ? (take.midiVelocityMin + take.midiVelocityMax) / 2
+                                    : 0;
                             take.roundRobinIndex = jobs[i].roundRobinIndex;
                             take.groupId = jobs[i].groupId;
                             take.takeId = jobs[i].takeId;
