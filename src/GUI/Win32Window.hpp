@@ -10,6 +10,7 @@
 #include <objbase.h>
 #include <shlobj.h>
 #include <array>
+#include <algorithm>
 #include <string>
 #include <functional>
 #include <vector>
@@ -139,6 +140,16 @@ private:
             SelectObject(hdc, old); DeleteObject(f);
             y += sz + 3;
         };
+        auto textAt = [&](const std::wstring& s, int x, int top, int sz,
+                          COLORREF color = RGB(220,220,220)) {
+            HFONT f = CreateFontW(sz, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+            HFONT old = (HFONT)SelectObject(hdc, f);
+            SetTextColor(hdc, color);
+            TextOutW(hdc, x, top, s.c_str(), static_cast<int>(s.size()));
+            SelectObject(hdc, old);
+            DeleteObject(f);
+        };
 
         text(L"SampleFreeSynth v0.1.0", 20, RGB(90, 170, 255));
         text(L"Profile: " + toWide(component_->currentProfileName()), 15, RGB(160, 220, 160));
@@ -156,28 +167,46 @@ private:
         drawMeterBar(hdc, 14, y, 320, 10, m.levelR, RGB(50, 180, 70));
         y += 22;
 
-        // Parameter sliders (mouse-draggable)
+        // Compact two-column parameter layout leaves the measurement panel
+        // and playable keyboard visible in the fixed-height standalone window.
         text(L"Parameters (drag sliders or use keys 1-9)", 13, RGB(180,180,90));
         paramHitRects_.clear();
-        int idx = 0;
-        for (const auto& p : component_->parameters()) {
-            float norm = (p.currentValue - p.minValue) / (p.maxValue - p.minValue + 1e-9f);
-            std::wstring label = toWide(p.name) + L"  " + std::to_wstring(p.currentValue).substr(0, 5);
-            text(label, 12, RGB(200,200,200));
+        const auto& guiParameters = component_->parameters();
+        constexpr int kParameterColumnWidth = 360;
+        constexpr int kParameterSliderWidth = 300;
+        constexpr int kParameterRowHeight = 34;
+        const int parameterStartY = y;
+        for (size_t index = 0; index < guiParameters.size(); ++index) {
+            const auto& parameter = guiParameters[index];
+            const int column = static_cast<int>(index % 2);
+            const int row = static_cast<int>(index / 2);
+            const int columnX = 14 + column * kParameterColumnWidth;
+            const int rowY = parameterStartY + row * kParameterRowHeight;
+            const float norm = (parameter.currentValue - parameter.minValue) /
+                (parameter.maxValue - parameter.minValue + 1e-9f);
+            const std::wstring label = toWide(parameter.name) + L"  " +
+                std::to_wstring(parameter.currentValue).substr(0, 5);
+            textAt(label, columnX, rowY, 12, RGB(200,200,200));
 
-            RECT slider = {14, y, 14 + 300, y + 14};
-            paramHitRects_.push_back({slider, idx});
-            // track
+            RECT slider = {
+                columnX, rowY + 16,
+                columnX + kParameterSliderWidth, rowY + 29
+            };
+            paramHitRects_.push_back({slider, static_cast<int>(index)});
             HBRUSH track = CreateSolidBrush(RGB(50, 50, 60));
-            FillRect(hdc, &slider, track); DeleteObject(track);
-            // fill
+            FillRect(hdc, &slider, track);
+            DeleteObject(track);
+
             RECT fill = slider;
-            fill.right = fill.left + static_cast<int>(norm * 300);
-            HBRUSH fillBr = CreateSolidBrush(RGB(70, 140, 220));
-            FillRect(hdc, &fill, fillBr); DeleteObject(fillBr);
-            y += 20;
-            ++idx;
+            fill.right = fill.left + static_cast<int>(
+                clamp(norm, 0.0f, 1.0f) * kParameterSliderWidth);
+            HBRUSH fillBrush = CreateSolidBrush(RGB(70, 140, 220));
+            FillRect(hdc, &fill, fillBrush);
+            DeleteObject(fillBrush);
         }
+        const int parameterRows =
+            static_cast<int>((guiParameters.size() + 1) / 2);
+        y = parameterStartY + parameterRows * kParameterRowHeight;
 
         // Measurement Studio panel
         y += 8;
@@ -428,7 +457,13 @@ private:
         auto& params = component_->parameters();
         if (idx < 0 || idx >= (int)params.size()) return;
         auto& p = const_cast<GuiParameter&>(params[idx]);
-        float norm = clamp((x - 14) / 300.0f, 0.0f, 1.0f);
+        if (idx >= static_cast<int>(paramHitRects_.size()))
+            return;
+        const RECT& slider = paramHitRects_[static_cast<size_t>(idx)].r;
+        const int width = std::max(1L, slider.right - slider.left);
+        const float norm = clamp(
+            static_cast<float>(x - slider.left) / static_cast<float>(width),
+            0.0f, 1.0f);
         float val = p.minValue + norm * (p.maxValue - p.minValue);
         component_->setParameter(p.id, val);
         requestRedraw();
