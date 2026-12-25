@@ -193,12 +193,25 @@ public:
                 ref.micOrientation = get("mic_orientation");
                 int distanceMillimeters = -1;
                 if (parseInteger(get("mic_distance_mm"), distanceMillimeters) &&
-                    distanceMillimeters > 0 && distanceMillimeters <= 100000)
+                    distanceMillimeters > 0 && distanceMillimeters <= 100000) {
                     ref.micDistanceMeters = distanceMillimeters / 1000.0f;
+                } else {
+                    int distanceCentimeters = -1;
+                    if (parseInteger(get("mic_distance_cm"), distanceCentimeters) &&
+                        distanceCentimeters > 0 && distanceCentimeters <= 10000)
+                        ref.micDistanceMeters = distanceCentimeters / 100.0f;
+                    else {
+                        int distanceMeters = -1;
+                        if (parseInteger(get("mic_distance_m"), distanceMeters) &&
+                            distanceMeters > 0 && distanceMeters <= 100)
+                            ref.micDistanceMeters = static_cast<float>(distanceMeters);
+                    }
+                }
                 const std::string micContext =
                     get("mic") + " " + get("mic_name") + " " +
                     get("mic_type") + " " + get("mic_position") + " " +
-                    get("mic_orientation") + " " + sampleName;
+                    get("mic_orientation") + " micdelay=" + get("mic_delay") +
+                    " " + sampleName;
                 KontaktMapper::inferMicMetadata(ref, micContext);
 
                 const std::string trigger = lower(get("trigger"));
