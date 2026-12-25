@@ -46,8 +46,7 @@ int main() {
     // InstrumentProfile owns hundreds of vector-bearing key records. Keep
     // the fixture on the heap so Debug stack instrumentation cannot exhaust
     // the single test runner's main-thread stack when later engines are created.
-    auto profileStorage =
-        std::make_unique<InstrumentProfile>(createDefaultPianoProfile());
+    auto profileStorage = createDefaultPianoProfileStorage();
     auto& p = *profileStorage;
     reportTestStage("default profile created");
     assert(p.numKeys == 88);
