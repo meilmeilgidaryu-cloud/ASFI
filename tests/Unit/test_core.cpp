@@ -89,6 +89,15 @@ int main() {
     filenameHintTake.takeIndex = 4;
     filenameHintTake.sourcePath = "Samples\\Piano C4 vel64 take4.wav";
     profileV2Source->velocityTakes[39].push_back(filenameHintTake);
+    VelocityTakeProfile unknownVelocityTake = retainedTake;
+    unknownVelocityTake.velocityMin = 1;
+    unknownVelocityTake.velocityMax = 127;
+    unknownVelocityTake.measuredVelocity = 0;
+    unknownVelocityTake.hasExplicitVelocityMapping = false;
+    unknownVelocityTake.hasVelocityHint = false;
+    unknownVelocityTake.takeIndex = 5;
+    unknownVelocityTake.sourcePath = "Samples\\Piano C4 unknown-velocity.wav";
+    profileV2Source->velocityTakes[39].push_back(unknownVelocityTake);
 
     SampleEventProfile releaseEvent;
     releaseEvent.eventType = SampleEventType::NoteRelease;
@@ -118,8 +127,15 @@ int main() {
     assert(std::abs(profileV2Loaded->keys[39].frequencyBandDecayRates[3] - 6.75f) < 1.0e-6f);
     assert(profileV2Loaded->keys[39].hasStereoMeasurement);
     assert(profileV2Loaded->hasMicProfiles);
-    assert(profileV2Loaded->velocityTakes[39].size() == 2);
-    const auto& loadedTake = profileV2Loaded->velocityTakes[39].front();
+    assert(profileV2Loaded->velocityTakes[39].size() == 3);
+    const auto loadedTakeIt = std::find_if(
+        profileV2Loaded->velocityTakes[39].begin(),
+        profileV2Loaded->velocityTakes[39].end(),
+        [&](const VelocityTakeProfile& take) {
+            return take.sourcePath == retainedTake.sourcePath;
+        });
+    assert(loadedTakeIt != profileV2Loaded->velocityTakes[39].end());
+    const auto& loadedTake = *loadedTakeIt;
     assert(loadedTake.velocityMin == 12 && loadedTake.velocityMax == 45);
     assert(loadedTake.measuredVelocity == 28 && loadedTake.takeIndex == 3);
     assert(loadedTake.roundRobinIndex == 2 && loadedTake.groupId == 456);
@@ -127,10 +143,29 @@ int main() {
     assert(loadedTake.hasMicrophoneMapping);
     assert(loadedTake.sourcePath == retainedTake.sourcePath);
     assert(loadedTake.hasExplicitVelocityMapping && !loadedTake.hasVelocityHint);
-    const auto& loadedHintTake = profileV2Loaded->velocityTakes[39][1];
+    const auto loadedHintIt = std::find_if(
+        profileV2Loaded->velocityTakes[39].begin(),
+        profileV2Loaded->velocityTakes[39].end(),
+        [&](const VelocityTakeProfile& take) {
+            return take.sourcePath == filenameHintTake.sourcePath;
+        });
+    assert(loadedHintIt != profileV2Loaded->velocityTakes[39].end());
+    const auto& loadedHintTake = *loadedHintIt;
     assert(!loadedHintTake.hasExplicitVelocityMapping && loadedHintTake.hasVelocityHint);
     assert(loadedHintTake.measuredVelocity == 64);
     assert(loadedHintTake.sourcePath == filenameHintTake.sourcePath);
+    const auto loadedUnknownIt = std::find_if(
+        profileV2Loaded->velocityTakes[39].begin(),
+        profileV2Loaded->velocityTakes[39].end(),
+        [&](const VelocityTakeProfile& take) {
+            return take.sourcePath == unknownVelocityTake.sourcePath;
+        });
+    assert(loadedUnknownIt != profileV2Loaded->velocityTakes[39].end());
+    assert(loadedUnknownIt->measuredVelocity == 0);
+    assert(!loadedUnknownIt->hasExplicitVelocityMapping &&
+           !loadedUnknownIt->hasVelocityHint);
+    assert(loadedUnknownIt->velocityMin == 1 &&
+           loadedUnknownIt->velocityMax == 127);
     assert(profileV2Loaded->eventProfiles.size() == 1);
     assert(profileV2Loaded->eventProfiles.front().eventType ==
            SampleEventType::NoteRelease);
