@@ -253,33 +253,37 @@ public:
             energy *= invSpectralFrames;
 
         const size_t frameHop = std::max<size_t>(1, cqt.frameHop());
-        const size_t firstFrameEnd = std::max<size_t>(
-            2, std::min(spectrogram.size() - 1, spectrogram.size() / 5));
-        const size_t lastFrameStart = std::min(
-            spectrogram.size() - 1,
-            std::max(firstFrameEnd + 1, spectrogram.size() * 3 / 4));
-        const double decayIntervalSeconds =
-            static_cast<double>(lastFrameStart - firstFrameEnd) *
-            frameHop / sampleRate;
-        if (decayIntervalSeconds > 1.0e-5) {
-            for (size_t band = 0; band < 8; ++band) {
-                double earlyEnergy = 0.0;
-                double lateEnergy = 0.0;
-                for (size_t frame = 0; frame < firstFrameEnd; ++frame)
-                    earlyEnergy += frameBandEnergy[frame][band];
-                for (size_t frame = lastFrameStart;
-                     frame < frameBandEnergy.size(); ++frame)
-                    lateEnergy += frameBandEnergy[frame][band];
-                const double earlyRms = std::sqrt(
-                    earlyEnergy / std::max<size_t>(1, firstFrameEnd));
-                const size_t lateFrames = frameBandEnergy.size() - lastFrameStart;
-                const double lateRms = std::sqrt(
-                    lateEnergy / std::max<size_t>(1, lateFrames));
-                const double ratio = std::max(1.0e-8, lateRms) /
-                                     std::max(1.0e-8, earlyRms);
-                result.bandDecayRates[band] = clamp(
-                    static_cast<float>(-std::log(ratio) / decayIntervalSeconds),
-                    0.0f, 120.0f);
+        if (spectrogram.size() >= 4) {
+            const size_t firstFrameEnd = std::clamp(
+                spectrogram.size() / 5, size_t{1}, spectrogram.size() - 2);
+            const size_t lastFrameStart = std::clamp(
+                spectrogram.size() * 3 / 4, firstFrameEnd + 1,
+                spectrogram.size() - 1);
+            const double decayIntervalSeconds =
+                static_cast<double>(lastFrameStart - firstFrameEnd) *
+                frameHop / sampleRate;
+            if (decayIntervalSeconds > 1.0e-5) {
+                for (size_t band = 0; band < 8; ++band) {
+                    double earlyEnergy = 0.0;
+                    double lateEnergy = 0.0;
+                    for (size_t frame = 0; frame < firstFrameEnd; ++frame)
+                        earlyEnergy += frameBandEnergy[frame][band];
+                    for (size_t frame = lastFrameStart;
+                         frame < frameBandEnergy.size(); ++frame)
+                        lateEnergy += frameBandEnergy[frame][band];
+                    const double earlyRms = std::sqrt(
+                        earlyEnergy / firstFrameEnd);
+                    const size_t lateFrames =
+                        frameBandEnergy.size() - lastFrameStart;
+                    const double lateRms = std::sqrt(
+                        lateEnergy / std::max<size_t>(1, lateFrames));
+                    const double ratio = std::max(1.0e-8, lateRms) /
+                                         std::max(1.0e-8, earlyRms);
+                    result.bandDecayRates[band] = clamp(
+                        static_cast<float>(-std::log(ratio) /
+                                           decayIntervalSeconds),
+                        0.0f, 120.0f);
+                }
             }
         }
 
