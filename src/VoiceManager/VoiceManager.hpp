@@ -12,7 +12,6 @@
 #include "SynthesisEngine/SympatheticResonance.hpp"
 #include <array>
 #include <vector>
-#include <set>
 #include <memory>
 #include <algorithm>
 
@@ -31,8 +30,14 @@ public:
         // the real-time audio thread.
         voices_ = std::make_unique<Voice[]>(kMaxPolyphony);
         voiceKeys_ = std::make_unique<KeyProfile[]>(kMaxPolyphony);
-        for (size_t i = 0; i < kMaxPolyphony; ++i)
+        for (size_t i = 0; i < kMaxPolyphony; ++i) {
             voices_[i].prepare(sampleRate);
+            voiceKeys_[i].partials.reserve(kMaxPartialsPerVoice);
+            voiceKeys_[i].bodyModes.reserve(kMaxModes);
+        }
+        activeIdx_.reserve(kMaxPolyphony);
+        sympatheticFrequencies_.reserve(SympatheticResonance::kMaxSympathetic);
+        heldNoteCounts_.fill(0);
         sympathetic_.prepare(sampleRate);
         activeCount_ = 0;
         sustainPedal_ = 0.0f;
@@ -127,16 +132,23 @@ public:
         if (idx == size_t(-1)) idx = stealVoice(ev.midiNote);
         if (idx == size_t(-1)) return;
 
-        voiceKeys_[idx] = blendedKey(ev.midiNote);
+        blendedKeyInto_(ev.midiNote, voiceKeys_[idx]);
         voices_[idx].setBrightness(brightness_);
         voices_[idx].noteOn(ev, voiceKeys_[idx], profile_->soundboardModes, masterGain_);
-        heldNotes_.insert(ev.midiNote);
+        if (ev.midiNote >= 0 && ev.midiNote < static_cast<int>(heldNoteCounts_.size()) &&
+            heldNoteCounts_[static_cast<size_t>(ev.midiNote)] <
+                std::numeric_limits<uint16_t>::max()) {
+            ++heldNoteCounts_[static_cast<size_t>(ev.midiNote)];
+        }
         ++activeCount_;
         updateSympatheticFromProfile();
     }
 
     void noteOff(const NoteOffEvent& ev) {
-        heldNotes_.erase(ev.midiNote);
+        if (ev.midiNote >= 0 && ev.midiNote < static_cast<int>(heldNoteCounts_.size())) {
+            auto& count = heldNoteCounts_[static_cast<size_t>(ev.midiNote)];
+            if (count > 0) --count;
+        }
         for (size_t i = 0; i < maxVoices_; ++i) {
             if (voices_[i].isActive() && voices_[i].midiNote() == ev.midiNote) {
                 if (sustainPedal_ < 0.1f)
@@ -149,7 +161,7 @@ public:
     void allNotesOff() {
         for (size_t i = 0; i < maxVoices_; ++i)
             if (voices_[i].isActive()) voices_[i].forceOff();
-        heldNotes_.clear();
+        heldNoteCounts_.fill(0);
         activeCount_ = 0;
         sympathetic_.reset();
     }
@@ -218,6 +230,102 @@ public:
     }
 
 private:
+    static void copyKeyProfileInto_(const KeyProfile& source, KeyProfile& destination) {
+        destination.fundamentalHz = source.fundamentalHz;
+        destination.inharmonicityB = source.inharmonicityB;
+        destination.numStrings = source.numStrings;
+        destination.stringDetuneCents = source.stringDetuneCents;
+        destination.decay = source.decay;
+        destination.residual = source.residual;
+        destination.hammer = source.hammer;
+        destination.attackTime = source.attackTime;
+        destination.releaseTime = source.releaseTime;
+        destination.keyOffNoiseGain = source.keyOffNoiseGain;
+        destination.confidence = source.confidence;
+
+        const size_t partialCount = std::min(source.partials.size(),
+                                             kMaxPartialsPerVoice);
+        destination.partials.assign(source.partials.begin(),
+                                    source.partials.begin() + partialCount);
+        const size_t modeCount = std::min(source.bodyModes.size(), kMaxModes);
+        destination.bodyModes.assign(source.bodyModes.begin(),
+                                     source.bodyModes.begin() + modeCount);
+    }
+
+    void blendedKeyInto_(int midiNote, KeyProfile& out) const {
+        if (!profile_) {
+            out.partials.clear();
+            out.bodyModes.clear();
+            return;
+        }
+
+        if (!profile_->hasMicProfiles) {
+            copyKeyProfileInto_(profile_->getKey(midiNote), out);
+            return;
+        }
+
+        out.partials.clear();
+        out.bodyModes.clear();
+        float weightSum = 0.0f;
+        const MicSlot slots[4] = {
+            MicSlot::Close, MicSlot::Player, MicSlot::Room, MicSlot::Ambient
+        };
+
+        for (MicSlot slot : slots) {
+            const float weight = micBlend_.weight(slot);
+            if (weight < 1e-4f) continue;
+            const auto& micKey = profile_->getMicKey(slot, midiNote);
+            if (micKey.partials.empty()) continue;
+
+            if (out.partials.empty()) {
+                copyKeyProfileInto_(micKey, out);
+                for (auto& partial : out.partials)
+                    partial.amplitude *= weight;
+                weightSum = weight;
+                continue;
+            }
+
+            out.inharmonicityB =
+                (out.inharmonicityB * weightSum +
+                 micKey.inharmonicityB * weight) / (weightSum + weight);
+            out.attackTime =
+                (out.attackTime * weightSum +
+                 micKey.attackTime * weight) / (weightSum + weight);
+
+            const size_t commonCount =
+                std::min(out.partials.size(), micKey.partials.size());
+            for (size_t i = 0; i < commonCount; ++i)
+                out.partials[i].amplitude +=
+                    micKey.partials[i].amplitude * weight;
+
+            for (size_t i = commonCount;
+                 i < micKey.partials.size() &&
+                 out.partials.size() < kMaxPartialsPerVoice; ++i) {
+                Partial partial = micKey.partials[i];
+                partial.amplitude *= weight;
+                out.partials.push_back(partial); // capacity reserved in prepare()
+            }
+
+            out.residual.energy =
+                (out.residual.energy * weightSum +
+                 micKey.residual.energy * weight) / (weightSum + weight);
+            weightSum += weight;
+        }
+
+        if (out.partials.empty()) {
+            copyKeyProfileInto_(profile_->getKey(midiNote), out);
+            return;
+        }
+
+        float maxAmplitude = 0.0f;
+        for (const auto& partial : out.partials)
+            maxAmplitude = std::max(maxAmplitude, partial.amplitude);
+        if (maxAmplitude > 1e-9f) {
+            for (auto& partial : out.partials)
+                partial.amplitude /= maxAmplitude;
+        }
+    }
+
     void ensureRenderer_() {
         if (renderer_) return;
         ParallelRenderConfig config;
@@ -243,11 +351,18 @@ private:
     }
     void updateSympatheticFromProfile() {
         if (!profile_) return;
-        std::vector<float> freqs;
-        for (int note : heldNotes_)
-            freqs.push_back(profile_->getKey(note).fundamentalHz);
+        sympatheticFrequencies_.clear();
+        for (size_t note = 0;
+             note < heldNoteCounts_.size() &&
+             sympatheticFrequencies_.size() < SympatheticResonance::kMaxSympathetic;
+             ++note) {
+            if (heldNoteCounts_[note] == 0) continue;
+            sympatheticFrequencies_.push_back(
+                profile_->getKey(static_cast<int>(note)).fundamentalHz);
+        }
         sympathetic_.setPedalAmount(sustainPedal_);
-        sympathetic_.updateOpenStrings(freqs, profile_->pedal.sympatheticGain);
+        sympathetic_.updateOpenStrings(sympatheticFrequencies_,
+                                        profile_->pedal.sympatheticGain);
     }
 
     std::unique_ptr<Voice[]> voices_;
@@ -255,7 +370,8 @@ private:
     SympatheticResonance sympathetic_;
     const InstrumentProfile* profile_ = nullptr;
     MicBlendSettings micBlend_{};
-    std::set<int> heldNotes_;
+    std::array<uint16_t, 128> heldNoteCounts_{};
+    std::vector<float> sympatheticFrequencies_;
     float sampleRate_ = 48000.0f;
     size_t maxVoices_ = kDefaultPolyphony;
     size_t activeCount_ = 0;
