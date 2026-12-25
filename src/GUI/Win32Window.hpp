@@ -7,6 +7,7 @@
 #endif
 #include <windows.h>
 #include <windowsx.h>
+#include <objbase.h>
 #include <shlobj.h>
 #include <string>
 #include <functional>
