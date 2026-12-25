@@ -169,6 +169,7 @@ struct VelocityTakeProfile {
     float stereoWidth = 0.0f;
     float interChannelDelayMs = 0.0f;
     float channelCorrelation = 0.0f;
+    bool stereoMeasured = false;
     float explicitMicDelayMs = 0.0f;
     std::array<float, 8> bandDecayRates{};
     std::array<float, 16> spectralBandEnergy{};
