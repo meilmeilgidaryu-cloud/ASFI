@@ -3,6 +3,13 @@ project(SampleFreeSynth VERSION 0.1.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+
+# Single-configuration generators must always define a build configuration.
+# The Steinberg SDK requires RELEASE/DEVELOPMENT (or NDEBUG/_DEBUG) to be set.
+if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
 option(SFS_BUILD_STANDALONE "Build Standalone" ON)
 option(SFS_ENABLE_AVX2 "AVX2" ON)
 option(SFS_BUILD_TESTS "Build unit tests" ON)
@@ -122,12 +129,7 @@ if(SFS_BUILD_VST3)
             GIT_TAG 3cdf9ca5d1f5b1b21e0a86832aa4abe55607bd96
             GIT_SUBMODULES_RECURSE TRUE
         )
-        FetchContent_GetProperties(vst3sdk)
-        if(NOT vst3sdk_POPULATED)
-            FetchContent_Populate(vst3sdk)
-            add_subdirectory("${vst3sdk_SOURCE_DIR}"
-                             "${vst3sdk_BINARY_DIR}" EXCLUDE_FROM_ALL)
-        endif()
+        FetchContent_MakeAvailable(vst3sdk)
     endif()
 
     smtg_enable_vst3_sdk()
