@@ -9,12 +9,17 @@
 #include <windowsx.h>
 #include <objbase.h>
 #include <shlobj.h>
+#include <shobjidl.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <functional>
+#include <memory>
+#include <new>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -32,6 +37,15 @@ public:
     bool create(const std::string&, int clientWidth, int clientHeight,
                 MainComponent* component) {
         component_ = component;
+        RECT workArea{};
+        if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0)) {
+            const int availableWidth = std::max(
+                960, static_cast<int>(workArea.right - workArea.left) - 80);
+            const int availableHeight = std::max(
+                660, static_cast<int>(workArea.bottom - workArea.top) - 100);
+            clientWidth = std::min(clientWidth, availableWidth);
+            clientHeight = std::min(clientHeight, availableHeight);
+        }
         width_ = clientWidth;
         height_ = clientHeight;
 
@@ -52,9 +66,20 @@ public:
         const int outerWidth = bounds.right - bounds.left;
         const int outerHeight = bounds.bottom - bounds.top;
 
+        int initialX = CW_USEDEFAULT;
+        int initialY = CW_USEDEFAULT;
+        if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0)) {
+            initialX = workArea.left + std::max(
+                0, (static_cast<int>(workArea.right - workArea.left) -
+                    outerWidth) / 2);
+            initialY = workArea.top + std::max(
+                0, (static_cast<int>(workArea.bottom - workArea.top) -
+                    outerHeight) / 2);
+        }
+
         hwnd_ = CreateWindowExW(
             0, wc.lpszClassName, L"ASFI  |  Acoustic Piano Instrument",
-            style, CW_USEDEFAULT, CW_USEDEFAULT, outerWidth, outerHeight,
+            style, initialX, initialY, outerWidth, outerHeight,
             nullptr, nullptr, wc.hInstance, this);
         if (!hwnd_) return false;
 
@@ -94,6 +119,7 @@ public:
     using SustainFn = std::function<void(float amount)>;
     using MeasureFn = std::function<void(const std::string& path)>;
     using CancelMeasureFn = std::function<void()>;
+    using DeviceFn = std::function<void(const std::string& deviceId)>;
 
     void setNoteOnCallback(NoteFn cb) { noteOnCb_ = std::move(cb); }
     void setNoteOffCallback(NoteOffFn cb) { noteOffCb_ = std::move(cb); }
@@ -102,9 +128,21 @@ public:
     void setCancelMeasureCallback(CancelMeasureFn cb) {
         cancelMeasureCb_ = std::move(cb);
     }
+    void setAudioDeviceCallback(DeviceFn cb) {
+        audioDeviceCb_ = std::move(cb);
+    }
+    void setMidiDeviceCallback(DeviceFn cb) {
+        midiDeviceCb_ = std::move(cb);
+    }
 
 private:
-    enum class Tab { Play = 0, Sound = 1, Measure = 2 };
+    enum class Tab { Play = 0, Sound = 1, Measure = 2, Settings = 3 };
+    static constexpr UINT kFolderDialogResultMessage = WM_APP + 0x31;
+
+    struct FolderDialogResult {
+        std::string path;
+        std::string error;
+    };
     struct Hit {
         RECT rect{};
         int value = -1;
@@ -261,8 +299,29 @@ private:
                 return 0;
             case WM_GETMINMAXINFO: {
                 auto* info = reinterpret_cast<MINMAXINFO*>(lParam);
-                info->ptMinTrackSize.x = 1040;
-                info->ptMinTrackSize.y = 700;
+                info->ptMinTrackSize.x = 960;
+                info->ptMinTrackSize.y = 660;
+                return 0;
+            }
+            case kFolderDialogResultMessage: {
+                std::unique_ptr<FolderDialogResult> result(
+                    reinterpret_cast<FolderDialogResult*>(lParam));
+                if (result && self->component_) {
+                    if (!result->path.empty()) {
+                        self->component_->measurement().libraryPath =
+                            std::move(result->path);
+                        self->component_->measurement().statusMessage =
+                            "Sample library folder selected.";
+                        self->component_->statusText =
+                            "Library folder selected.";
+                    } else if (!result->error.empty()) {
+                        self->component_->measurement().statusMessage =
+                            result->error;
+                        self->component_->statusText =
+                            "Folder selection failed.";
+                    }
+                    self->requestRedraw();
+                }
                 return 0;
             }
             case WM_LBUTTONDOWN:
@@ -344,6 +403,7 @@ private:
             case Tab::Play: drawPlayPage(dc, w, top, bottom); break;
             case Tab::Sound: drawSoundPage(dc, w, top, bottom); break;
             case Tab::Measure: drawMeasurePage(dc, w, top, bottom); break;
+            case Tab::Settings: drawSettingsPage(dc, w, top, bottom); break;
         }
         drawFooter(dc, w, h);
     }
@@ -391,15 +451,15 @@ private:
     void drawTabs(HDC dc, int width) {
         const int x0 = 24;
         const int y0 = 88;
-        const int tabW = 152;
+        const int tabW = 144;
         const int gap = 8;
-        const std::array<std::wstring, 3> names{
-            L"PLAY", L"SOUND", L"MEASUREMENT"
+        const std::array<std::wstring, 4> names{
+            L"PLAY", L"SOUND", L"MEASUREMENT", L"SETTINGS"
         };
-        const std::array<std::wstring, 3> hints{
-            L"F1", L"F2", L"F3"
+        const std::array<std::wstring, 4> hints{
+            L"F1", L"F2", L"F3", L"F4"
         };
-        for (int i = 0; i < 3; ++i) {
+        for (int i = 0; i < 4; ++i) {
             RECT area = rect(x0 + i * (tabW + gap), y0,
                              x0 + i * (tabW + gap) + tabW, y0 + 42);
             tabRects_[static_cast<size_t>(i)] = area;
@@ -407,16 +467,16 @@ private:
             roundedFill(dc, area, active ? RGB(31, 69, 75) : kSurface,
                         9, active ? RGB(56, 139, 132) : kBorder);
             drawText(dc, names[static_cast<size_t>(i)],
-                     rect(area.left + 14, area.top + 1,
-                          area.right - 42, area.bottom - 1),
-                     11, active ? kAccent : kMuted, true);
+                     rect(area.left + 10, area.top + 1,
+                          area.right - 35, area.bottom - 1),
+                     10, active ? kAccent : kMuted, true);
             drawText(dc, hints[static_cast<size_t>(i)],
-                     rect(area.right - 36, area.top + 1,
-                          area.right - 10, area.bottom - 1),
+                     rect(area.right - 31, area.top + 1,
+                          area.right - 8, area.bottom - 1),
                      9, kMuted, true, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
         }
         drawText(dc, L"Performance workspace",
-                 rect(width - 280, y0, width - 24, y0 + 42),
+                 rect(width - 270, y0, width - 24, y0 + 42),
                  11, kMuted, false, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
     }
 
@@ -783,6 +843,128 @@ private:
                  11, kText, true);
     }
 
+    void drawSettingsPage(HDC dc, int width, int top, int bottom) {
+        drawPageHeading(dc, L"Device & performance settings",
+                        L"Select Windows audio and MIDI devices and set the maximum simultaneous voices.");
+
+        const int margin = 24;
+        const int gap = 14;
+        const int cardW = (width - margin * 2 - gap * 2) / 3;
+        const int cardTop = top + 58;
+        const int cardBottom = bottom - 6;
+
+        const RECT audioCard = rect(margin, cardTop,
+                                    margin + cardW, cardBottom);
+        const RECT midiCard = rect(margin + cardW + gap, cardTop,
+                                   margin + (cardW + gap) + cardW,
+                                   cardBottom);
+        const RECT polyCard = rect(margin + (cardW + gap) * 2, cardTop,
+                                   width - margin, cardBottom);
+
+        drawCard(dc, audioCard);
+        drawText(dc, L"WASAPI AUDIO OUTPUT",
+                 rect(audioCard.left + 18, audioCard.top + 16,
+                      audioCard.right - 18, audioCard.top + 44),
+                 10, kAccent, true);
+        drawText(dc, L"ACTIVE DEVICE",
+                 rect(audioCard.left + 18, audioCard.top + 68,
+                      audioCard.right - 18, audioCard.top + 88),
+                 9, kMuted, true);
+        drawText(dc, toWide(component_->audioDeviceName),
+                 rect(audioCard.left + 18, audioCard.top + 94,
+                      audioCard.right - 18, audioCard.top + 151),
+                 15, kText, true, DT_LEFT | DT_TOP | DT_WORDBREAK);
+        audioDeviceButton_ = rect(audioCard.left + 18, audioCard.top + 176,
+                                  audioCard.right - 18, audioCard.top + 222);
+        drawButton(dc, audioDeviceButton_, L"SELECT AUDIO OUTPUT", kAccent);
+        line(dc, audioCard.left + 18, audioCard.top + 244,
+             audioCard.right - 18, audioCard.top + 244, kBorder);
+        drawText(dc, L"WASAPI SHARED MODE",
+                 rect(audioCard.left + 18, audioCard.top + 264,
+                      audioCard.right - 18, audioCard.top + 288),
+                 9, kAccentBlue, true);
+        drawText(dc, L"The sample rate and render period follow the selected Windows endpoint mix format.",
+                 rect(audioCard.left + 18, audioCard.top + 294,
+                      audioCard.right - 18, audioCard.top + 370),
+                 10, kMuted, false, DT_LEFT | DT_TOP | DT_WORDBREAK);
+
+        drawCard(dc, midiCard);
+        drawText(dc, L"WINMM MIDI INPUT",
+                 rect(midiCard.left + 18, midiCard.top + 16,
+                      midiCard.right - 18, midiCard.top + 44),
+                 10, kAccent, true);
+        drawText(dc, L"ACTIVE INPUT",
+                 rect(midiCard.left + 18, midiCard.top + 68,
+                      midiCard.right - 18, midiCard.top + 88),
+                 9, kMuted, true);
+        drawText(dc, toWide(component_->midiDeviceName),
+                 rect(midiCard.left + 18, midiCard.top + 94,
+                      midiCard.right - 18, midiCard.top + 151),
+                 15, kText, true, DT_LEFT | DT_TOP | DT_WORDBREAK);
+        midiDeviceButton_ = rect(midiCard.left + 18, midiCard.top + 176,
+                                 midiCard.right - 18, midiCard.top + 222);
+        drawButton(dc, midiDeviceButton_, L"SELECT MIDI INPUT", kAccentBlue);
+        line(dc, midiCard.left + 18, midiCard.top + 244,
+             midiCard.right - 18, midiCard.top + 244, kBorder);
+        drawText(dc, L"INPUT ROUTING",
+                 rect(midiCard.left + 18, midiCard.top + 264,
+                      midiCard.right - 18, midiCard.top + 288),
+                 9, kAccentBlue, true);
+        drawText(dc, L"Note On/Off, sustain pedal, all-notes-off and pitch bend are routed to the synthesizer.",
+                 rect(midiCard.left + 18, midiCard.top + 294,
+                      midiCard.right - 18, midiCard.top + 390),
+                 10, kMuted, false, DT_LEFT | DT_TOP | DT_WORDBREAK);
+
+        drawCard(dc, polyCard);
+        drawText(dc, L"POLYPHONY",
+                 rect(polyCard.left + 18, polyCard.top + 16,
+                      polyCard.right - 18, polyCard.top + 44),
+                 10, kAccent, true);
+        const int voices = static_cast<int>(std::lround(
+            component_->getParameter("polyphony")));
+        drawText(dc, std::to_wstring(voices) + L" VOICES",
+                 rect(polyCard.left + 18, polyCard.top + 74,
+                      polyCard.right - 18, polyCard.top + 126),
+                 26, kText, true);
+        drawText(dc, L"MAXIMUM SIMULTANEOUS NOTES",
+                 rect(polyCard.left + 18, polyCard.top + 132,
+                      polyCard.right - 18, polyCard.top + 154),
+                 9, kMuted, true);
+
+        const std::array<int, 4> presets{64, 128, 256, 384};
+        const int presetGap = 8;
+        const int presetW = (cardW - 44 - presetGap) / 2;
+        for (int i = 0; i < 4; ++i) {
+            const int row = i / 2;
+            const int col = i % 2;
+            const int x = polyCard.left + 18 + col * (presetW + presetGap);
+            const int y = polyCard.top + 178 + row * 48;
+            polyphonyPresetButtons_[static_cast<size_t>(i)] =
+                rect(x, y, x + presetW, y + 38);
+            const bool selected = voices == presets[static_cast<size_t>(i)];
+            drawButton(dc, polyphonyPresetButtons_[static_cast<size_t>(i)],
+                       std::to_wstring(presets[static_cast<size_t>(i)]) +
+                           L" VOICES",
+                       selected ? kAccent : kMuted);
+        }
+
+        const int parameterIndex = findParameterIndex("polyphony");
+        if (parameterIndex >= 0) {
+            drawText(dc, L"CUSTOM LIMIT",
+                     rect(polyCard.left + 18, polyCard.top + 294,
+                          polyCard.right - 18, polyCard.top + 316),
+                     9, kMuted, true);
+            drawParameterControl(dc,
+                rect(polyCard.left + 18, polyCard.top + 322,
+                     polyCard.right - 18, polyCard.top + 380),
+                parameterIndex);
+        }
+        drawText(dc, L"All voice slots are preallocated before audio starts.",
+                 rect(polyCard.left + 18, cardBottom - 48,
+                      polyCard.right - 18, cardBottom - 20),
+                 9, kMuted);
+    }
+
     static std::wstring phaseName(MeasurementStudioState::Phase phase) {
         switch (phase) {
             case MeasurementStudioState::Phase::Idle: return L"Ready";
@@ -927,6 +1109,7 @@ private:
         if (key == VK_F1) { activeTab_ = Tab::Play; requestRedraw(); return; }
         if (key == VK_F2) { activeTab_ = Tab::Sound; requestRedraw(); return; }
         if (key == VK_F3) { activeTab_ = Tab::Measure; requestRedraw(); return; }
+        if (key == VK_F4) { activeTab_ = Tab::Settings; requestRedraw(); return; }
         if (key == VK_SPACE) {
             if (!sustainKeyDown_) {
                 sustainKeyDown_ = true;
@@ -988,7 +1171,7 @@ private:
 
     void onMouseDown(int x, int y) {
         if (!component_) return;
-        for (int i = 0; i < 3; ++i) {
+        for (int i = 0; i < 4; ++i) {
             if (contains(tabRects_[static_cast<size_t>(i)], x, y)) {
                 activeTab_ = static_cast<Tab>(i);
                 requestRedraw();
@@ -1030,6 +1213,32 @@ private:
             }
         }
 
+        if (activeTab_ == Tab::Settings) {
+            if (contains(audioDeviceButton_, x, y)) {
+                showDeviceMenu_(component_->audioDeviceChoices,
+                                component_->selectedAudioDeviceId,
+                                audioDeviceButton_, audioDeviceCb_);
+                requestRedraw();
+                return;
+            }
+            if (contains(midiDeviceButton_, x, y)) {
+                showDeviceMenu_(component_->midiDeviceChoices,
+                                component_->selectedMidiDeviceId,
+                                midiDeviceButton_, midiDeviceCb_);
+                requestRedraw();
+                return;
+            }
+            const std::array<int, 4> presets{64, 128, 256, 384};
+            for (size_t i = 0; i < polyphonyPresetButtons_.size(); ++i) {
+                if (contains(polyphonyPresetButtons_[i], x, y)) {
+                    component_->setParameter(
+                        "polyphony", static_cast<float>(presets[i]));
+                    requestRedraw();
+                    return;
+                }
+            }
+        }
+
         for (auto it = paramHitRects_.rbegin(); it != paramHitRects_.rend(); ++it) {
             if (contains(it->rect, x, y)) {
                 draggingParam_ = it->value;
@@ -1063,44 +1272,173 @@ private:
         }
     }
 
-    void chooseLibraryFolder_() {
-        BROWSEINFOW browseInfo{};
-        browseInfo.hwndOwner = hwnd_;
-        browseInfo.lpszTitle = L"Choose a piano sample library folder";
-        browseInfo.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE |
-                             BIF_EDITBOX | BIF_VALIDATE;
+    void showDeviceMenu_(
+        const std::vector<GuiDeviceOption>& devices,
+        const std::string& selectedId,
+        const RECT& anchor,
+        const DeviceFn& callback) {
+        if (!hwnd_ || devices.empty() || !callback)
+            return;
 
-        const HRESULT comResult =
-            CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-        const bool uninitializeCom = SUCCEEDED(comResult);
-        PIDLIST_ABSOLUTE selected = nullptr;
-        if (SUCCEEDED(comResult) || comResult == RPC_E_CHANGED_MODE)
-            selected = SHBrowseForFolderW(&browseInfo);
+        HMENU menu = CreatePopupMenu();
+        if (!menu)
+            return;
 
-        if (selected) {
-            wchar_t path[MAX_PATH]{};
-            if (SHGetPathFromIDListW(selected, path)) {
-                const int required = WideCharToMultiByte(
-                    CP_UTF8, WC_ERR_INVALID_CHARS, path, -1,
-                    nullptr, 0, nullptr, nullptr);
-                if (required > 1) {
-                    std::string utf8(static_cast<size_t>(required), '\0');
-                    const int written = WideCharToMultiByte(
-                        CP_UTF8, WC_ERR_INVALID_CHARS, path, -1,
-                        utf8.data(), required, nullptr, nullptr);
-                    if (written == required) {
-                        utf8.resize(static_cast<size_t>(required - 1));
-                        component_->measurement().libraryPath = std::move(utf8);
-                        component_->measurement().statusMessage =
-                            "Selected sample library folder.";
-                        component_->statusText = "Library folder selected.";
-                    }
-                }
-            }
-            CoTaskMemFree(selected);
+        for (size_t i = 0; i < devices.size(); ++i) {
+            const auto& item = devices[i];
+            const UINT flags = MF_STRING |
+                (item.id == selectedId ? MF_CHECKED : 0);
+            const std::wstring label = toWide(item.name);
+            AppendMenuW(menu, flags, static_cast<UINT_PTR>(i + 1),
+                        label.empty() ? L"(Unnamed device)" : label.c_str());
         }
-        if (uninitializeCom) CoUninitialize();
+
+        POINT point{anchor.left, anchor.bottom};
+        ClientToScreen(hwnd_, &point);
+        const UINT command = TrackPopupMenu(
+            menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+            point.x, point.y, 0, hwnd_, nullptr);
+        DestroyMenu(menu);
+
+        if (command == 0 || command > devices.size())
+            return;
+        callback(devices[static_cast<size_t>(command - 1)].id);
+    }
+
+    static std::wstring utf8ToWide_(const std::string& value) {
+        if (value.empty()) return {};
+        const int required = MultiByteToWideChar(
+            CP_UTF8, MB_ERR_INVALID_CHARS, value.c_str(), -1, nullptr, 0);
+        if (required <= 1) return {};
+        std::wstring result(static_cast<size_t>(required), L'\0');
+        const int written = MultiByteToWideChar(
+            CP_UTF8, MB_ERR_INVALID_CHARS, value.c_str(), -1,
+            result.data(), required);
+        if (written != required) return {};
+        result.resize(static_cast<size_t>(required - 1));
+        return result;
+    }
+
+    static std::string widePathToUtf8_(const wchar_t* path) {
+        if (!path || !*path)
+            return {};
+        const int required = WideCharToMultiByte(
+            CP_UTF8, WC_ERR_INVALID_CHARS, path, -1,
+            nullptr, 0, nullptr, nullptr);
+        if (required <= 1)
+            return {};
+        std::string utf8(static_cast<size_t>(required), '\0');
+        const int written = WideCharToMultiByte(
+            CP_UTF8, WC_ERR_INVALID_CHARS, path, -1,
+            utf8.data(), required, nullptr, nullptr);
+        if (written != required)
+            return {};
+        utf8.resize(static_cast<size_t>(required - 1));
+        return utf8;
+    }
+
+    void chooseLibraryFolder_() {
+        if (!hwnd_ || !component_)
+            return;
+
+        bool expected = false;
+        const auto active = folderDialogActive_;
+        if (!active->compare_exchange_strong(
+                expected, true, std::memory_order_acq_rel))
+            return;
+
+        component_->measurement().statusMessage =
+            "Opening the Windows folder picker...";
+        component_->statusText = "Choose a sample library folder...";
         requestRedraw();
+
+        const HWND owner = hwnd_;
+        const std::string initialPath = component_->measurement().libraryPath;
+        try {
+            std::thread([owner, active, initialPath]() {
+                auto result = std::make_unique<FolderDialogResult>();
+                const HRESULT comResult =
+                    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+                const bool comReady = SUCCEEDED(comResult);
+                if (!comReady) {
+                    result->error =
+                        "Windows folder picker could not initialize its STA apartment.";
+                } else {
+                    IFileDialog* dialog = nullptr;
+                    HRESULT hr = CoCreateInstance(
+                        CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                        IID_PPV_ARGS(&dialog));
+                    if (SUCCEEDED(hr) && dialog) {
+                        DWORD options = 0;
+                        hr = dialog->GetOptions(&options);
+                        if (SUCCEEDED(hr)) {
+                            hr = dialog->SetOptions(
+                                options | FOS_PICKFOLDERS |
+                                FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST |
+                                FOS_NOCHANGEDIR);
+                        }
+                        if (SUCCEEDED(hr)) {
+                            dialog->SetTitle(
+                                L"Choose a piano sample library folder");
+                            dialog->SetOkButtonLabel(L"Select Folder");
+
+                            if (!initialPath.empty()) {
+                                const std::wstring initialWide =
+                                    utf8ToWide_(initialPath);
+                                IShellItem* initialItem = nullptr;
+                                if (!initialWide.empty() &&
+                                    SUCCEEDED(SHCreateItemFromParsingName(
+                                        initialWide.c_str(), nullptr,
+                                        IID_PPV_ARGS(&initialItem)))) {
+                                    dialog->SetFolder(initialItem);
+                                    initialItem->Release();
+                                }
+                            }
+
+                            hr = dialog->Show(owner);
+                            if (SUCCEEDED(hr)) {
+                                IShellItem* selected = nullptr;
+                                if (SUCCEEDED(dialog->GetResult(&selected)) &&
+                                    selected) {
+                                    PWSTR path = nullptr;
+                                    if (SUCCEEDED(selected->GetDisplayName(
+                                            SIGDN_FILESYSPATH, &path))) {
+                                        result->path =
+                                            widePathToUtf8_(path);
+                                        CoTaskMemFree(path);
+                                    }
+                                    selected->Release();
+                                }
+                            } else if (hr != HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+                                result->error =
+                                    "Windows could not display the folder picker.";
+                            }
+                        } else {
+                            result->error =
+                                "Windows could not configure the folder picker.";
+                        }
+                        dialog->Release();
+                    } else {
+                        result->error =
+                            "Windows folder picker service is unavailable.";
+                    }
+                    CoUninitialize();
+                }
+
+                active->store(false, std::memory_order_release);
+                auto* payload = result.release();
+                if (!PostMessageW(owner, kFolderDialogResultMessage, 0,
+                                  reinterpret_cast<LPARAM>(payload))) {
+                    delete payload;
+                }
+            }).detach();
+        } catch (...) {
+            active->store(false, std::memory_order_release);
+            component_->measurement().statusMessage =
+                "Could not start the Windows folder picker.";
+            component_->statusText = "Folder selection failed.";
+            requestRedraw();
+        }
     }
 
     HWND hwnd_ = nullptr;
@@ -1119,8 +1457,13 @@ private:
     RECT octaveUpButton_{};
     RECT folderButton_{};
     RECT measureButton_{};
-    std::array<RECT, 3> tabRects_{};
+    std::array<RECT, 4> tabRects_{};
+    RECT audioDeviceButton_{};
+    RECT midiDeviceButton_{};
+    std::array<RECT, 4> polyphonyPresetButtons_{};
     std::array<bool, 128> keyboardHeldNotes_{};
+    std::shared_ptr<std::atomic<bool>> folderDialogActive_ =
+        std::make_shared<std::atomic<bool>>(false);
     std::vector<Hit> paramHitRects_;
     std::vector<Hit> keyHitRects_;
 
@@ -1129,6 +1472,8 @@ private:
     SustainFn sustainCb_;
     MeasureFn measureCb_;
     CancelMeasureFn cancelMeasureCb_;
+    DeviceFn audioDeviceCb_;
+    DeviceFn midiDeviceCb_;
 };
 
 } // namespace sfs

@@ -32,6 +32,12 @@ struct GuiMeter {
     float peakR = 0.0f;
 };
 
+struct GuiDeviceOption {
+    std::string id;
+    std::string name;
+    bool isDefault = false;
+};
+
 struct GuiKeyboardState {
     std::array<bool, 128> noteOn{};
     std::array<float, 128> velocity{};
@@ -158,6 +164,10 @@ public:
     std::string statusText = "Ready";
     std::string audioDeviceName = "Default";
     std::string midiDeviceName = "Virtual";
+    std::vector<GuiDeviceOption> audioDeviceChoices;
+    std::vector<GuiDeviceOption> midiDeviceChoices;
+    std::string selectedAudioDeviceId = "default";
+    std::string selectedMidiDeviceId = "virtual";
     int activeVoices = 0;
     float cpuUsage = 0.0f;
     int polyphonySetting = 128;

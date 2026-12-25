@@ -92,14 +92,15 @@ add_library(sfs_gui INTERFACE)
 target_include_directories(sfs_gui INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
 if(SFS_BUILD_STANDALONE)
-    add_executable(SampleFreeSynth_Standalone
+    add_executable(SampleFreeSynth_Standalone WIN32
         src/Standalone/main.cpp
         src/Standalone/StandaloneApp.hpp
         src/Standalone/StandaloneApp.cpp)
     target_link_libraries(SampleFreeSynth_Standalone
         PRIVATE sfs_audio sfs_voice sfs_synthesis sfs_measurement sfs_dsp sfs_core sfs_gui)
     if(WIN32)
-        target_link_libraries(SampleFreeSynth_Standalone PRIVATE user32 gdi32 shell32 ole32)
+        target_link_libraries(SampleFreeSynth_Standalone PRIVATE
+            user32 gdi32 shell32 ole32 uuid)
     endif()
 endif()
 
