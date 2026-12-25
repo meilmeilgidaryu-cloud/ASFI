@@ -61,6 +61,7 @@ public:
         key.attackTime = result.attackTime;
         key.attackDelaySeconds = result.onsetDelaySeconds;
         key.frequencyBandDecayRates = result.frequencyBandDecayRates;
+        key.bodyModes = result.resonanceModes;
         key.confidence = result.confidence;
         key.releaseTime = 0.08f + 0.05f * (1.0f - static_cast<float>(midiNote - 21) / 87.0f);
         key.keyOffNoiseGain = 0.03f + 0.02f * result.percussiveEnergy;
@@ -319,6 +320,7 @@ public:
                         tonal.attackDelaySeconds = analysis.onsetDelaySeconds;
                         tonal.frequencyBandDecayRates =
                             analysis.frequencyBandDecayRates;
+                        tonal.bodyModes = analysis.resonanceModes;
                         eventAudio.applyStereoFeatures(tonal);
                         tonal.confidence = analysis.confidence;
                         if (sample.midiNote < 30) tonal.numStrings = 1;
@@ -420,9 +422,56 @@ public:
         std::map<int, std::map<MicSlot, KeyProfile>> bestPerNoteMic;
         std::map<int, std::map<MicSlot, float>> scorePer;
         std::map<int, std::map<MicSlot, int>> layerCount;
+        struct ResonanceObservation {
+            ModalResonatorParams mode;
+            uint32_t observations = 0;
+        };
+        std::vector<ResonanceObservation> resonanceObservations;
+        std::array<double, kNumKeys> stereoPositionSums{};
+        std::array<double, kNumKeys> stereoWidthSums{};
+        std::array<uint32_t, kNumKeys> stereoCounts{};
+        double totalStereoWidth = 0.0;
+        uint32_t totalStereoCount = 0;
 
         for (auto& r : results) {
             if (!r.ok) continue;
+
+            const int stereoKeyIndex = r.midiNote - p.lowestMidiNote;
+            if (r.key.hasStereoMeasurement &&
+                stereoKeyIndex >= 0 && stereoKeyIndex < p.numKeys) {
+                stereoPositionSums[static_cast<size_t>(stereoKeyIndex)] +=
+                    r.key.stereoPosition;
+                stereoWidthSums[static_cast<size_t>(stereoKeyIndex)] +=
+                    r.key.stereoWidth;
+                ++stereoCounts[static_cast<size_t>(stereoKeyIndex)];
+                totalStereoWidth += r.key.stereoWidth;
+                ++totalStereoCount;
+            }
+
+            for (const auto& mode : r.key.bodyModes) {
+                auto found = std::find_if(
+                    resonanceObservations.begin(), resonanceObservations.end(),
+                    [&](const ResonanceObservation& observation) {
+                        return std::abs(observation.mode.frequency - mode.frequency) /
+                            std::max(observation.mode.frequency, 1.0f) < 0.035f;
+                    });
+                if (found == resonanceObservations.end()) {
+                    if (resonanceObservations.size() < 64)
+                        resonanceObservations.push_back({mode, 1});
+                } else {
+                    const float count = static_cast<float>(found->observations);
+                    const float nextCount = count + 1.0f;
+                    found->mode.frequency =
+                        (found->mode.frequency * count + mode.frequency) / nextCount;
+                    found->mode.gain =
+                        (found->mode.gain * count + mode.gain) / nextCount;
+                    found->mode.q =
+                        (found->mode.q * count + mode.q) / nextCount;
+                    found->mode.decay =
+                        (found->mode.decay * count + mode.decay) / nextCount;
+                    ++found->observations;
+                }
+            }
 
             // Preserve each measured take at its actual MIDI velocity instead
             // of reducing all layers/takes to the legacy per-key summary.
@@ -519,6 +568,35 @@ public:
             throw std::runtime_error(
                 "The selected library was scanned, but no valid note analyses could be produced.");
         }
+        // Only promote resonances seen in multiple independent note/take
+        // analyses to the instrument-level soundboard model.
+        std::sort(resonanceObservations.begin(), resonanceObservations.end(),
+            [](const ResonanceObservation& a, const ResonanceObservation& b) {
+                if (a.observations != b.observations)
+                    return a.observations > b.observations;
+                return a.mode.gain > b.mode.gain;
+            });
+        for (const auto& observation : resonanceObservations) {
+            if (observation.observations < 2 || p.soundboardModes.size() >= 16)
+                continue;
+            p.soundboardModes.push_back(observation.mode);
+        }
+
+        for (int i = 0; i < p.numKeys; ++i) {
+            const size_t index = static_cast<size_t>(i);
+            if (stereoCounts[index] == 0)
+                continue;
+            const double count = static_cast<double>(stereoCounts[index]);
+            p.keys[index].stereoPosition =
+                static_cast<float>(stereoPositionSums[index] / count);
+            p.keys[index].stereoWidth =
+                static_cast<float>(stereoWidthSums[index] / count);
+            p.keys[index].hasStereoMeasurement = true;
+        }
+        if (totalStereoCount > 0)
+            p.stereoWidth = static_cast<float>(
+                totalStereoWidth / static_cast<double>(totalStereoCount));
+
         p.overallConfidence = confSum / static_cast<float>(confCount);
         size_t retainedTakeCount = 0;
         for (auto& keyTakes : p.velocityTakes) {
