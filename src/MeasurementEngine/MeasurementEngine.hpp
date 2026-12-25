@@ -352,9 +352,12 @@ public:
             descriptor.name = identity;
             if (descriptor.microphoneType.empty())
                 descriptor.microphoneType = sample.micType;
-            if (descriptor.position.empty())
-                descriptor.position = !sample.micPositionName.empty()
-                    ? sample.micPositionName : micSlotName(slot);
+            if (descriptor.position.empty()) {
+                if (!sample.micPositionName.empty())
+                    descriptor.position = sample.micPositionName;
+                else if (sample.mic != KontaktMicPosition::Unknown)
+                    descriptor.position = micSlotName(slot);
+            }
             if (descriptor.orientation.empty())
                 descriptor.orientation = sample.micOrientation;
             if (descriptor.distanceMeters <= 0.0f &&
