@@ -220,6 +220,7 @@ public:
         }
         std::sort(files.begin(), files.end());
         return files;
-    }};
+    }
+};
 
 } // namespace sfs
