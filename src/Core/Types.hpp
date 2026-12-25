@@ -150,8 +150,6 @@ struct VelocityTakeProfile {
     int velocityMin = 1;
     int velocityMax = 127;
     int roundRobinIndex = 0;
-    int micSlot = 0;
-    bool velocityRangeKnown = false;
     int groupId = 0;
     std::string takeId;
     std::string samplePath;
