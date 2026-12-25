@@ -298,7 +298,23 @@ private:
             if (std::regex_search(name, m, re))
                 ref.roundRobin = std::stoi(m[1].str());
         }
-        ref.takeId = name + "#rr" + std::to_string(ref.roundRobin);
+        {
+            static const std::regex groupRegex(
+                R"((?:group|grp)[_\-]?(\d{1,3}))", std::regex::icase);
+            std::smatch groupMatch;
+            if (std::regex_search(name, groupMatch, groupRegex)) {
+                try {
+                    ref.groupId = std::clamp(
+                        std::stoi(groupMatch[1].str()), 0, 999);
+                } catch (...) {
+                    ref.groupId = 0;
+                }
+            }
+        }
+        ref.takeId = name + "#group" + std::to_string(ref.groupId) +
+            "#rr" + std::to_string(ref.roundRobin) + "#vel" +
+            std::to_string(ref.midiVelocityMin) + "-" +
+            std::to_string(ref.midiVelocityMax);
 
         // ---- Event articulation ----
 
