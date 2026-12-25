@@ -38,9 +38,23 @@ private:
     HRESULT result_;
 };
 
-class MediaFoundationLifetime final {
+class MediaFoundationRuntime final {
 public:
-    ~MediaFoundationLifetime() { MFShutdown(); }
+    static HRESULT ensureStarted() noexcept {
+        static MediaFoundationRuntime runtime;
+        return runtime.result_;
+    }
+
+    ~MediaFoundationRuntime() {
+        if (SUCCEEDED(result_))
+            MFShutdown();
+    }
+
+private:
+    MediaFoundationRuntime() noexcept
+        : result_(MFStartup(MF_VERSION, MFSTARTUP_LITE)) {}
+
+    HRESULT result_;
 };
 
 std::string hresultText(const char* operation, HRESULT result) {
@@ -86,12 +100,11 @@ WavData loadMediaFoundationAudio(const std::string& path) {
         return audio;
     }
 
-    const HRESULT startupResult = MFStartup(MF_VERSION, MFSTARTUP_LITE);
+    const HRESULT startupResult = MediaFoundationRuntime::ensureStarted();
     if (FAILED(startupResult)) {
         audio.error = hresultText("Media Foundation startup", startupResult);
         return audio;
     }
-    const MediaFoundationLifetime mfLifetime;
 
     try {
         const std::wstring widePath = std::filesystem::u8path(path).wstring();
