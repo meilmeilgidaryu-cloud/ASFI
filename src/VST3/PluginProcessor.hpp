@@ -147,6 +147,8 @@ public:
     }
 
     void setParameter(int index, float value) {
+        if (!std::isfinite(value))
+            return;
         value = clamp(value, 0.0f, 1.0f);
         switch (index) {
             case kMasterVolume:
@@ -192,6 +194,9 @@ public:
         if (data && size >= sizeof(float) * 4) {
             float params[4]{};
             std::memcpy(params, data, sizeof(params));
+            for (float value : params)
+                if (!std::isfinite(value))
+                    return;
             setParameter(kMasterVolume, params[0]);
             setParameter(kBrightness, params[1]);
             setParameter(kReverb, params[2]);
