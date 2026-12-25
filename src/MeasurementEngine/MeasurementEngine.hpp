@@ -14,6 +14,7 @@
 #include <atomic>
 #include <map>
 #include <set>
+#include <stdexcept>
 
 namespace sfs {
 
@@ -33,8 +34,11 @@ public:
     using ProgressCallback = std::function<void(float, const std::string&, int)>;
 
     void setProgressCallback(ProgressCallback cb) { progressCb_ = std::move(cb); }
-    void requestCancel() { cancel_.store(true); }
-    void resetCancel() { cancel_.store(false); }
+    void requestCancel() { cancel_.store(true, std::memory_order_release); }
+    void resetCancel() { cancel_.store(false, std::memory_order_release); }
+    bool cancellationRequested() const noexcept {
+        return cancel_.load(std::memory_order_acquire);
+    }
     std::string lastReport() const { return lastReport_; }
 
     KeyProfile analyzeNote(const float* samples, size_t numSamples,
@@ -125,10 +129,14 @@ public:
         std::vector<KontaktSampleRef> allSamples;
         auto sfzFiles = SfzParser::findSfzFiles(directory);
         for (const auto& sfz : sfzFiles) {
+            if (cancellationRequested())
+                throw std::runtime_error("Measurement cancelled");
             auto regions = SfzParser::parse(sfz, directory);
             allSamples.insert(allSamples.end(), regions.begin(), regions.end());
             report("SFZ " + sfz + " → " + std::to_string(regions.size()));
         }
+        if (cancellationRequested())
+            throw std::runtime_error("Measurement cancelled");
         auto named = KontaktMapper::scanLibrary(directory);
         report("Filename scan → " + std::to_string(named.size()));
         if (allSamples.empty()) allSamples = named;
@@ -139,13 +147,16 @@ public:
                 if (!have.count(s.path)) allSamples.push_back(s);
         }
         if (allSamples.empty()) {
-            report("No samples");
-            return createDefaultPianoProfile();
+            report("No usable WAV or SFZ regions found");
+            throw std::runtime_error(
+                "No usable WAV samples or SFZ regions were found in the selected library.");
         }
 
         // Separate noise / release / pedal dedicated samples
         std::vector<KontaktSampleRef> noiseRefs, releaseRefs, pedalRefs, hammerNoiseRefs;
         for (const auto& s : allSamples) {
+            if (cancellationRequested())
+                throw std::runtime_error("Measurement cancelled");
             if (s.articulation == KontaktArticulation::Noise) {
                 std::string low = s.rawName;
                 for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -188,6 +199,8 @@ public:
         // map: midi -> micSlot -> samples
         std::map<int, std::map<MicSlot, std::vector<KontaktSampleRef>>> byNoteMic;
         for (const auto& s : allSamples) {
+            if (cancellationRequested())
+                throw std::runtime_error("Measurement cancelled");
             if (s.midiNote < 21 || s.midiNote > 108) continue;
             if (s.articulation == KontaktArticulation::Noise) continue;
             if (s.articulation == KontaktArticulation::Release) continue;
@@ -215,8 +228,9 @@ public:
             }
         }
         if (jobs.empty()) {
-            report("No analysis jobs");
-            return createDefaultPianoProfile();
+            report("No playable sustain samples with valid MIDI mappings");
+            throw std::runtime_error(
+                "No playable sustain samples with valid MIDI note mappings were found.");
         }
 
         report("Parallel jobs: " + std::to_string(jobs.size()));
@@ -225,6 +239,10 @@ public:
             [this](float frac, const std::string& msg) {
                 if (progressCb_) progressCb_(0.05f + 0.9f * frac, msg, 0);
             });
+        if (cancellationRequested()) {
+            report("Measurement cancelled by user");
+            throw std::runtime_error("Measurement cancelled");
+        }
 
         // Aggregate: best score per (midi, mic), then blend mics into primary keys
         // map key: midi * 10 + micSlot
@@ -303,7 +321,12 @@ public:
             }
         }
 
-        if (confCount > 0) p.overallConfidence = confSum / confCount;
+        if (confCount == 0) {
+            report("No audio samples produced a valid pitch/partial analysis");
+            throw std::runtime_error(
+                "The selected library was scanned, but no valid note analyses could be produced.");
+        }
+        p.overallConfidence = confSum / static_cast<float>(confCount);
 
         // Auto default blend based on which mics exist
         bool hasClose = false, hasRoom = false, hasPlayer = false, hasAmb = false;
@@ -332,6 +355,8 @@ public:
                std::to_string(hasPlayer) + "/" + std::to_string(hasRoom) + "/" +
                std::to_string(hasAmb) +
                " learnedNoise=" + std::to_string(p.hasLearnedNoise));
+        if (cancellationRequested())
+            throw std::runtime_error("Measurement cancelled");
         if (progressCb_) progressCb_(1.0f, "Done – multi-mic profile", confCount);
         return p;
     }
