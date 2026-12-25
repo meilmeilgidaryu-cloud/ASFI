@@ -24,7 +24,13 @@ public:
 
     void prepare(float sampleRate, size_t maxVoices = kDefaultPolyphony) {
         sampleRate_ = sampleRate;
-        maxVoices_ = std::min(maxVoices, kMaxPolyphony);
+        maxVoices_ = std::max<size_t>(1, std::min(maxVoices, kMaxPolyphony));
+
+        // Each voice contains sizeable resonator/filter state. Keep this
+        // fixed-capacity storage on the heap rather than inflating the
+        // VoiceManager stack footprint (the default Windows stack is small).
+        voices_ = std::make_unique<Voice[]>(kMaxPolyphony);
+        voiceKeys_ = std::make_unique<KeyProfile[]>(kMaxPolyphony);
         for (size_t i = 0; i < maxVoices_; ++i)
             voices_[i].prepare(sampleRate);
         sympathetic_.prepare(sampleRate);
@@ -56,7 +62,17 @@ public:
     MicBlendSettings micBlend() const { return micBlend_; }
 
     void setMaxVoices(size_t n) {
-        maxVoices_ = std::min(n, kMaxPolyphony);
+        const size_t requested = std::max<size_t>(1, std::min(n, kMaxPolyphony));
+        if (voices_) {
+            if (requested < maxVoices_) {
+                for (size_t i = requested; i < maxVoices_; ++i)
+                    voices_[i].forceOff();
+            } else {
+                for (size_t i = maxVoices_; i < requested; ++i)
+                    voices_[i].prepare(sampleRate_);
+            }
+        }
+        maxVoices_ = requested;
         ensureRenderer_();
     }
     size_t maxVoices() const noexcept { return maxVoices_; }
@@ -239,8 +255,8 @@ private:
         sympathetic_.updateOpenStrings(freqs, profile_->pedal.sympatheticGain);
     }
 
-    std::array<Voice, kMaxPolyphony> voices_{};
-    std::array<KeyProfile, kMaxPolyphony> voiceKeys_{};
+    std::unique_ptr<Voice[]> voices_;
+    std::unique_ptr<KeyProfile[]> voiceKeys_;
     SympatheticResonance sympathetic_;
     const InstrumentProfile* profile_ = nullptr;
     MicBlendSettings micBlend_{};
