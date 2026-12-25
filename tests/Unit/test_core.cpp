@@ -12,6 +12,7 @@
 #include "MIDI/MidiHandler.hpp"
 #include "Audio/WasapiDevice.hpp"
 #include "VST3/PluginProcessor.hpp"
+#include <algorithm>
 #include <iostream>
 #include <cmath>
 #include <cassert>
