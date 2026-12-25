@@ -25,6 +25,7 @@ struct ParallelNoteJob {
     int roundRobinIndex = 0;
     int groupId = 0;
     bool velocityRangeKnown = false;
+    float explicitMicDelayMs = 0.0f;
     std::string takeId;
     std::string micName;
 };
@@ -115,6 +116,7 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
                             take.stereoWidth = analysis.stereoWidth;
                             take.interChannelDelayMs = analysis.interChannelDelayMs;
                             take.channelCorrelation = analysis.channelCorrelation;
+                            take.explicitMicDelayMs = jobs[i].explicitMicDelayMs;
                             take.bandDecayRates = analysis.bandDecayRates;
                             take.spectralBandEnergy = analysis.spectralBandEnergy;
                             take.partials = result.key.partials;
