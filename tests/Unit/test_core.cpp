@@ -367,10 +367,10 @@ int main() {
     assert(std::abs(stereoWav.samples[0]) < 1e-7f);
     assert(std::abs(stereoWav.samples[1] + 1.0f / 65536.0f) < 1e-7f);
     assert(stereoWav.hasStereoChannels);
-    assert(stereoWav.leftSamples.size() == 2);
-    assert(stereoWav.rightSamples.size() == 2);
-    assert(std::abs(stereoWav.leftSamples[0] - 0.5f) < 1e-6f);
-    assert(std::abs(stereoWav.rightSamples[0] + 0.5f) < 1e-6f);
+    assert(stereoWav.stereoLeftEnergy > 0.0);
+    assert(stereoWav.stereoRightEnergy > 0.0);
+    assert(stereoWav.stereoMidEnergy < 1.0e-8);
+    assert(stereoWav.stereoSideEnergy > 1.0);
     KeyProfile stereoFeatures;
     stereoWav.applyStereoFeatures(stereoFeatures);
     assert(stereoFeatures.hasStereoMeasurement);
@@ -412,7 +412,8 @@ int main() {
     assert(aiffAudio.sampleRate == 44100);
     assert(aiffAudio.numChannels == 1);
     assert(!aiffAudio.hasStereoChannels);
-    assert(aiffAudio.leftSamples.empty() && aiffAudio.rightSamples.empty());
+    assert(aiffAudio.stereoLeftEnergy == 0.0 &&
+           aiffAudio.stereoRightEnergy == 0.0);
     assert(aiffAudio.bitsPerSample == 16);
     assert(aiffAudio.numFrames == 2);
     assert(std::abs(aiffAudio.samples[0] - 0.5f) < 1e-7f);
