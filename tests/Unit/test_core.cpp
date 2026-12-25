@@ -3,6 +3,7 @@
 #include "Core/InstrumentProfile.hpp"
 #include "DSP/ComplexResonator.hpp"
 #include "MeasurementEngine/InharmonicityEstimator.hpp"
+#include "MeasurementEngine/WavLoader.hpp"
 #include "VoiceManager/VoiceManager.hpp"
 #include "MIDI/MidiHandler.hpp"
 #include "Audio/WasapiDevice.hpp"
@@ -10,6 +11,8 @@
 #include <iostream>
 #include <cmath>
 #include <cassert>
+#include <filesystem>
+#include <fstream>
 
 int main() {
     using namespace sfs;
@@ -19,6 +22,78 @@ int main() {
     assert(p.numKeys == 88);
     assert(p.keys[0].fundamentalHz > 20.0f);
     assert(!p.keys[40].partials.empty());
+
+    // WAV reader: chunk padding, stereo downmix, recursive discovery, and
+    // strict detection of truncated RIFF payloads.
+    auto writeU16Le = [](std::ofstream& out, uint16_t value) {
+        const char bytes[2] = {
+            static_cast<char>(value & 0xffu),
+            static_cast<char>((value >> 8) & 0xffu)
+        };
+        out.write(bytes, sizeof(bytes));
+    };
+    auto writeU32Le = [](std::ofstream& out, uint32_t value) {
+        const char bytes[4] = {
+            static_cast<char>(value & 0xffu),
+            static_cast<char>((value >> 8) & 0xffu),
+            static_cast<char>((value >> 16) & 0xffu),
+            static_cast<char>((value >> 24) & 0xffu)
+        };
+        out.write(bytes, sizeof(bytes));
+    };
+    const auto wavTestDir =
+        std::filesystem::temp_directory_path() / "ASFI-WavLoader-Smoke";
+    std::filesystem::remove_all(wavTestDir);
+    std::filesystem::create_directories(wavTestDir / "nested");
+    const auto wavPath = wavTestDir / "nested" / "stereo-test.wav";
+    {
+        std::ofstream out(wavPath, std::ios::binary);
+        assert(out.good());
+        out.write("RIFF", 4);
+        writeU32Le(out, 54); // WAVE(4) + JUNK(10) + fmt(24) + data(16)
+        out.write("WAVE", 4);
+
+        // Odd-length unknown chunks must consume a RIFF pad byte.
+        out.write("JUNK", 4);
+        writeU32Le(out, 1);
+        out.put(static_cast<char>(0x7f));
+        out.put('\0');
+
+        out.write("fmt ", 4);
+        writeU32Le(out, 16);
+        writeU16Le(out, 1);       // PCM
+        writeU16Le(out, 2);       // stereo
+        writeU32Le(out, 44100);
+        writeU32Le(out, 44100 * 4);
+        writeU16Le(out, 4);
+        writeU16Le(out, 16);
+
+        out.write("data", 4);
+        writeU32Le(out, 8);
+        writeU16Le(out, 16384);   // +0.5
+        writeU16Le(out, static_cast<uint16_t>(-16384)); // -0.5
+        writeU16Le(out, 32767);
+        writeU16Le(out, static_cast<uint16_t>(-32768));
+        assert(out.good());
+    }
+    const WavData stereoWav = WavLoader::load(wavPath.string());
+    assert(stereoWav.valid);
+    assert(stereoWav.sampleRate == 44100);
+    assert(stereoWav.numChannels == 2);
+    assert(stereoWav.numFrames == 2);
+    assert(stereoWav.samples.size() == 2);
+    assert(std::abs(stereoWav.samples[0]) < 1e-7f);
+    assert(std::abs(stereoWav.samples[1] + 1.0f / 65536.0f) < 1e-7f);
+    const auto discoveredWavs = WavLoader::findWavFiles(wavTestDir.string());
+    assert(discoveredWavs.size() == 1);
+
+    const auto truncatedPath = wavTestDir / "truncated.wav";
+    std::filesystem::copy_file(wavPath, truncatedPath);
+    std::filesystem::resize_file(truncatedPath,
+                                 std::filesystem::file_size(truncatedPath) - 1);
+    const WavData truncatedWav = WavLoader::load(truncatedPath.string());
+    assert(!truncatedWav.valid);
+    std::filesystem::remove_all(wavTestDir);
 
     // Resonator stability
     ComplexResonator r;
