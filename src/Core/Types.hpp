@@ -224,7 +224,7 @@ struct KeyVelocityTakes {
         const bool hasExplicitVelocity = std::any_of(
             takes.begin(), takes.end(),
             [](const VelocityTakeProfile& take) {
-                return take.velocityRangeKnown;
+                return take.hasExplicitVelocityMapping;
             });
         if (!hasExplicitVelocity)
             return;
