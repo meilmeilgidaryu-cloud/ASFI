@@ -8,7 +8,9 @@
 #include <mutex>
 
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
 #include <windows.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
@@ -37,6 +39,7 @@ struct AudioSettings {
 };
 
 using AudioCallback = std::function<void(float*, float*, size_t)>;
+using AudioFormatCallback = std::function<void(int sampleRate, int bufferFrames)>;
 
 class WasapiDevice {
 public:
@@ -44,7 +47,8 @@ public:
     ~WasapiDevice() { shutdown(); }
 
     std::vector<AudioDeviceInfo> enumerateDevices();
-    bool initialize(const AudioSettings& settings, AudioCallback callback);
+    bool initialize(const AudioSettings& settings, AudioCallback callback,
+                    AudioFormatCallback formatCallback = {});
     void shutdown();
 
     bool isRunning() const noexcept { return running_.load(); }
@@ -68,6 +72,8 @@ private:
     IAudioRenderClient* renderClient_ = nullptr;
     HANDLE audioThreadHandle_ = nullptr;
     HANDLE stopEvent_ = nullptr;
+    HANDLE bufferEvent_ = nullptr;
+    bool comInitialized_ = false;
     UINT32 bufferFrameCount_ = 0;
     WAVEFORMATEX* mixFormat_ = nullptr;
 #endif
