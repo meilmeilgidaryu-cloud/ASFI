@@ -1,0 +1,66 @@
+name: Import ASFI source archive
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - IMPORT_SOURCE.trigger
+
+permissions:
+  contents: write
+
+concurrency:
+  group: import-asfi-source-main
+  cancel-in-progress: false
+
+jobs:
+  import-source:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Validate and extract approved source archive
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          archive="ASFI-v0.1.0-initialized.zip"
+          test -f "$archive"
+          unzip -t "$archive"
+
+          stage="$(mktemp -d)"
+          trap 'rm -rf "$stage"' EXIT
+          unzip -q "$archive" -d "$stage"
+
+          test -f "$stage/CMakeLists.txt"
+          test -d "$stage/src"
+          test -d "$stage/tests"
+
+          # Replace the repository contents with this archive only.
+          git rm -rf --ignore-unmatch -- .
+          cp -a "$stage/." .
+          rm -f "$archive" IMPORT_SOURCE.trigger
+
+          echo "Extracted source files:"
+          find . -type f -not -path './.git/*' | sort
+
+      - name: Commit clean source tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+
+          if git diff --cached --quiet; then
+            echo "No source changes to commit."
+            exit 0
+          fi
+
+          git commit -m "chore: reset repository to ASFI-v0.1.0-initialized source"
+          git push origin HEAD:main
