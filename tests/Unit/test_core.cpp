@@ -876,7 +876,11 @@ int main() {
     assert(std::abs(serializationLoaded->defaultMicBlend.close - 0.7f) < 1e-6f);
     const auto& savedCloseMicKey =
         serializationLoaded->micKeys[static_cast<size_t>(MicSlot::Close)][39];
-    assert(savedCloseMicKey.partials.size() == 1);
+    assert(savedCloseMicKey.partials.size() ==
+           serializationSource->micKeys[static_cast<size_t>(MicSlot::Close)][39]
+               .partials.size());
+    assert(!savedCloseMicKey.partials.empty());
+    assert(std::abs(savedCloseMicKey.partials.back().amplitude - 0.8f) < 1e-6f);
     assert(savedCloseMicKey.bodyModes.size() == 1);
     assert(std::abs(savedCloseMicKey.bodyModes[0].frequency - 2400.0f) < 1e-6f);
     assert(serializationLoaded->keyVelocityTakes[39].takes[0].bodyModes.size() == 1);
