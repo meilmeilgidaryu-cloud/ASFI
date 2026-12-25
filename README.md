@@ -89,9 +89,14 @@ before the audio thread starts.
 The Windows measurement input decodes RIFF/WAVE PCM (8/16/24/32-bit) and IEEE float
 (32/64-bit), WAVE_FORMAT_EXTENSIBLE PCM/float with speaker-mask-aware mono fold-down,
 RF64 files with a ds64 size chunk, big-endian RIFX PCM/float, AIFF/AIFC PCM and float,
-and FLAC. Audio discovery accepts .wav, .wave, .rf64, .aif, .aiff, .aifc, and .flac
-extensions case-insensitively. FLAC decoding uses the pinned single-header dr_flac
-implementation under its included Unlicense/MIT-0 terms.
+and FLAC. When a file uses a codec outside the native decoders, a Windows
+Media Foundation Source Reader fallback requests 32-bit float audio and supports
+formats exposed by the installed Windows codecs, including common MP3, AAC/M4A,
+WMA, and compressed-WAV streams. This compressed-format support is dependent on
+the Windows edition and installed media codecs. Audio discovery accepts .wav,
+.wave, .rf64, .aif, .aiff, .aifc, .flac, .mp3, .m4a, .aac, .wma, and .mp4
+extensions case-insensitively. FLAC decoding uses the pinned single-header
+dr_flac implementation under its included Unlicense/MIT-0 terms.
 
 The SFZ measurement mapper accepts multiple opcodes and section tags on one line,
 quoted sample paths containing spaces, and inherited `<control>`, `<global>`, and `<group>`
