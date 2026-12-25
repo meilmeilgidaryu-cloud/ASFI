@@ -140,7 +140,10 @@ public:
                     }
 
                     const uint16_t extensionSize = readU16(extension.data());
-                    validBits = readU16(extension.data() + 2);
+                    const uint16_t advertisedValidBits =
+                        readU16(extension.data() + 2);
+                    validBits = advertisedValidBits == 0
+                        ? containerBits : advertisedValidBits;
                     static constexpr uint8_t guidTail[12] = {
                         0x00, 0x00, 0x10, 0x00, 0x80, 0x00,
                         0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71
