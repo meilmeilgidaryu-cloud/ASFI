@@ -13,6 +13,10 @@ public:
         noise_ = PinkNoise(0xC0FFEEu);
     }
 
+    void setHammerGainScale(float gain) noexcept {
+        hammerGainScale_ = clamp(gain, 0.0f, 3.0f);
+    }
+
     void setHammerStats(const NoiseStatistics& ns) {
         hammerEnergy_ = std::max(ns.energy, 0.0f);
         hammerDecay_ = ns.decayRate > 0.1f ? ns.decayRate : 40.0f;
@@ -47,7 +51,7 @@ public:
     float process() noexcept {
         float out = 0.0f;
         if (keyOnEnv_ > 1e-5f) {
-            out += noise_.process() * keyOnEnv_;
+            out += noise_.process() * keyOnEnv_ * hammerGainScale_;
             keyOnEnv_ *= keyOnDecay_;
         }
         if (keyOffEnv_ > 1e-5f) {
@@ -74,6 +78,7 @@ private:
     float hammerEnergy_ = 0.0f, hammerDecay_ = 40.0f;
     float keyOffEnergy_ = 0.0f, keyOffDecayRate_ = 25.0f;
     float pedalEnergy_ = 0.0f, pedalDecayRate_ = 15.0f;
+    float hammerGainScale_ = 1.0f;
 };
 
 } // namespace sfs
