@@ -40,6 +40,7 @@ int main() {
     // Media Foundation is initialized on the test's main thread and
     // explicitly shut down after decoder fallback checks.
     const bool mediaFoundationAvailable = initializeMediaFoundation();
+    reportTestStage("media foundation initialized");
 
     // Profile
     // InstrumentProfile owns hundreds of vector-bearing key records. Keep
@@ -48,6 +49,7 @@ int main() {
     auto profileStorage =
         std::make_unique<InstrumentProfile>(createDefaultPianoProfile());
     auto& p = *profileStorage;
+    reportTestStage("default profile created");
     assert(p.numKeys == 88);
     assert(p.keys[0].fundamentalHz > 20.0f);
     assert(!p.keys[40].partials.empty());
