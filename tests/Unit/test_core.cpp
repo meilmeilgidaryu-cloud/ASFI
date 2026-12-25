@@ -141,8 +141,52 @@ int main() {
     assert(aiffAudio.numFrames == 2);
     assert(std::abs(aiffAudio.samples[0] - 0.5f) < 1e-7f);
     assert(std::abs(aiffAudio.samples[1] + 0.5f) < 1e-7f);
+
+    // AIFC fl32 is big-endian IEEE float. Its Pascal compression name is
+    // included and the odd COMM chunk size must be correctly padded.
+    const auto aifcPath = wavTestDir / "nested" / "float-test.aif";
+    {
+        std::ofstream out(aifcPath, std::ios::binary);
+        assert(out.good());
+        out.write("FORM", 4);
+        writeBEU32(out, 60); // AIFC type + padded COMM(32) + SSND(24)
+        out.write("AIFC", 4);
+        out.write("COMM", 4);
+        writeBEU32(out, 23); // 18-byte base + 4-byte compression + empty PString
+        writeBEU16(out, 1);
+        writeBEU32(out, 2);
+        writeBEU16(out, 32);
+        writeBEU16(out, 0x400e);
+        const uint8_t floatRateMantissa[8] = {
+            0xac, 0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+        };
+        out.write(reinterpret_cast<const char*>(floatRateMantissa),
+                  sizeof(floatRateMantissa));
+        out.write("fl32", 4);
+        out.put('\0'); // Empty compression-name Pascal string
+        out.put('\0'); // Odd COMM chunk pad byte
+        out.write("SSND", 4);
+        writeBEU32(out, 16);
+        writeBEU32(out, 0);
+        writeBEU32(out, 0);
+        const uint8_t floatSamples[8] = {
+            0x3f, 0x00, 0x00, 0x00, // +0.5f
+            0xbf, 0x00, 0x00, 0x00  // -0.5f
+        };
+        out.write(reinterpret_cast<const char*>(floatSamples),
+                  sizeof(floatSamples));
+        assert(out.good());
+    }
+    const WavData aifcAudio = WavLoader::load(aifcPath.string());
+    assert(aifcAudio.valid);
+    assert(aifcAudio.sampleRate == 44100);
+    assert(aifcAudio.bitsPerSample == 32);
+    assert(aifcAudio.numFrames == 2);
+    assert(std::abs(aifcAudio.samples[0] - 0.5f) < 1e-7f);
+    assert(std::abs(aifcAudio.samples[1] + 0.5f) < 1e-7f);
+
     const auto discoveredAudio = WavLoader::findAudioFiles(wavTestDir.string());
-    assert(discoveredAudio.size() == 2);
+    assert(discoveredAudio.size() == 5);
 
     const auto truncatedPath = wavTestDir / "truncated.wav";
     std::filesystem::copy_file(wavPath, truncatedPath);
