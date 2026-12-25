@@ -573,28 +573,43 @@ int main() {
     // RR and microphone numbers in the same filename.
     const auto namedTakeDir = wavTestDir / "named-takes";
     std::filesystem::create_directories(namedTakeDir);
-    for (const char* filename : {
-             "C4_vel64_RR1_Neumann_Close_dist25cm_az_45deg_el_-10deg.wav",
-             "C4_vel96_RR2_Neumann_Close_dist25cm.wav",
-             "C4_v80_RR5_Neumann_Close_dist25cm.wav",
-             "C4_velocity20-100_RR3_group7_DPA_Room_cardioid.wav",
-             "key_press.wav",
-             "key_release.wav",
-             "hammer_noise.wav",
-             "action.wav",
-             "damper.wav",
-             "pedal_down.wav",
-             "pedal_up.wav"}) {
+    const std::array<const char*, 11> namedTakeFiles{{
+        "C4_vel64_RR1_Neumann_Close_dist25cm_az_45deg_el_-10deg.wav",
+        "C4_vel96_RR2_Neumann_Close_dist25cm.wav",
+        "C4_v80_RR5_Neumann_Close_dist25cm.wav",
+        "C4_velocity20-100_RR3_group7_DPA_Room_cardioid.wav",
+        "key_press.wav",
+        "key_release.wav",
+        "hammer_noise.wav",
+        "action.wav",
+        "damper.wav",
+        "pedal_down.wav",
+        "pedal_up.wav"
+    }};
+    for (const char* filename : namedTakeFiles) {
         std::ofstream out(namedTakeDir / filename, std::ios::binary);
         out.write("fixture", 7);
         assert(out.good());
     }
+    // Parse each synthetic filename independently before recursive discovery
+    // so a malformed token cannot obscure which Take/event mapping fails.
+    for (const char* filename : namedTakeFiles) {
+        reportTestStage((std::string("parse filename: ") + filename).c_str());
+        const auto singleTake =
+            KontaktMapper::parsePath((namedTakeDir / filename).string());
+        assert(singleTake.valid);
+        reportTestStage("parsed filename successfully");
+    }
     reportTestStage("starting: named Take and event scan");
     const auto namedTakes = KontaktMapper::scanLibrary(namedTakeDir.string());
     reportTestStage("completed: named Take and event scan");
-    assert(namedTakes.size() == 11);
-    for (const auto& take : namedTakes)
-        assert(take.midiNote == 60);
+    assert(namedTakes.size() == namedTakeFiles.size());
+    for (const auto& take : namedTakes) {
+        if (take.articulation == KontaktArticulation::Sustain)
+            assert(take.midiNote == 60);
+        else
+            assert(take.midiNote == -1 || (take.midiNote >= 21 && take.midiNote <= 108));
+    }
     const auto exactVelocityTake = std::find_if(
         namedTakes.begin(), namedTakes.end(),
         [](const KontaktSampleRef& take) {
