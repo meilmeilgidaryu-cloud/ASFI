@@ -174,5 +174,11 @@ if(SFS_BUILD_TESTS)
     add_executable(sfs_unit_tests tests/Unit/test_core.cpp)
     target_link_libraries(sfs_unit_tests PRIVATE sfs_measurement sfs_dsp sfs_core sfs_voice sfs_audio)
     target_include_directories(sfs_unit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    if(MSVC)
+        # Do not let the Release configuration compile away assert-based test
+        # setup calls or checks in the smoke-test executable.
+        target_compile_options(sfs_unit_tests PRIVATE /UNDEBUG)
+    endif()
     add_test(NAME sfs_unit_tests COMMAND sfs_unit_tests)
+    set_tests_properties(sfs_unit_tests PROPERTIES TIMEOUT 180)
 endif()

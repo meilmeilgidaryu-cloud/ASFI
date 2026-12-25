@@ -77,7 +77,13 @@ public:
     }
 
     void setPedalAmount(float amount) noexcept { // 0..1
-        pedal_ = clamp(amount, 0.0f, 1.0f);
+        const float nextAmount = clamp(amount, 0.0f, 1.0f);
+        // With the pedal up, process() is muted and the bank does not advance.
+        // Clear its frozen state on release so pressing the pedal later cannot
+        // resurrect an old resonance tail.
+        if (pedal_ >= 0.01f && nextAmount < 0.01f)
+            reset();
+        pedal_ = nextAmount;
     }
 
     // Feed energy from played notes into the sympathetic bank

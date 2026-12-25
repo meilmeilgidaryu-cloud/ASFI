@@ -41,6 +41,10 @@ ctest --preset windows-msvc-release -C Release
 
 See `docs/BUILD.md` and `docs/DEVELOPMENT.md` for details.
 
+The Windows CI distribution includes the matching MSVC 14.x runtime files beside
+the standalone executable and in the VST3 binary directory. Keep these files
+with their binaries when installing or moving the instrument.
+
 ## Development Status
 
 This repository is based on the `ASFI-v0.1.0-initialized.zip` source baseline. The initial

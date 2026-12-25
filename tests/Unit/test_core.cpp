@@ -1,4 +1,9 @@
 // Basic smoke tests – can be expanded with a real framework later
+// Keep assert() active in every configuration: test fixtures intentionally
+// combine setup and validation in assertion expressions.
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include "Core/Types.hpp"
 #include "Core/ParallelRenderer.hpp"
 #include "Core/InstrumentProfile.hpp"
@@ -25,6 +30,11 @@
 
 int main() {
     using namespace sfs;
+
+    auto reportTestStage = [](const char* stage) {
+        std::cerr << "[ASFI test] " << stage << std::endl;
+    };
+    reportTestStage("begin: profile and audio fixtures");
 
     // Profile
     auto p = createDefaultPianoProfile();
@@ -306,6 +316,7 @@ int main() {
     const auto discoveredSfz = SfzParser::findSfzFiles(wavTestDir.string());
     assert(discoveredSfz.size() == 1);
     std::filesystem::remove_all(wavTestDir);
+    reportTestStage("completed: WAV, AIFF, AIFC, FLAC and SFZ fixtures");
 
     // An empty library and silent audio must never be reported as a successful
     // measurement or manufacture a default profile with a false success state.
@@ -395,6 +406,7 @@ int main() {
     assert(rejectedJobs.size() == progressJobs.size());
     assert(progressCallbackCalled);
     assert(progressOnCallerThread);
+    reportTestStage("completed: scan and caller-thread progress");
     for (const auto& job : rejectedJobs)
         assert(!job.ok);
 
@@ -481,6 +493,7 @@ int main() {
         parallelWorkerFailureReported = true;
     }
     assert(parallelWorkerFailureReported);
+    reportTestStage("completed: thread pool and parallel renderer");
 
     std::array<float, 2048> silentSamples{};
     const auto silentAnalysis =
@@ -504,6 +517,7 @@ int main() {
         assert(std::isfinite(s));
     }
     assert(sum > 0.0f);
+    reportTestStage("completed: resonator DSP");
 
     // The waveguide feedback delay must track the played fundamental:
     // 440 Hz repeats after about 109 frames at 48 kHz, while 220 Hz repeats
@@ -555,6 +569,14 @@ int main() {
     sympatheticStateTest.updateOpenStrings(reorderedOpenStrings, 1.0f);
     assert(std::abs(sympatheticStateTest.process()) > 1.0e-8f);
 
+    // Releasing the pedal must clear the frozen bank rather than resurrect
+    // old resonance when the pedal is pressed again.
+    sympatheticStateTest.setPedalAmount(0.0f);
+    sympatheticStateTest.setPedalAmount(1.0f);
+    assert(std::abs(sympatheticStateTest.process()) < 1.0e-8f);
+
+    reportTestStage("completed: waveguide and sympathetic resonance");
+
     // Inharmonicity
     std::vector<std::pair<float, float>> peaks = {
         {440.0f, 1.0f}, {881.5f, 0.7f}, {1324.0f, 0.4f}, {1768.0f, 0.25f}
@@ -602,6 +624,8 @@ int main() {
     assert(receivedCc == 1);
     assert(std::abs(receivedBend - 1.25f) < 1e-6f);
 
+    reportTestStage("completed: MIDI");
+
     // WASAPI endpoint failure must still leave a usable offline callback.
     WasapiDevice offlineAudio;
     AudioSettings offlineSettings;
@@ -641,6 +665,7 @@ int main() {
     }
     offlineAudio.shutdown();
     assert(!offlineAudio.isRunning());
+    reportTestStage("completed: WASAPI offline fallback");
 
     // A not-yet-prepared engine accepts control messages without touching
     // unallocated voice state and produces deterministic silence.
@@ -696,6 +721,7 @@ int main() {
     pitchResonator.setFrequencyRatio(1.0f);
     assert(std::abs(pitchResonator.cosW[0] - unbentCos) < 1e-6f);
 
+    reportTestStage("starting: voice manager tests");
     // VoiceManager smoke test: the voice must retain a stable KeyProfile after noteOn.
     VoiceManager manager;
     manager.prepare(48000.0f, 16);
@@ -852,7 +878,8 @@ int main() {
     for (size_t voice = 0; voice < kMaxPolyphony; ++voice)
         manager.noteOn(stressOn);
     assert(manager.activeVoices() == kMaxPolyphony);
-    std::array<float, VoiceManager::kMaxBlock> stressLeft{}, stressRight{};
+    // Exercise maximum polyphony using a shorter slice to keep Debug runs bounded.
+    std::array<float, 64> stressLeft{}, stressRight{};
     manager.processBlock(stressLeft.data(), stressRight.data(),
                          stressLeft.size());
     bool stressSignal = false;
@@ -866,6 +893,7 @@ int main() {
     assert(stressSignal);
     manager.allNotesOff();
     assert(manager.activeVoices() == 0);
+    reportTestStage("completed: voice manager and 384-voice stress");
 
     // Host-independent VST engine adapter: variable and oversized host blocks,
     // mono downmix, parameter updates, note dispatch and serialized state.
@@ -879,6 +907,7 @@ int main() {
     for (float sample : coldOutput) assert(sample == 0.0f);
     assert(!coldPluginEngine.isPrepared());
 
+    reportTestStage("starting: VST engine adapter tests");
     PluginProcessor pluginEngine;
     pluginEngine.prepare(44100.0, 1024);
     assert(pluginEngine.isPrepared());
@@ -960,6 +989,7 @@ int main() {
     pluginEngine.handleNoteOff(60, 0.4f);
     pluginEngine.reset();
 
+    reportTestStage("completed: all test sections");
     std::cout << "All core, MIDI, voice and plug-in engine smoke tests passed.\n";
     return 0;
 }
