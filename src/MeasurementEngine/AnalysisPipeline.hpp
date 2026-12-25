@@ -21,13 +21,25 @@ public:
         std::vector<Partial> partials;
         MultiStageDecay decay;
         NoiseStatistics residual;
+        float onsetDelayMs = 0.0f;
         float attackTime = 0.005f;
+        float releaseTime = 0.1f;
+        float rmsLevel = 0.0f;
+        float spectralCentroidHz = 0.0f;
+        float stereoPan = 0.0f;
+        float stereoWidth = 0.0f;
+        float interChannelDelayMs = 0.0f;
+        float channelCorrelation = 0.0f;
+        std::array<float, 8> bandDecayRates{};
+        std::array<float, 16> spectralBandEnergy{};
         float percussiveEnergy = 0.0f;
         float harmonicEnergy = 0.0f;
     };
 
     static AnalysisResult analyze(const float* samples, size_t numSamples,
-                                  float sampleRate, float expectedF0) {
+                                  float sampleRate, float expectedF0,
+                                  const float* leftSamples = nullptr,
+                                  const float* rightSamples = nullptr) {
         AnalysisResult result;
         result.fundamentalHz = expectedF0;
 
@@ -67,11 +79,39 @@ public:
             result.confidence = 0.0f;
             return result;
         }
+        double totalSquare = 0.0;
+        for (size_t i = 0; i < numSamples; ++i)
+            totalSquare += static_cast<double>(samples[i]) * samples[i];
+        result.rmsLevel = static_cast<float>(
+            std::sqrt(totalSquare / static_cast<double>(numSamples)));
+
+        size_t onsetIdx = 0;
         size_t attackIdx = 0;
+        size_t releaseIdx = 0;
+        bool foundOnset = false;
+        bool foundAttack = false;
         for (size_t i = 0; i < envelope.size(); ++i) {
-            if (envelope[i] >= peak * 0.9f) { attackIdx = i; break; }
+            if (!foundOnset && envelope[i] >= peak * 0.10f) {
+                onsetIdx = i;
+                foundOnset = true;
+            }
+            if (!foundAttack && envelope[i] >= peak * 0.90f) {
+                attackIdx = i;
+                foundAttack = true;
+            }
+            if (envelope[i] >= peak * 0.10f)
+                releaseIdx = i;
         }
-        result.attackTime = clamp(static_cast<float>(attackIdx * hop) / sampleRate, 0.001f, 0.05f);
+        result.onsetDelayMs = 1000.0f *
+            static_cast<float>(onsetIdx * hop) / sampleRate;
+        result.attackTime = clamp(
+            static_cast<float>((attackIdx > onsetIdx ? attackIdx - onsetIdx : 0) * hop) /
+                sampleRate,
+            0.001f, 0.25f);
+        const float activeDuration = static_cast<float>(
+            (releaseIdx >= onsetIdx ? releaseIdx - onsetIdx : 0) * hop) / sampleRate;
+        result.releaseTime = clamp(std::max(0.02f, activeDuration * 0.15f),
+                                   0.02f, 3.0f);
         result.decay = DecayFitter::fit(envelope, sampleRate / static_cast<float>(hop));
 
         // 2. CQT
@@ -88,6 +128,79 @@ public:
             result.confidence = 0.2f;
             return result;
         }
+
+        // Record a stable 16-band response curve and 8-band decay estimates
+        // before HPSS changes the spectral balance. Bands are logarithmic and
+        // remain comparable across notes and sample rates.
+        const auto& frequencies = cqt.frequencies();
+        constexpr float kBandMinHz = 30.0f;
+        constexpr float kBandMaxHz = 18000.0f;
+        const float logBandRange = std::log(kBandMaxHz / kBandMinHz);
+        std::vector<std::array<double, 8>> frameBandEnergy(spectrogram.size());
+        double centroidNumerator = 0.0;
+        double centroidDenominator = 0.0;
+        for (size_t frame = 0; frame < spectrogram.size(); ++frame) {
+            for (size_t bin = 0; bin < std::min(
+                     spectrogram[frame].size(), frequencies.size()); ++bin) {
+                const float hz = frequencies[bin];
+                const double magnitude = spectrogram[frame][bin];
+                if (!std::isfinite(magnitude) || magnitude <= 0.0)
+                    continue;
+                const double energy = magnitude * magnitude;
+                centroidNumerator += hz * magnitude;
+                centroidDenominator += magnitude;
+                if (hz < kBandMinHz || hz > kBandMaxHz)
+                    continue;
+                const float normalized = std::log(hz / kBandMinHz) / logBandRange;
+                const size_t band8 = std::min<size_t>(
+                    7, static_cast<size_t>(std::max(0.0f, normalized) * 8.0f));
+                const size_t band16 = std::min<size_t>(
+                    15, static_cast<size_t>(std::max(0.0f, normalized) * 16.0f));
+                frameBandEnergy[frame][band8] += energy;
+                result.spectralBandEnergy[band16] += static_cast<float>(energy);
+            }
+        }
+        result.spectralCentroidHz = centroidDenominator > 1.0e-12
+            ? static_cast<float>(centroidNumerator / centroidDenominator) : 0.0f;
+        const float invSpectralFrames = 1.0f /
+            static_cast<float>(std::max<size_t>(1, spectrogram.size()));
+        for (float& energy : result.spectralBandEnergy)
+            energy *= invSpectralFrames;
+
+        const size_t frameHop = std::max<size_t>(1, cqt.frameHop());
+        const size_t firstFrameEnd = std::max<size_t>(
+            2, std::min(spectrogram.size() - 1, spectrogram.size() / 5));
+        const size_t lastFrameStart = std::min(
+            spectrogram.size() - 1,
+            std::max(firstFrameEnd + 1, spectrogram.size() * 3 / 4));
+        const double decayIntervalSeconds =
+            static_cast<double>(lastFrameStart - firstFrameEnd) *
+            frameHop / sampleRate;
+        if (decayIntervalSeconds > 1.0e-5) {
+            for (size_t band = 0; band < 8; ++band) {
+                double earlyEnergy = 0.0;
+                double lateEnergy = 0.0;
+                for (size_t frame = 0; frame < firstFrameEnd; ++frame)
+                    earlyEnergy += frameBandEnergy[frame][band];
+                for (size_t frame = lastFrameStart;
+                     frame < frameBandEnergy.size(); ++frame)
+                    lateEnergy += frameBandEnergy[frame][band];
+                const double earlyRms = std::sqrt(
+                    earlyEnergy / std::max<size_t>(1, firstFrameEnd));
+                const size_t lateFrames = frameBandEnergy.size() - lastFrameStart;
+                const double lateRms = std::sqrt(
+                    lateEnergy / std::max<size_t>(1, lateFrames));
+                const double ratio = std::max(1.0e-8, lateRms) /
+                                     std::max(1.0e-8, earlyRms);
+                result.bandDecayRates[band] = clamp(
+                    static_cast<float>(-std::log(ratio) / decayIntervalSeconds),
+                    0.0f, 120.0f);
+            }
+        }
+
+        if (leftSamples && rightSamples)
+            measureStereo(leftSamples, rightSamples, numSamples, sampleRate,
+                          result);
 
         // 3. HPSS
         auto hpss = HPSS::separate(spectrogram, 17, 17);
@@ -150,6 +263,180 @@ public:
         }
 
         return result;
+    }
+
+    // Classify mechanical recordings independently of the pitched-note CQT
+    // path; event files need not contain a stable fundamental.
+    static AcousticEventProfile analyzeEvent(const float* samples,
+                                              size_t numSamples,
+                                              float sampleRate) {
+        AcousticEventProfile event;
+        if (!samples || numSamples < 128 ||
+            !std::isfinite(sampleRate) || sampleRate < 8000.0f ||
+            sampleRate > 384000.0f)
+            return event;
+
+        double squareSum = 0.0;
+        float peak = 0.0f;
+        for (size_t i = 0; i < numSamples; ++i) {
+            if (!std::isfinite(samples[i]))
+                return event;
+            const float magnitude = std::abs(samples[i]);
+            peak = std::max(peak, magnitude);
+            squareSum += static_cast<double>(samples[i]) * samples[i];
+        }
+        if (peak < 1.0e-8f)
+            return event;
+        event.peakLevel = peak;
+        event.rmsLevel = static_cast<float>(
+            std::sqrt(squareSum / static_cast<double>(numSamples)));
+
+        constexpr size_t envelopeHop = 128;
+        std::vector<float> envelope;
+        envelope.reserve(numSamples / envelopeHop + 1);
+        for (size_t start = 0; start + envelopeHop <= numSamples;
+             start += envelopeHop) {
+            double blockEnergy = 0.0;
+            for (size_t i = 0; i < envelopeHop; ++i)
+                blockEnergy += static_cast<double>(samples[start + i]) *
+                               samples[start + i];
+            envelope.push_back(static_cast<float>(
+                std::sqrt(blockEnergy / envelopeHop)));
+        }
+        size_t firstActive = 0;
+        size_t lastActive = 0;
+        bool active = false;
+        for (size_t i = 0; i < envelope.size(); ++i) {
+            if (envelope[i] >= peak * 0.08f) {
+                if (!active) firstActive = i;
+                lastActive = i;
+                active = true;
+            }
+        }
+        if (!active)
+            return event;
+        event.onsetDelayMs = 1000.0f * firstActive * envelopeHop / sampleRate;
+        event.durationMs = 1000.0f *
+            (lastActive - firstActive + 1) * envelopeHop / sampleRate;
+        const size_t decayStart = std::min(lastActive, firstActive + 1);
+        const size_t decayFrames = lastActive > decayStart
+            ? lastActive - decayStart + 1 : 0;
+        if (decayFrames > 2) {
+            const float startLevel = std::max(envelope[decayStart], 1.0e-8f);
+            const float endLevel = std::max(envelope[lastActive], 1.0e-8f);
+            const float duration = static_cast<float>(
+                (lastActive - decayStart) * envelopeHop) / sampleRate;
+            if (duration > 1.0e-5f)
+                event.decayRate = clamp(
+                    -std::log(endLevel / startLevel) / duration, 0.0f, 120.0f);
+        }
+        event.transientness = clamp(
+            event.peakLevel / std::max(event.rmsLevel, 1.0e-8f) / 12.0f,
+            0.0f, 1.0f);
+
+        CQT cqt;
+        CQT::Params params;
+        params.minFreq = 30.0f;
+        params.maxFreq = std::min(18000.0f, sampleRate * 0.45f);
+        params.binsPerOctave = 12;
+        params.sampleRate = sampleRate;
+        cqt.prepare(params);
+        const auto spectrum = cqt.process(samples, numSamples);
+        const auto& frequencies = cqt.frequencies();
+        constexpr float minHz = 30.0f;
+        const float maxHz = std::min(18000.0f, sampleRate * 0.45f);
+        const float logRange = std::log(maxHz / minHz);
+        double centroidSum = 0.0;
+        double magnitudeSum = 0.0;
+        for (const auto& frame : spectrum) {
+            for (size_t bin = 0; bin < std::min(frame.size(), frequencies.size()); ++bin) {
+                const float hz = frequencies[bin];
+                const float magnitude = frame[bin];
+                if (hz < minHz || hz > maxHz || !std::isfinite(magnitude))
+                    continue;
+                const float normalized = std::log(hz / minHz) / logRange;
+                const size_t band = std::min<size_t>(
+                    7, static_cast<size_t>(std::max(0.0f, normalized) * 8.0f));
+                event.bandEnergy[band] += magnitude * magnitude;
+                centroidSum += hz * magnitude;
+                magnitudeSum += magnitude;
+            }
+        }
+        event.spectralCentroidHz = magnitudeSum > 1.0e-12
+            ? static_cast<float>(centroidSum / magnitudeSum) : 0.0f;
+        event.measured = true;
+        return event;
+    }
+
+private:
+    static void measureStereo(const float* left, const float* right,
+                              size_t numSamples, float sampleRate,
+                              AnalysisResult& result) {
+        if (!left || !right || numSamples < 64)
+            return;
+        const size_t count = std::min<size_t>(
+            numSamples, static_cast<size_t>(sampleRate * 0.1f));
+        double leftEnergy = 0.0;
+        double rightEnergy = 0.0;
+        double monoEnergy = 0.0;
+        double sideEnergy = 0.0;
+        double crossEnergy = 0.0;
+        for (size_t i = 0; i < count; ++i) {
+            if (!std::isfinite(left[i]) || !std::isfinite(right[i]))
+                return;
+            const double l = left[i];
+            const double r = right[i];
+            const double mid = 0.5 * (l + r);
+            const double side = 0.5 * (l - r);
+            leftEnergy += l * l;
+            rightEnergy += r * r;
+            monoEnergy += mid * mid;
+            sideEnergy += side * side;
+            crossEnergy += l * r;
+        }
+        const double leftRms = std::sqrt(leftEnergy / count);
+        const double rightRms = std::sqrt(rightEnergy / count);
+        const double sum = leftRms + rightRms + 1.0e-12;
+        result.stereoPan = clamp(
+            static_cast<float>((rightRms - leftRms) / sum), -1.0f, 1.0f);
+        result.stereoWidth = clamp(static_cast<float>(
+            std::sqrt(sideEnergy / (monoEnergy + 1.0e-12))), 0.0f, 2.0f);
+        result.channelCorrelation = clamp(static_cast<float>(
+            crossEnergy / std::sqrt(leftEnergy * rightEnergy + 1.0e-12)),
+            -1.0f, 1.0f);
+
+        const size_t maxLag = std::min<size_t>(
+            256, std::max<size_t>(1, static_cast<size_t>(sampleRate * 0.0025f)));
+        double bestCorrelation = -std::numeric_limits<double>::infinity();
+        int bestLag = 0;
+        for (int lag = -static_cast<int>(maxLag);
+             lag <= static_cast<int>(maxLag); ++lag) {
+            const size_t begin = lag < 0 ? static_cast<size_t>(-lag) : 0;
+            const size_t end = lag > 0
+                ? count - std::min(count, static_cast<size_t>(lag)) : count;
+            if (end <= begin + 32)
+                continue;
+            double cross = 0.0;
+            double lEnergy = 0.0;
+            double rEnergy = 0.0;
+            for (size_t i = begin; i < end; i += 2) {
+                const size_t j = static_cast<size_t>(
+                    static_cast<int64_t>(i) + lag);
+                const double l = left[i];
+                const double r = right[j];
+                cross += l * r;
+                lEnergy += l * l;
+                rEnergy += r * r;
+            }
+            const double correlation = cross /
+                std::sqrt(lEnergy * rEnergy + 1.0e-12);
+            if (correlation > bestCorrelation) {
+                bestCorrelation = correlation;
+                bestLag = lag;
+            }
+        }
+        result.interChannelDelayMs =
+            1000.0f * static_cast<float>(bestLag) / sampleRate;
     }
 };
 
