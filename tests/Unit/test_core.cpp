@@ -37,6 +37,10 @@ int main() {
     };
     reportTestStage("begin: profile and audio fixtures");
 
+    // Media Foundation is initialized on the test's main thread and
+    // explicitly shut down after decoder fallback checks.
+    const bool mediaFoundationAvailable = initializeMediaFoundation();
+
     // Profile
     // InstrumentProfile owns hundreds of vector-bearing key records. Keep
     // the fixture on the heap so Debug stack instrumentation cannot exhaust
@@ -234,6 +238,20 @@ int main() {
                   sizeof(flacFixture));
         assert(out.good());
     }
+    if (mediaFoundationAvailable) {
+        const auto invalidCompressedPath =
+            wavTestDir / "invalid-media-source.mp3";
+        {
+            std::ofstream out(invalidCompressedPath, std::ios::binary);
+            out.write("not an audio stream", 19);
+            assert(out.good());
+        }
+        const WavData invalidCompressed =
+            WavLoader::load(invalidCompressedPath.string());
+        assert(!invalidCompressed.valid);
+        assert(!invalidCompressed.error.empty());
+    }
+
     const WavData flacAudio = WavLoader::load(flacPath.string());
     assert(flacAudio.valid);
     assert(flacAudio.sampleRate == 44100);
@@ -510,7 +528,8 @@ int main() {
     const auto discoveredSfz = SfzParser::findSfzFiles(wavTestDir.string());
     assert(discoveredSfz.size() == 2);
     std::filesystem::remove_all(wavTestDir);
-    reportTestStage("completed: WAV, AIFF, AIFC, FLAC and SFZ fixtures");
+    shutdownMediaFoundation();
+    reportTestStage("completed: expanded audio formats, Media Foundation fallback and SFZ fixtures");
 
     // An empty library and silent audio must never be reported as a successful
     // measurement or manufacture a default profile with a false success state.
