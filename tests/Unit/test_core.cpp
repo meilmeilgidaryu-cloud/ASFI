@@ -62,6 +62,7 @@ int main() {
     profileV2Source->keys[39].attackDelaySeconds = 0.0125f;
     profileV2Source->keys[39].stereoPosition = -0.25f;
     profileV2Source->keys[39].stereoWidth = 0.4f;
+    profileV2Source->keys[39].hasStereoMeasurement = true;
     profileV2Source->keys[39].frequencyBandDecayRates[3] = 6.75f;
     profileV2Source->micKeys[1][39] = profileV2Source->keys[39];
 
@@ -115,6 +116,7 @@ int main() {
     assert(profileV2Loaded->name == profileV2Source->name);
     assert(std::abs(profileV2Loaded->keys[39].attackDelaySeconds - 0.0125f) < 1.0e-6f);
     assert(std::abs(profileV2Loaded->keys[39].frequencyBandDecayRates[3] - 6.75f) < 1.0e-6f);
+    assert(profileV2Loaded->keys[39].hasStereoMeasurement);
     assert(profileV2Loaded->hasMicProfiles);
     assert(profileV2Loaded->velocityTakes[39].size() == 2);
     const auto& loadedTake = profileV2Loaded->velocityTakes[39].front();
@@ -294,6 +296,16 @@ int main() {
     assert(stereoWav.samples.size() == 2);
     assert(std::abs(stereoWav.samples[0]) < 1e-7f);
     assert(std::abs(stereoWav.samples[1] + 1.0f / 65536.0f) < 1e-7f);
+    assert(stereoWav.hasStereoChannels);
+    assert(stereoWav.leftSamples.size() == 2);
+    assert(stereoWav.rightSamples.size() == 2);
+    assert(std::abs(stereoWav.leftSamples[0] - 0.5f) < 1e-6f);
+    assert(std::abs(stereoWav.rightSamples[0] + 0.5f) < 1e-6f);
+    KeyProfile stereoFeatures;
+    stereoWav.applyStereoFeatures(stereoFeatures);
+    assert(stereoFeatures.hasStereoMeasurement);
+    assert(std::abs(stereoFeatures.stereoPosition) < 1e-5f);
+    assert(stereoFeatures.stereoWidth > 0.99f);
     const auto discoveredWavs = WavLoader::findWavFiles(wavTestDir.string());
     assert(discoveredWavs.size() == 1);
 
@@ -328,6 +340,8 @@ int main() {
     assert(aiffAudio.valid);
     assert(aiffAudio.sampleRate == 44100);
     assert(aiffAudio.numChannels == 1);
+    assert(!aiffAudio.hasStereoChannels);
+    assert(aiffAudio.leftSamples.empty() && aiffAudio.rightSamples.empty());
     assert(aiffAudio.bitsPerSample == 16);
     assert(aiffAudio.numFrames == 2);
     assert(std::abs(aiffAudio.samples[0] - 0.5f) < 1e-7f);
