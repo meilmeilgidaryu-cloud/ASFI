@@ -351,19 +351,20 @@ public:
         static constexpr const char* elevationPrefixes[] = {
             "elevation", "elev", "el"
         };
-        if (!ref.micDirectionMeasured &&
-            findAnnotatedFloat(low, azimuthPrefixes, std::size(azimuthPrefixes),
-                               "deg", -360.0f, 360.0f, annotated, true)) {
+        bool directionMeasured = ref.micDirectionMeasured;
+        if (findAnnotatedFloat(low, azimuthPrefixes,
+                               std::size(azimuthPrefixes), "deg",
+                               -360.0f, 360.0f, annotated, true)) {
             ref.micAzimuthDegrees = annotated;
-            ref.micDirectionMeasured = true;
+            directionMeasured = true;
         }
-        if (!ref.micDirectionMeasured &&
-            findAnnotatedFloat(low, elevationPrefixes,
+        if (findAnnotatedFloat(low, elevationPrefixes,
                                std::size(elevationPrefixes), "deg",
                                -90.0f, 90.0f, annotated, true)) {
             ref.micElevationDegrees = annotated;
-            ref.micDirectionMeasured = true;
+            directionMeasured = true;
         }
+        ref.micDirectionMeasured = directionMeasured;
 
         if (ref.micName.empty() && !ref.micType.empty()) {
             ref.micName = ref.micPositionName.empty()
