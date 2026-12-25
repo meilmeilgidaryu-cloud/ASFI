@@ -174,6 +174,20 @@ int main() {
         std::filesystem::temp_directory_path() / "ASFI-Empty-Library-Smoke";
     std::filesystem::remove_all(emptyLibraryDir);
     std::filesystem::create_directories(emptyLibraryDir);
+    const auto fourMicBlend =
+        MeasurementEngine::defaultMicBlendForAvailability(true, true, true, true);
+    assert(fourMicBlend.close > 0.0f);
+    assert(fourMicBlend.player > 0.0f);
+    assert(fourMicBlend.room > 0.0f);
+    assert(fourMicBlend.ambient > 0.0f);
+    assert(std::abs(fourMicBlend.close + fourMicBlend.player +
+                    fourMicBlend.room + fourMicBlend.ambient - 1.0f) < 1e-6f);
+    const auto noMicBlend =
+        MeasurementEngine::defaultMicBlendForAvailability(false, false, false, false);
+    assert(std::abs(noMicBlend.close - 1.0f) < 1e-6f);
+    assert(noMicBlend.player == 0.0f && noMicBlend.room == 0.0f &&
+           noMicBlend.ambient == 0.0f);
+
     MeasurementEngine emptyLibraryEngine;
     bool emptyLibraryRejected = false;
     try {
@@ -182,6 +196,16 @@ int main() {
         emptyLibraryRejected = true;
     }
     assert(emptyLibraryRejected);
+
+    MeasurementEngine cancelledLibraryEngine;
+    cancelledLibraryEngine.requestCancel();
+    bool cancelledBeforeScan = false;
+    try {
+        (void)cancelledLibraryEngine.measureLibrary(emptyLibraryDir.string());
+    } catch (const std::runtime_error&) {
+        cancelledBeforeScan = true;
+    }
+    assert(cancelledBeforeScan);
 
     std::array<float, 2048> silentSamples{};
     const auto silentAnalysis =
