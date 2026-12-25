@@ -1,0 +1,279 @@
+#include "SampleFreeSynthProcessor.hpp"
+
+#include "base/source/fstreamer.h"
+
+#include <algorithm>
+#include <array>
+
+namespace sfs::vst3 {
+namespace {
+constexpr Steinberg::int32 kMaxOutputChannels = 16;
+
+void clearOutputRemainder(Steinberg::Vst::ProcessData& data,
+                          Steinberg::int32 start,
+                          Steinberg::int32 frames) noexcept {
+    if (!data.outputs || frames <= 0) return;
+    for (Steinberg::int32 bus = 0; bus < data.numOutputs; ++bus) {
+        auto& output = data.outputs[bus];
+        for (Steinberg::int32 channel = 0; channel < output.numChannels; ++channel) {
+            if (output.channelBuffers32 && output.channelBuffers32[channel])
+                std::fill_n(output.channelBuffers32[channel] + start, frames, 0.0f);
+        }
+    }
+}
+} // namespace
+
+SampleFreeSynthProcessor::SampleFreeSynthProcessor() {
+    setControllerClass(kControllerUid);
+}
+
+Steinberg::tresult PLUGIN_API SampleFreeSynthProcessor::initialize(
+    Steinberg::FUnknown* context) {
+    const auto result = AudioEffect::initialize(context);
+    if (result != Steinberg::kResultOk)
+        return result;
+
+    addAudioOutput(STR16("Stereo Output"), Steinberg::Vst::SpeakerArr::kStereo);
+    addEventInput(STR16("MIDI Input"), 16);
+    return Steinberg::kResultOk;
+}
+
+Steinberg::tresult PLUGIN_API SampleFreeSynthProcessor::terminate() {
+    engine_.reset();
+    return AudioEffect::terminate();
+}
+
+Steinberg::tresult PLUGIN_API SampleFreeSynthProcessor::setActive(
+    Steinberg::TBool state) {
+    return AudioEffect::setActive(state);
+}
+
+Steinberg::tresult PLUGIN_API SampleFreeSynthProcessor::setupProcessing(
+    Steinberg::Vst::ProcessSetup& setup) {
+    if (setup.sampleRate <= 0.0 || setup.maxSamplesPerBlock <= 0)
+        return Steinberg::kInvalidArgument;
+
+    engine_.prepare(setup.sampleRate, setup.maxSamplesPerBlock);
+    return AudioEffect::setupProcessing(setup);
+}
+
+Steinberg::tresult PLUGIN_API SampleFreeSynthProcessor::canProcessSampleSize(
+    Steinberg::int32 symbolicSampleSize) {
+    return symbolicSampleSize == Steinberg::Vst::kSample32
+        ? Steinberg::kResultTrue : Steinberg::kResultFalse;
+}
+
+bool SampleFreeSynthProcessor::advanceParameter(ParameterCursor& cursor) noexcept {
+    cursor.valid = false;
+    while (cursor.queue && cursor.pointIndex < cursor.pointCount) {
+        Steinberg::int32 offset = 0;
+        Steinberg::Vst::ParamValue value = 0.0;
+        const auto result = cursor.queue->getPoint(cursor.pointIndex++, offset, value);
+        if (result == Steinberg::kResultTrue) {
+            cursor.sampleOffset = std::max<Steinberg::int32>(0, offset);
+            cursor.value = std::clamp(value, 0.0, 1.0);
+            cursor.valid = true;
+            return true;
+        }
+    }
+    return false;
+}
+
+void SampleFreeSynthProcessor::applyEvent(
+    SampleFreeSynthProcessor& self,
+    const Steinberg::Vst::Event& event) noexcept {
+    using namespace Steinberg;
+    using namespace Steinberg::Vst;
+
+    switch (event.type) {
+    case Event::kNoteOnEvent:
+        self.engine_.handleNoteOn(event.noteOn.pitch, event.noteOn.velocity);
+        break;
+    case Event::kNoteOffEvent:
+        self.engine_.handleNoteOff(event.noteOff.pitch, event.noteOff.velocity);
+        break;
+    case Event::kLegacyMIDICCOutEvent: {
+        const auto& midi = event.midiCCOut;
+        const int controller = midi.controlNumber;
+        if (controller == 64) {
+            self.engine_.handleSustainPedal(
+                static_cast<float>(midi.value) / 127.0f);
+        } else if (controller == 120 || controller == 123) {
+            self.engine_.handleAllNotesOff();
+        } else if (controller == 128) { // MIDI pitch bend
+            const int raw = (static_cast<int>(midi.value) & 0x7f) |
+                            ((static_cast<int>(midi.value2) & 0x7f) << 7);
+            const float semitones =
+                (static_cast<float>(raw) - 8192.0f) / 8192.0f * 2.0f;
+            self.engine_.handlePitchBend(semitones);
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+void SampleFreeSynthProcessor::renderRange(
+    Steinberg::Vst::ProcessData& data,
+    Steinberg::int32 start,
+    Steinberg::int32 frames) noexcept {
+    using namespace Steinberg;
+    if (frames <= 0 || data.numOutputs <= 0 || !data.outputs)
+        return;
+
+    auto& output = data.outputs[0];
+    const int32 channelCount = output.numChannels;
+    if (channelCount <= 0 || !output.channelBuffers32 ||
+        !output.channelBuffers32[0]) {
+        clearOutputRemainder(data, start, frames);
+        return;
+    }
+
+    const int32 channelsToProcess =
+        std::min<int32>(channelCount, kMaxOutputChannels);
+    std::array<float*, kMaxOutputChannels> channelPointers{};
+    for (int32 channel = 0; channel < channelsToProcess; ++channel) {
+        if (output.channelBuffers32[channel])
+            channelPointers[static_cast<size_t>(channel)] =
+                output.channelBuffers32[channel] + start;
+    }
+
+    if (!channelPointers[0]) {
+        clearOutputRemainder(data, start, frames);
+        return;
+    }
+
+    engine_.process(channelPointers.data(), channelsToProcess, frames);
+    for (int32 channel = channelsToProcess; channel < channelCount; ++channel) {
+        if (output.channelBuffers32[channel])
+            std::fill_n(output.channelBuffers32[channel] + start, frames, 0.0f);
+    }
+    for (int32 bus = 1; bus < data.numOutputs; ++bus) {
+        auto& extra = data.outputs[bus];
+        for (int32 channel = 0; channel < extra.numChannels; ++channel) {
+            if (extra.channelBuffers32 && extra.channelBuffers32[channel])
+                std::fill_n(extra.channelBuffers32[channel] + start, frames, 0.0f);
+        }
+    }
+}
+
+Steinberg::tresult PLUGIN_API SampleFreeSynthProcessor::process(
+    Steinberg::Vst::ProcessData& data) {
+    using namespace Steinberg;
+    using namespace Steinberg::Vst;
+
+    if (data.symbolicSampleSize != kSample32) {
+        clearOutputRemainder(data, 0, data.numSamples);
+        return kResultFalse;
+    }
+    if (data.numSamples <= 0 || data.numOutputs <= 0 || !data.outputs)
+        return kResultOk;
+
+    std::array<ParameterCursor, PluginProcessor::kNumParams> parameters{};
+    if (data.inputParameterChanges) {
+        const int32 queueCount = data.inputParameterChanges->getParameterCount();
+        for (int32 queueIndex = 0; queueIndex < queueCount; ++queueIndex) {
+            auto* queue = data.inputParameterChanges->getParameterData(queueIndex);
+            if (!queue) continue;
+            const int engineIndex = parameterIndex(queue->getParameterId());
+            if (engineIndex < 0 ||
+                engineIndex >= static_cast<int>(parameters.size()))
+                continue;
+
+            auto& cursor = parameters[static_cast<size_t>(engineIndex)];
+            cursor.queue = queue;
+            cursor.pointCount = queue->getPointCount();
+            cursor.pointIndex = 0;
+            advanceParameter(cursor);
+        }
+    }
+
+    const int32 eventCount = data.inputEvents
+        ? data.inputEvents->getEventCount() : 0;
+    int32 eventIndex = 0;
+    Event nextEvent{};
+    bool hasEvent = false;
+    auto loadNextEvent = [&]() {
+        hasEvent = false;
+        while (data.inputEvents && eventIndex < eventCount) {
+            if (data.inputEvents->getEvent(eventIndex++, nextEvent) == kResultOk) {
+                nextEvent.sampleOffset = std::clamp<int32>(
+                    nextEvent.sampleOffset, 0, data.numSamples);
+                hasEvent = true;
+                break;
+            }
+        }
+    };
+    loadNextEvent();
+
+    int32 currentOffset = 0;
+    for (;;) {
+        int32 nextOffset = data.numSamples;
+        if (hasEvent)
+            nextOffset = std::min(nextOffset, nextEvent.sampleOffset);
+        for (const auto& cursor : parameters)
+            if (cursor.valid)
+                nextOffset = std::min(nextOffset, cursor.sampleOffset);
+
+        if (nextOffset > currentOffset)
+            renderRange(data, currentOffset, nextOffset - currentOffset);
+        currentOffset = nextOffset;
+
+        bool consumedAnything = false;
+        while (hasEvent && nextEvent.sampleOffset <= currentOffset) {
+            applyEvent(*this, nextEvent);
+            loadNextEvent();
+            consumedAnything = true;
+        }
+        for (auto& cursor : parameters) {
+            while (cursor.valid && cursor.sampleOffset <= currentOffset) {
+                const int32 engineIndex =
+                    static_cast<int32>(&cursor - parameters.data());
+                engine_.setParameter(engineIndex,
+                                     static_cast<float>(cursor.value));
+                advanceParameter(cursor);
+                consumedAnything = true;
+            }
+        }
+
+        bool pendingParameter = false;
+        for (const auto& cursor : parameters)
+            pendingParameter = pendingParameter || cursor.valid;
+        if (currentOffset >= data.numSamples && !hasEvent && !pendingParameter)
+            break;
+        if (!consumedAnything && nextOffset == currentOffset &&
+            currentOffset < data.numSamples) {
+            ++currentOffset;
+        }
+    }
+
+    return kResultOk;
+}
+
+Steinberg::tresult PLUGIN_API SampleFreeSynthProcessor::setState(
+    Steinberg::IBStream* state) {
+    if (!state) return Steinberg::kInvalidArgument;
+    Steinberg::IBStreamer streamer(state, Steinberg::kLittleEndian);
+    std::array<float, PluginProcessor::kNumParams> values{};
+    for (float& value : values) {
+        if (!streamer.readFloat(value))
+            return Steinberg::kResultFalse;
+    }
+    engine_.setState(reinterpret_cast<const Steinberg::uint8*>(values.data()),
+                     sizeof(values));
+    return Steinberg::kResultOk;
+}
+
+Steinberg::tresult PLUGIN_API SampleFreeSynthProcessor::getState(
+    Steinberg::IBStream* state) {
+    if (!state) return Steinberg::kInvalidArgument;
+    Steinberg::IBStreamer streamer(state, Steinberg::kLittleEndian);
+    for (int index = 0; index < PluginProcessor::kNumParams; ++index) {
+        if (!streamer.writeFloat(engine_.getParameter(index)))
+            return Steinberg::kResultFalse;
+    }
+    return Steinberg::kResultOk;
+}
+
+} // namespace sfs::vst3
