@@ -302,9 +302,20 @@ int main() {
         const auto analysis = AnalysisPipeline::analyze(
             resonanceFixture.data(), resonanceFixture.size(), sampleRate, 440.0f);
         reportTestStage("after: synthetic resonance analysis");
+        std::cerr << "[ASFI test] resonance result: confidence="
+                  << analysis.confidence << " onsetDelay="
+                  << analysis.onsetDelaySeconds << " modes="
+                  << analysis.resonanceModes.size() << std::endl;
+        for (const auto& mode : analysis.resonanceModes) {
+            std::cerr << "[ASFI test] mode: frequency=" << mode.frequency
+                      << " q=" << mode.q << " decay=" << mode.decay
+                      << " gain=" << mode.gain << std::endl;
+        }
         assert(analysis.confidence > 0.05f);
+        reportTestStage("passed: synthetic confidence assertion");
         assert(analysis.onsetDelaySeconds > 0.10f);
         assert(analysis.onsetDelaySeconds < 0.20f);
+        reportTestStage("passed: synthetic onset-delay assertions");
         const bool foundBodyMode = std::any_of(
             analysis.resonanceModes.begin(), analysis.resonanceModes.end(),
             [](const ModalResonatorParams& mode) {
@@ -312,6 +323,9 @@ int main() {
                        mode.q >= 2.0f && mode.decay > 0.0f;
             });
         assert(foundBodyMode);
+        reportTestStage("passed: synthetic resonance assertions");
+    }
+    reportTestStage("begin: WAV loader fixtures");
     }
 
     // WAV reader: chunk padding, stereo downmix, recursive discovery, and
