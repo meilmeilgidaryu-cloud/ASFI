@@ -190,13 +190,20 @@ inline void parallelFor(size_t begin, size_t end, ThreadPool& pool,
     if (n == 0) return;
     const size_t workers = std::max<size_t>(1, pool.size());
     const size_t chunk = (n + workers - 1) / workers;
-    for (size_t w = 0; w < workers; ++w) {
-        size_t b = begin + w * chunk;
-        if (b >= end) break;
-        size_t e = std::min(b + chunk, end);
-        pool.enqueue([&fn, b, e]() {
-            for (size_t i = b; i < e; ++i) fn(i);
-        });
+    try {
+        for (size_t w = 0; w < workers; ++w) {
+            size_t b = begin + w * chunk;
+            if (b >= end) break;
+            size_t e = std::min(b + chunk, end);
+            pool.enqueue([&fn, b, e]() {
+                for (size_t i = b; i < e; ++i) fn(i);
+            });
+        }
+    } catch (...) {
+        // Submitted jobs capture fn by reference. Join them before unwinding
+        // so a later queue-allocation failure cannot leave dangling captures.
+        pool.wait();
+        throw;
     }
     pool.wait();
 }
