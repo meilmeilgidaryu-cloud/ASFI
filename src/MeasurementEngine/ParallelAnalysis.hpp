@@ -116,6 +116,7 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
                             take.stereoWidth = analysis.stereoWidth;
                             take.interChannelDelayMs = analysis.interChannelDelayMs;
                             take.channelCorrelation = analysis.channelCorrelation;
+                            take.stereoMeasured = analysis.stereoMeasured;
                             take.explicitMicDelayMs = jobs[i].explicitMicDelayMs;
                             take.bandDecayRates = analysis.bandDecayRates;
                             take.spectralBandEnergy = analysis.spectralBandEnergy;
