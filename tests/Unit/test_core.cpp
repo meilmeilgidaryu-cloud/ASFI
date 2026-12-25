@@ -432,6 +432,54 @@ int main() {
     for (const auto& visits : parallelVisits)
         assert(visits.load(std::memory_order_relaxed) == 1);
 
+    // Reversed half-open ranges are empty and must not underflow size_t.
+    std::atomic<size_t> reversedRangeVisits{0};
+    parallelFor(10, 5, parallelForPool,
+        [&](size_t) {
+            reversedRangeVisits.fetch_add(1, std::memory_order_relaxed);
+        });
+    assert(reversedRangeVisits.load(std::memory_order_relaxed) == 0);
+
+    // Exercise the actual worker-render path and verify that each voice is
+    // mixed exactly once into the output buffers.
+    ParallelRenderConfig parallelConfig;
+    parallelConfig.maxWorkers = 2;
+    parallelConfig.minVoicesForParallel = 1;
+    parallelConfig.useParallelReduce = false;
+    ParallelVoiceRenderer parallelRenderer(parallelConfig);
+    const std::array<size_t, 5> renderIndices{0, 1, 2, 3, 4};
+    std::array<float, 64> parallelLeft{};
+    std::array<float, 64> parallelRight{};
+    parallelRenderer.render(
+        renderIndices.data(), renderIndices.size(),
+        parallelLeft.data(), parallelRight.data(), parallelLeft.size(),
+        [](size_t voice, float* left, float* right, size_t frames) {
+            std::fill_n(left, frames, static_cast<float>(voice + 1));
+            std::fill_n(right, frames, -static_cast<float>(voice + 1));
+        });
+    for (size_t frame = 0; frame < parallelLeft.size(); ++frame) {
+        assert(std::abs(parallelLeft[frame] - 15.0f) < 1e-5f);
+        assert(std::abs(parallelRight[frame] + 15.0f) < 1e-5f);
+    }
+
+    // Worker exceptions must be surfaced instead of silently dropping voices.
+    ParallelVoiceRenderer failingParallelRenderer(parallelConfig);
+    bool parallelWorkerFailureReported = false;
+    try {
+        failingParallelRenderer.render(
+            renderIndices.data(), renderIndices.size(),
+            parallelLeft.data(), parallelRight.data(), parallelLeft.size(),
+            [](size_t voice, float* left, float* right, size_t frames) {
+                if (voice == 2)
+                    throw std::runtime_error("simulated voice-render failure");
+                std::fill_n(left, frames, 1.0f);
+                std::fill_n(right, frames, -1.0f);
+            });
+    } catch (const std::runtime_error&) {
+        parallelWorkerFailureReported = true;
+    }
+    assert(parallelWorkerFailureReported);
+
     std::array<float, 2048> silentSamples{};
     const auto silentAnalysis =
         AnalysisPipeline::analyze(silentSamples.data(), silentSamples.size(),
