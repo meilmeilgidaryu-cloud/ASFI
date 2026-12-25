@@ -62,6 +62,20 @@ public:
     }
 
     // Learn NoiseStatistics from a set of noise/release WAVs
+    static MicBlendSettings defaultMicBlendForAvailability(
+        bool hasClose, bool hasPlayer, bool hasRoom, bool hasAmbient) noexcept {
+        MicBlendSettings blend{
+            hasClose ? 0.65f : 0.0f,
+            hasPlayer ? 0.15f : 0.0f,
+            hasRoom ? 0.15f : 0.0f,
+            hasAmbient ? 0.05f : 0.0f
+        };
+        if (blend.close + blend.player + blend.room + blend.ambient <= 1.0e-6f)
+            blend = {1.0f, 0.0f, 0.0f, 0.0f};
+        blend.normalize();
+        return blend;
+    }
+
     static NoiseStatistics learnNoiseFromSamples(const std::vector<KontaktSampleRef>& refs) {
         NoiseStatistics ns;
         if (refs.empty()) return ns;
@@ -335,11 +349,8 @@ public:
             if (!p.micKeys[2][i].partials.empty()) hasRoom = true;
             if (!p.micKeys[3][i].partials.empty()) hasAmb = true;
         }
-        p.defaultMicBlend = {hasClose ? 0.7f : 0.f, hasPlayer ? 0.15f : 0.f,
-                             hasRoom ? 0.15f : 0.f, hasAmb ? 0.0f : 0.f};
-        if (!hasClose && !hasPlayer && !hasRoom && !hasAmb)
-            p.defaultMicBlend = {1.f, 0, 0, 0};
-        p.defaultMicBlend.normalize();
+        p.defaultMicBlend =
+            defaultMicBlendForAvailability(hasClose, hasPlayer, hasRoom, hasAmb);
 
         auto def = createDefaultPianoProfile();
         for (int i = 0; i < kNumKeys; ++i) {
