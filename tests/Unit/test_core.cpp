@@ -495,6 +495,8 @@ int main() {
     const auto parsedRegions = SfzParser::parse(sfzPath.string(), sfzDir.string());
     assert(parsedRegions.size() == 1);
     assert(parsedRegions[0].midiNote == 60);
+    assert(parsedRegions[0].hasExplicitVelocityMapping);
+    assert(!parsedRegions[0].hasVelocityHint);
     assert(std::abs(parsedRegions[0].velocityMin - 20.0f / 127.0f) < 1e-6f);
     assert(std::filesystem::path(parsedRegions[0].path) ==
            sfzDir / "samples" / "C4 close.wav");
@@ -534,6 +536,8 @@ int main() {
     assert(layeredRegions[0].groupId == 17);
     assert(layeredRegions[0].roundRobin == 2);
     assert(layeredRegions[0].velocityRangeKnown);
+    assert(layeredRegions[0].hasExplicitVelocityMapping);
+    assert(!layeredRegions[0].hasVelocityHint);
     assert(layeredRegions[0].midiVelocityMin == 12);
     assert(layeredRegions[0].midiVelocityMax == 96);
     assert(layeredRegions[0].micType == "Neumann KM184");
@@ -637,6 +641,8 @@ int main() {
         });
     assert(exactVelocityTake != namedTakes.end());
     assert(exactVelocityTake->velocityRangeKnown);
+    assert(exactVelocityTake->hasVelocityHint);
+    assert(!exactVelocityTake->hasExplicitVelocityMapping);
     assert(exactVelocityTake->roundRobin == 1);
     assert(exactVelocityTake->micType == "neumann");
     assert(exactVelocityTake->micPositionName == "Close");
@@ -664,6 +670,45 @@ int main() {
     assert(compactVelocityTake->velocityRangeKnown);
     assert(compactVelocityTake->roundRobin == 5);
     assert(compactVelocityTake->takeId != exactVelocityTake->takeId);
+
+    // A filename hint must fill every SFZ region that references the same
+    // sample path, while preserving region-specific keys/groups and explicit
+    // SFZ velocity bounds.
+    KontaktSampleRef regionA;
+    regionA.path = exactVelocityTake->path;
+    regionA.midiNote = 60;
+    KontaktSampleRef regionB = regionA;
+    regionB.midiNote = 61;
+    regionB.groupId = 5;
+    KontaktSampleRef explicitRegion = regionA;
+    explicitRegion.midiNote = 62;
+    explicitRegion.hasExplicitVelocityMapping = true;
+    explicitRegion.velocityRangeKnown = true;
+    explicitRegion.midiVelocityMin = 12;
+    explicitRegion.midiVelocityMax = 96;
+    explicitRegion.velocityMin = 12.0f / 127.0f;
+    explicitRegion.velocityMax = 96.0f / 127.0f;
+    std::vector<KontaktSampleRef> mappedRegions{
+        regionA, regionB, explicitRegion
+    };
+    const std::vector<KontaktSampleRef> filenameMetadata{*exactVelocityTake};
+    KontaktMapper::mergeFilenameMetadata(mappedRegions, filenameMetadata);
+    assert(mappedRegions.size() == 3);
+    assert(mappedRegions[0].midiNote == 60);
+    assert(mappedRegions[1].midiNote == 61);
+    assert(mappedRegions[1].groupId == 5);
+    for (size_t i = 0; i < 2; ++i) {
+        assert(mappedRegions[i].velocityRangeKnown);
+        assert(mappedRegions[i].hasVelocityHint);
+        assert(!mappedRegions[i].hasExplicitVelocityMapping);
+        assert(mappedRegions[i].midiVelocityMin == 64);
+        assert(mappedRegions[i].midiVelocityMax == 64);
+        assert(mappedRegions[i].mic == KontaktMicPosition::Close);
+    }
+    assert(mappedRegions[2].hasExplicitVelocityMapping);
+    assert(mappedRegions[2].midiVelocityMin == 12);
+    assert(mappedRegions[2].midiVelocityMax == 96);
+    assert(mappedRegions[2].mic == KontaktMicPosition::Close);
 
     const auto findEvent = [&](KontaktArticulation articulation) {
         return std::find_if(namedTakes.begin(), namedTakes.end(),
@@ -826,6 +871,18 @@ int main() {
     unknownVelocityMap.takes.push_back(VelocityTakeProfile{});
     unknownVelocityMap.completeMissingVelocities();
     assert(unknownVelocityMap.takesForVelocity(64).empty());
+
+    KeyVelocityTakes filenameHintOnlyMap;
+    VelocityTakeProfile filenameHintTake;
+    filenameHintTake.velocityRangeKnown = true;
+    filenameHintTake.hasVelocityHint = true;
+    filenameHintTake.midiVelocity = 64;
+    filenameHintTake.midiVelocityMin = 64;
+    filenameHintTake.midiVelocityMax = 64;
+    filenameHintOnlyMap.takes.push_back(filenameHintTake);
+    filenameHintOnlyMap.completeMissingVelocities();
+    assert(filenameHintOnlyMap.takesForVelocity(64).empty());
+    assert(!filenameHintOnlyMap.isVelocityMeasured(64));
 
     // Version-3 profile serialization round-trips Take variations, event
     // source provenance/tonal features, and the append-only mic/velocity data.
