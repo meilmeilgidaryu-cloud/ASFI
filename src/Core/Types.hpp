@@ -94,11 +94,165 @@ struct HammerModel {
     float hysteresis    = 0.1f;
 };
 
+enum class AcousticEventKind : uint8_t {
+    KeyPress = 0,
+    KeyRelease,
+    Hammer,
+    Action,
+    Damper,
+    PedalDown,
+    PedalUp,
+    Mechanical,
+    Count
+};
+constexpr size_t kNumAcousticEvents =
+    static_cast<size_t>(AcousticEventKind::Count);
+
+struct AcousticEventProfile {
+    bool measured = false;
+    float onsetDelayMs = 0.0f;
+    float durationMs = 0.0f;
+    float peakLevel = 0.0f;
+    float rmsLevel = 0.0f;
+    float spectralCentroidHz = 0.0f;
+    float decayRate = 0.0f;
+    float transientness = 0.0f;
+    std::array<float, 8> bandEnergy{};
+    std::array<float, 8> bandDecayRates{};
+    bool bandDecayMeasured = false;
+};
+
+struct MicrophoneProfile {
+    std::string name;
+    std::string microphoneType;
+    std::string position;
+    std::string orientation;
+    float azimuthDegrees = 0.0f;
+    float elevationDegrees = 0.0f;
+    bool directionMeasured = false;
+    float distanceMeters = -1.0f;
+    float relativeDelayMs = 0.0f;
+    float stereoPan = 0.0f;
+    float stereoWidth = 0.0f;
+    float channelCorrelation = 0.0f;
+    std::array<float, 16> frequencyResponseDb{};
+    bool frequencyResponseMeasured = false;
+    bool relativeDelayMeasured = false;
+};
+
 struct PedalModel {
     float sustainLevel      = 1.0f;
     float damperReleaseTime = 0.05f;
     float sympatheticGain   = 0.3f;
     float halfPedalCurve    = 0.5f;
+};
+
+// One independently measured sample take. Velocity bounds are MIDI values
+// (inclusive, 1..127); representativeVelocity is the layer's measured center.
+struct VelocityTakeProfile {
+    int midiVelocity = 64;
+    int midiVelocityMin = 1;
+    int midiVelocityMax = 127;
+    int roundRobinIndex = 0;
+    int groupId = 0;
+    std::string takeId;
+    std::string samplePath;
+    std::string micName;
+    int micSlot = 0;
+    float micAzimuthDegrees = 0.0f;
+    float micElevationDegrees = 0.0f;
+    bool micDirectionMeasured = false;
+    bool velocityRangeKnown = false;
+    float fundamentalHz = 440.0f;
+    float inharmonicityB = 0.0001f;
+    float attackDelayMs = 0.0f;
+    float attackTime = 0.005f;
+    float releaseTime = 0.1f;
+    float rmsLevel = 0.0f;
+    float spectralCentroidHz = 0.0f;
+    float stereoPan = 0.0f;
+    float stereoWidth = 0.0f;
+    float interChannelDelayMs = 0.0f;
+    float channelCorrelation = 0.0f;
+    bool stereoMeasured = false;
+    float explicitMicDelayMs = 0.0f;
+    std::array<float, 8> bandDecayRates{};
+    std::array<float, 16> spectralBandEnergy{};
+    std::vector<Partial> partials;
+    std::vector<ModalResonatorParams> bodyModes;
+    MultiStageDecay decay;
+    NoiseStatistics residual;
+    float confidence = 0.0f;
+    bool measured = false;
+};
+
+// Measurement-only data is kept outside KeyProfile so copying a key
+// into the real-time voice graph never copies per-Take vectors or 127 maps.
+struct KeyVelocityTakes {
+    std::vector<VelocityTakeProfile> takes;
+    // Allocate the 127 lookup buckets only for keys with mapped Takes. This
+    // keeps empty per-key/per-mic maps compact on Windows and off the stack.
+    std::vector<std::vector<uint16_t>> midiVelocityMap;
+    // Allocated only when explicit velocity coverage exists. This keeps the
+    // hundreds of empty per-mic/per-key Take stores small on the stack.
+    std::vector<uint8_t> midiVelocityMeasured;
+
+    const std::vector<uint16_t>& takesForVelocity(
+        int midiVelocity) const noexcept {
+        static const std::vector<uint16_t> empty;
+        if (midiVelocity < 1 || midiVelocity > 127 ||
+            midiVelocityMap.size() < 127)
+            return empty;
+        return midiVelocityMap[static_cast<size_t>(midiVelocity - 1)];
+    }
+
+    bool isVelocityMeasured(int midiVelocity) const noexcept {
+        return midiVelocity >= 1 && midiVelocity <= 127 &&
+               midiVelocityMeasured.size() == 127
+            ? midiVelocityMeasured[static_cast<size_t>(midiVelocity - 1)] != 0
+            : false;
+    }
+
+    void completeMissingVelocities() {
+        if (takes.empty())
+            return;
+        const bool hasExplicitVelocity = std::any_of(
+            takes.begin(), takes.end(),
+            [](const VelocityTakeProfile& take) {
+                return take.velocityRangeKnown;
+            });
+        if (!hasExplicitVelocity)
+            return;
+        if (midiVelocityMap.size() != 127)
+            midiVelocityMap.resize(127);
+        if (midiVelocityMeasured.size() != 127)
+            midiVelocityMeasured.assign(127, 0);
+        for (int velocity = 1; velocity <= 127; ++velocity) {
+            auto& bucket = midiVelocityMap[static_cast<size_t>(velocity - 1)];
+            if (!bucket.empty())
+                continue;
+
+            int bestDistance = std::numeric_limits<int>::max();
+            std::vector<uint16_t> nearest;
+            for (size_t takeIndex = 0; takeIndex < takes.size(); ++takeIndex) {
+                const auto& take = takes[takeIndex];
+                if (!take.velocityRangeKnown)
+                    continue;
+                const int low = std::clamp(take.midiVelocityMin, 1, 127);
+                const int high = std::clamp(take.midiVelocityMax, low, 127);
+                const int distance = velocity < low ? low - velocity
+                    : (velocity > high ? velocity - high : 0);
+                if (distance < bestDistance) {
+                    bestDistance = distance;
+                    nearest.clear();
+                    nearest.push_back(static_cast<uint16_t>(takeIndex));
+                } else if (distance == bestDistance) {
+                    nearest.push_back(static_cast<uint16_t>(takeIndex));
+                }
+            }
+            bucket = std::move(nearest);
+        }
+    }
 };
 
 struct KeyProfile {
@@ -117,6 +271,7 @@ struct KeyProfile {
     float releaseTime = 0.1f;
     float keyOffNoiseGain = 0.05f;
     float confidence = 1.0f;
+
 };
 
 // One tonal profile per microphone slot
@@ -167,8 +322,15 @@ struct InstrumentProfile {
 
     // Per-mic key data (optional; empty partials = unused)
     std::array<std::array<KeyProfile, kNumKeys>, kMaxMicSlots> micKeys{};
+    // Variable-length Take data is kept beside, not inside, the real-time key
+    // records. This also preserves independent round robins across mic slots.
+    std::array<KeyVelocityTakes, kNumKeys> keyVelocityTakes{};
+    std::array<std::array<KeyVelocityTakes, kNumKeys>, kMaxMicSlots>
+        micKeyVelocityTakes{};
     bool hasMicProfiles = false;
     MicBlendSettings defaultMicBlend{};
+    std::vector<MicrophoneProfile> microphones;
+    std::array<AcousticEventProfile, kNumAcousticEvents> eventProfiles{};
 
     // Learned mechanical / noise models (from dedicated noise samples)
     NoiseStatistics hammerNoise;

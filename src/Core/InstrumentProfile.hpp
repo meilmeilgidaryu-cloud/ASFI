@@ -2,6 +2,7 @@
 
 #include "Types.hpp"
 #include <string>
+#include <memory>
 
 namespace sfs {
 
@@ -11,6 +12,7 @@ namespace sfs {
 bool saveInstrumentProfile(const InstrumentProfile& profile, const std::string& path);
 bool loadInstrumentProfile(InstrumentProfile& profile, const std::string& path);
 
+std::unique_ptr<InstrumentProfile> createDefaultPianoProfileStorage();
 InstrumentProfile createDefaultPianoProfile();
 
 } // namespace sfs

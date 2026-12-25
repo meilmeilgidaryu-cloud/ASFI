@@ -40,14 +40,15 @@ int main() {
     // Media Foundation is initialized on the test's main thread and
     // explicitly shut down after decoder fallback checks.
     const bool mediaFoundationAvailable = initializeMediaFoundation();
+    reportTestStage("media foundation initialized");
 
     // Profile
     // InstrumentProfile owns hundreds of vector-bearing key records. Keep
     // the fixture on the heap so Debug stack instrumentation cannot exhaust
     // the single test runner's main-thread stack when later engines are created.
-    auto profileStorage =
-        std::make_unique<InstrumentProfile>(createDefaultPianoProfile());
+    auto profileStorage = createDefaultPianoProfileStorage();
     auto& p = *profileStorage;
+    reportTestStage("default profile created");
     assert(p.numKeys == 88);
     assert(p.keys[0].fundamentalHz > 20.0f);
     assert(!p.keys[40].partials.empty());
@@ -133,6 +134,12 @@ int main() {
     assert(stereoWav.samples.size() == 2);
     assert(std::abs(stereoWav.samples[0]) < 1e-7f);
     assert(std::abs(stereoWav.samples[1] + 1.0f / 65536.0f) < 1e-7f);
+    assert(stereoWav.leftSamples.size() == 2);
+    assert(stereoWav.rightSamples.size() == 2);
+    assert(std::abs(stereoWav.leftSamples[0] - 0.5f) < 1e-7f);
+    assert(std::abs(stereoWav.rightSamples[0] + 0.5f) < 1e-7f);
+    assert(stereoWav.leftSamples[1] > 0.9999f);
+    assert(stereoWav.rightSamples[1] < -0.9999f);
     const auto discoveredWavs = WavLoader::findWavFiles(wavTestDir.string());
     assert(discoveredWavs.size() == 1);
 
@@ -268,6 +275,7 @@ int main() {
                                  std::filesystem::file_size(truncatedPath) - 1);
     const WavData truncatedWav = WavLoader::load(truncatedPath.string());
     assert(!truncatedWav.valid);
+    reportTestStage("completed: basic WAV/AIFF/AIFC/FLAC fixtures");
 
     // WAVE_FORMAT_EXTENSIBLE PCM24 with validBitsPerSample==0 uses the
     // container bit depth and sign-extends 24-bit negative samples correctly.
@@ -495,6 +503,7 @@ int main() {
     // section tags on one line. Control/global/group opcodes are inherited by
     // regions, quoted sample paths may contain spaces, and note ranges map to
     // their midpoint when no explicit pitch center is supplied.
+    reportTestStage("starting: multi-region SFZ fixtures");
     const auto layeredSfzPath = sfzDir / "layered-piano.sfz";
     {
         std::ofstream out(layeredSfzPath);
@@ -502,17 +511,40 @@ int main() {
         out << "<control> default_path=\"alternate samples\"\n"
                "<global> lovel=12 hivel=96\n"
                "<group> group=17 seq_length=3\n"
-               "<region> sample=\"Grand Piano/Sample C4.wav\" key=60 seq_position=2\n"
+               "<region> sample=\"Grand Piano/Sample C4.wav\" key=60 seq_position=2 "
+               "mic_type=\"Neumann KM184\" mic_position=\"Close ORTF\" "
+               "mic_orientation=cardioid "
+               "mic_distance_mm=250 micdelay=0.35ms "
+               "mic_azimuth_deg=45 mic_elevation_deg=-10\n"
                "<region> sample=\"Grand Piano/Range D4.wav\" lokey=61 hikey=64 seq_position=3\n"
                "<group> group=18 lovel=30 hivel=80 "
-               "<region> sample=E4.wav pitch_keycenter=65 trigger=release // trailing comment\n";
+               "<region> sample=E4.wav pitch_keycenter=65 trigger=release // trailing comment\n"
+               "<region> sample=Pedal_Down.wav label=pedal_down\n"
+               "<region> sample=\"Grand Piano/Note Attack F4.wav\" key=65 "
+               "trigger=attack\n"
+               "<region> sample=\"Grand Piano/Mic Distance G4.wav\" key=67 "
+               "mic_type=DPA mic_position=Room mic_distance_m=1.25 "
+               "mic_delay=1.25\n";
     }
     const auto layeredRegions =
         SfzParser::parse(layeredSfzPath.string(), sfzDir.string());
-    assert(layeredRegions.size() == 3);
+    reportTestStage("completed: multi-region SFZ parse");
+    assert(layeredRegions.size() == 6);
     assert(layeredRegions[0].midiNote == 60);
     assert(layeredRegions[0].groupId == 17);
     assert(layeredRegions[0].roundRobin == 2);
+    assert(layeredRegions[0].velocityRangeKnown);
+    assert(layeredRegions[0].midiVelocityMin == 12);
+    assert(layeredRegions[0].midiVelocityMax == 96);
+    assert(layeredRegions[0].micType == "Neumann KM184");
+    assert(layeredRegions[0].micPositionName == "Close ORTF");
+    assert(layeredRegions[0].mic == KontaktMicPosition::Close);
+    assert(layeredRegions[0].micOrientation == "cardioid");
+    assert(std::abs(layeredRegions[0].micDistanceMeters - 0.25f) < 1e-6f);
+    assert(std::abs(layeredRegions[0].explicitMicDelayMs - 0.35f) < 1e-5f);
+    assert(layeredRegions[0].micDirectionMeasured);
+    assert(std::abs(layeredRegions[0].micAzimuthDegrees - 45.0f) < 1e-6f);
+    assert(std::abs(layeredRegions[0].micElevationDegrees + 10.0f) < 1e-6f);
     assert(std::abs(layeredRegions[0].velocityMin - 12.0f / 127.0f) < 1e-6f);
     assert(std::abs(layeredRegions[0].velocityMax - 96.0f / 127.0f) < 1e-6f);
     assert(std::filesystem::path(layeredRegions[0].path) ==
@@ -522,14 +554,348 @@ int main() {
     assert(layeredRegions[1].roundRobin == 3);
     assert(layeredRegions[2].midiNote == 65);
     assert(layeredRegions[2].groupId == 18);
-    assert(layeredRegions[2].articulation == KontaktArticulation::Release);
+    assert(layeredRegions[2].articulation == KontaktArticulation::KeyRelease);
     assert(std::abs(layeredRegions[2].velocityMin - 30.0f / 127.0f) < 1e-6f);
     assert(std::abs(layeredRegions[2].velocityMax - 80.0f / 127.0f) < 1e-6f);
+    assert(layeredRegions[3].midiNote == -1);
+    assert(layeredRegions[3].articulation == KontaktArticulation::PedalDown);
+    assert(layeredRegions[4].midiNote == 65);
+    assert(layeredRegions[4].articulation == KontaktArticulation::Sustain);
+    assert(layeredRegions[5].midiNote == 67);
+    assert(layeredRegions[5].micType == "DPA");
+    assert(layeredRegions[5].micPositionName == "Room");
+    assert(std::abs(layeredRegions[5].micDistanceMeters - 1.25f) < 1e-6f);
+    assert(std::abs(layeredRegions[5].explicitMicDelayMs - 1.25f) < 1e-5f);
     const auto discoveredSfz = SfzParser::findSfzFiles(wavTestDir.string());
     assert(discoveredSfz.size() == 2);
+
+    // Filename-mapped Take layers preserve the note token ahead of velocity,
+    // RR and microphone numbers in the same filename.
+    const auto namedTakeDir = wavTestDir / "named-takes";
+    std::filesystem::create_directories(namedTakeDir);
+    const std::array<const char*, 11> namedTakeFiles{{
+        "C4_vel64_RR1_Neumann_Close_dist25cm_az_45deg_el_-10deg.wav",
+        "C4_vel96_RR2_Neumann_Close_dist25cm.wav",
+        "C4_v80_RR5_Neumann_Close_dist25cm.wav",
+        "C4_velocity20-100_RR3_group7_DPA_Room_cardioid.wav",
+        "key_press.wav",
+        "key_release.wav",
+        "hammer_noise.wav",
+        "action.wav",
+        "damper.wav",
+        "pedal_down.wav",
+        "pedal_up.wav"
+    }};
+    for (const char* filename : namedTakeFiles) {
+        std::ofstream out(namedTakeDir / filename, std::ios::binary);
+        out.write("fixture", 7);
+        assert(out.good());
+    }
+    // Probe metadata tokens in increasing complexity before scanning the
+    // directory. This makes Windows CRT fast-fail reports attributable to one
+    // exact annotation rather than the whole recursive scan.
+    const std::array<const char*, 7> metadataProbes{{
+        "C4.wav",
+        "C4_vel64_RR1.wav",
+        "C4_vel64_RR1_Neumann.wav",
+        "C4_vel64_RR1_Neumann_Close.wav",
+        "C4_vel64_RR1_Neumann_Close_dist25cm.wav",
+        "C4_vel64_RR1_Neumann_Close_dist25cm_az_45deg.wav",
+        "C4_vel64_RR1_Neumann_Close_dist25cm_az_45deg_el_-10deg.wav"
+    }};
+    for (const char* probe : metadataProbes) {
+        reportTestStage((std::string("metadata probe: ") + probe).c_str());
+        const auto parsed =
+            KontaktMapper::parseSamplePath((namedTakeDir / probe).string());
+        assert(parsed.valid);
+        reportTestStage("metadata probe passed");
+    }
+
+    // Parse each synthetic filename independently before recursive discovery
+    // so a malformed token cannot obscure which Take/event mapping fails.
+    for (const char* filename : namedTakeFiles) {
+        reportTestStage((std::string("parse filename: ") + filename).c_str());
+        const auto singleTake =
+            KontaktMapper::parseSamplePath((namedTakeDir / filename).string());
+        assert(singleTake.valid);
+        reportTestStage("parsed filename successfully");
+    }
+    reportTestStage("starting: named Take and event scan");
+    const auto namedTakes = KontaktMapper::scanLibrary(namedTakeDir.string());
+    reportTestStage("completed: named Take and event scan");
+    assert(namedTakes.size() == namedTakeFiles.size());
+    for (const auto& take : namedTakes) {
+        if (take.articulation == KontaktArticulation::Sustain)
+            assert(take.midiNote == 60);
+        else
+            assert(take.midiNote == -1 || (take.midiNote >= 21 && take.midiNote <= 108));
+    }
+    const auto exactVelocityTake = std::find_if(
+        namedTakes.begin(), namedTakes.end(),
+        [](const KontaktSampleRef& take) {
+            return take.midiVelocityMin == 64 && take.midiVelocityMax == 64;
+        });
+    assert(exactVelocityTake != namedTakes.end());
+    assert(exactVelocityTake->velocityRangeKnown);
+    assert(exactVelocityTake->roundRobin == 1);
+    assert(exactVelocityTake->micType == "neumann");
+    assert(exactVelocityTake->micPositionName == "Close");
+    assert(std::abs(exactVelocityTake->micDistanceMeters - 0.25f) < 1e-6f);
+    assert(exactVelocityTake->micDirectionMeasured);
+    assert(std::abs(exactVelocityTake->micAzimuthDegrees - 45.0f) < 1e-6f);
+    assert(std::abs(exactVelocityTake->micElevationDegrees + 10.0f) < 1e-6f);
+    const auto rangeTake = std::find_if(
+        namedTakes.begin(), namedTakes.end(),
+        [](const KontaktSampleRef& take) {
+            return take.midiVelocityMin == 20 && take.midiVelocityMax == 100;
+        });
+    assert(rangeTake != namedTakes.end());
+    assert(rangeTake->roundRobin == 3);
+    assert(rangeTake->groupId == 7);
+    assert(rangeTake->micType == "dpa");
+    assert(rangeTake->micPositionName == "Room");
+    assert(exactVelocityTake->takeId != rangeTake->takeId);
+    const auto compactVelocityTake = std::find_if(
+        namedTakes.begin(), namedTakes.end(),
+        [](const KontaktSampleRef& take) {
+            return take.midiVelocityMin == 80 && take.midiVelocityMax == 80;
+        });
+    assert(compactVelocityTake != namedTakes.end());
+    assert(compactVelocityTake->velocityRangeKnown);
+    assert(compactVelocityTake->roundRobin == 5);
+    assert(compactVelocityTake->takeId != exactVelocityTake->takeId);
+
+    const auto findEvent = [&](KontaktArticulation articulation) {
+        return std::find_if(namedTakes.begin(), namedTakes.end(),
+            [articulation](const KontaktSampleRef& sample) {
+                return sample.articulation == articulation;
+            });
+    };
+    assert(findEvent(KontaktArticulation::KeyPress) != namedTakes.end());
+    assert(findEvent(KontaktArticulation::KeyRelease) != namedTakes.end());
+    assert(findEvent(KontaktArticulation::Hammer) != namedTakes.end());
+    assert(findEvent(KontaktArticulation::Action) != namedTakes.end());
+    assert(findEvent(KontaktArticulation::Damper) != namedTakes.end());
+    assert(findEvent(KontaktArticulation::PedalDown) != namedTakes.end());
+    assert(findEvent(KontaktArticulation::PedalUp) != namedTakes.end());
+
     std::filesystem::remove_all(wavTestDir);
     shutdownMediaFoundation();
     reportTestStage("completed: expanded audio formats, Media Foundation fallback and SFZ fixtures");
+
+    // Event analysis records onset/active duration and spectral characteristics
+    // independently of pitched-note fundamental detection.
+    std::vector<float> mechanicalEvent(8192, 0.0f);
+    for (size_t i = 480; i < mechanicalEvent.size(); ++i) {
+        const float t = static_cast<float>(i - 480) / 48000.0f;
+        mechanicalEvent[i] = 0.7f * std::exp(-t * 36.0f) *
+            std::sin(2.0f * kPi * 1800.0f * t);
+    }
+    const auto eventMetrics = AnalysisPipeline::analyzeEvent(
+        mechanicalEvent.data(), mechanicalEvent.size(), 48000.0f);
+    assert(eventMetrics.measured);
+    assert(eventMetrics.onsetDelayMs >= 5.0f);
+    assert(eventMetrics.durationMs > 5.0f);
+    assert(eventMetrics.peakLevel > 0.1f);
+    assert(eventMetrics.spectralCentroidHz > 0.0f);
+    assert(eventMetrics.bandDecayMeasured);
+    for (float rate : eventMetrics.bandDecayRates)
+        assert(std::isfinite(rate));
+
+    // Stereo metrics are retained alongside the mono pitch-analysis signal.
+    std::vector<float> stereoLeft(8192);
+    std::vector<float> stereoRight(8192);
+    for (size_t i = 0; i < stereoLeft.size(); ++i) {
+        const float phase = 2.0f * kPi * 440.0f *
+                            static_cast<float>(i) / 48000.0f;
+        stereoLeft[i] = 0.8f * std::sin(phase);
+        stereoRight[i] = 0.2f * std::sin(phase - 2.0f * kPi * 8.0f / 48000.0f);
+    }
+    const auto stereoMetrics = AnalysisPipeline::analyze(
+        stereoLeft.data(), stereoLeft.size(), 48000.0f, 440.0f,
+        stereoLeft.data(), stereoRight.data());
+    assert(stereoMetrics.stereoPan < -0.3f);
+    assert(stereoMetrics.stereoWidth > 0.1f);
+    assert(std::abs(stereoMetrics.interChannelDelayMs) < 2.5f);
+    assert(stereoMetrics.spectralCentroidHz > 0.0f);
+
+    // A persistent non-harmonic peak is recorded as a body resonance mode,
+    // separately from the note's harmonic partial series.
+    std::vector<float> resonantNote(16384);
+    for (size_t i = 0; i < resonantNote.size(); ++i) {
+        const float t = static_cast<float>(i) / 48000.0f;
+        resonantNote[i] =
+            0.55f * std::sin(2.0f * kPi * 440.0f * t) +
+            0.14f * std::sin(2.0f * kPi * 880.0f * t) +
+            0.30f * std::sin(2.0f * kPi * 1500.0f * t) *
+                std::exp(-t * 2.0f);
+    }
+    const auto resonanceAnalysis = AnalysisPipeline::analyze(
+        resonantNote.data(), resonantNote.size(), 48000.0f, 440.0f);
+    assert(!resonanceAnalysis.bodyModes.empty());
+    const auto resonancePeak = std::min_element(
+        resonanceAnalysis.bodyModes.begin(), resonanceAnalysis.bodyModes.end(),
+        [](const ModalResonatorParams& left, const ModalResonatorParams& right) {
+            return std::abs(left.frequency - 1500.0f) <
+                   std::abs(right.frequency - 1500.0f);
+        });
+    assert(resonancePeak != resonanceAnalysis.bodyModes.end());
+    assert(std::abs(resonancePeak->frequency - 1500.0f) < 120.0f);
+
+    // Microphone annotation parsing does not infer a distance from a generic
+    // "close" label, but records explicitly named type, angle, distance and delay.
+    KontaktSampleRef micMetadata;
+    KontaktMapper::inferMicMetadata(
+        micMetadata, "Close Neumann KM184 cardioid dist_25cm delay_0.7ms");
+    assert(micMetadata.mic == KontaktMicPosition::Close);
+    assert(micMetadata.micType == "neumann");
+    assert(micMetadata.micOrientation == "cardioid");
+    assert(std::abs(micMetadata.micDistanceMeters - 0.25f) < 1e-6f);
+    assert(std::abs(micMetadata.explicitMicDelayMs - 0.7f) < 1e-5f);
+
+    // MIDI velocities are exact integer buckets and each velocity can resolve
+    // multiple round-robin takes while retaining each source sample separately.
+    KeyVelocityTakes velocityKey;
+    VelocityTakeProfile quietTake;
+    quietTake.midiVelocityMin = 1;
+    quietTake.midiVelocityMax = 48;
+    quietTake.midiVelocity = 24;
+    quietTake.velocityRangeKnown = true;
+    quietTake.roundRobinIndex = 1;
+    quietTake.takeId = "soft-rr1";
+    quietTake.micAzimuthDegrees = 45.0f;
+    quietTake.micElevationDegrees = -10.0f;
+    quietTake.micDirectionMeasured = true;
+    quietTake.measured = true;
+    quietTake.bodyModes.push_back({1500.0f, 0.3f, 22.0f, 4.0f});
+    velocityKey.takes.push_back(quietTake);
+    velocityKey.midiVelocityMap.resize(127);
+    velocityKey.midiVelocityMap[0].push_back(0);
+    velocityKey.midiVelocityMap[47].push_back(0);
+    VelocityTakeProfile loudTake = quietTake;
+    loudTake.midiVelocityMin = 49;
+    loudTake.midiVelocityMax = 127;
+    loudTake.midiVelocity = 88;
+    loudTake.roundRobinIndex = 2;
+    loudTake.takeId = "loud-rr2";
+    velocityKey.takes.push_back(loudTake);
+    velocityKey.midiVelocityMap[48].push_back(1);
+    velocityKey.midiVelocityMap[126].push_back(1);
+    velocityKey.midiVelocityMeasured.resize(127, 0);
+    for (size_t velocity = 0; velocity < 127; ++velocity)
+        velocityKey.midiVelocityMeasured[velocity] = true;
+    assert(velocityKey.takesForVelocity(1).size() == 1);
+    assert(velocityKey.takesForVelocity(48).front() == 0);
+    assert(velocityKey.takesForVelocity(49).front() == 1);
+    assert(velocityKey.takesForVelocity(127).front() == 1);
+    assert(velocityKey.takesForVelocity(0).empty());
+    assert(velocityKey.isVelocityMeasured(1));
+    assert(velocityKey.isVelocityMeasured(127));
+
+    // Sparse exact-velocity samples still resolve every MIDI input, but only
+    // the recorded velocity points are labeled as directly measured.
+    KeyVelocityTakes sparseVelocityMap;
+    VelocityTakeProfile exact64;
+    exact64.velocityRangeKnown = true;
+    exact64.midiVelocity = 64;
+    exact64.midiVelocityMin = 64;
+    exact64.midiVelocityMax = 64;
+    sparseVelocityMap.takes.push_back(exact64);
+    sparseVelocityMap.midiVelocityMap.resize(127);
+    sparseVelocityMap.midiVelocityMap[63].push_back(0);
+    sparseVelocityMap.midiVelocityMeasured.resize(127, 0);
+    sparseVelocityMap.midiVelocityMeasured[63] = 1;
+    VelocityTakeProfile exact96 = exact64;
+    exact96.midiVelocity = 96;
+    exact96.midiVelocityMin = 96;
+    exact96.midiVelocityMax = 96;
+    sparseVelocityMap.takes.push_back(exact96);
+    sparseVelocityMap.midiVelocityMap[95].push_back(1);
+    sparseVelocityMap.midiVelocityMeasured[95] = 1;
+    sparseVelocityMap.completeMissingVelocities();
+    assert(sparseVelocityMap.takesForVelocity(1).front() == 0);
+    assert(sparseVelocityMap.takesForVelocity(127).front() == 1);
+    assert(sparseVelocityMap.takesForVelocity(80).size() == 2);
+    assert(!sparseVelocityMap.isVelocityMeasured(1));
+    assert(sparseVelocityMap.isVelocityMeasured(64));
+    assert(!sparseVelocityMap.isVelocityMeasured(127));
+
+    KeyVelocityTakes unknownVelocityMap;
+    unknownVelocityMap.takes.push_back(VelocityTakeProfile{});
+    unknownVelocityMap.completeMissingVelocities();
+    assert(unknownVelocityMap.takesForVelocity(64).empty());
+
+    // Version-2 profile serialization round-trips Take variations, the exact
+    // MIDI velocity map, event envelopes, and microphone geometry/response.
+    const auto serializedProfilePath =
+        std::filesystem::temp_directory_path() / "ASFI-profile-v2-test.sfsprof";
+    auto serializationSource = createDefaultPianoProfileStorage();
+    serializationSource->keyVelocityTakes[39] = velocityKey;
+    serializationSource->micKeyVelocityTakes[
+        static_cast<size_t>(MicSlot::Close)][39] = velocityKey;
+    serializationSource->hasMicProfiles = true;
+    serializationSource->defaultMicBlend = {0.7f, 0.2f, 0.1f, 0.0f};
+    serializationSource->micKeys[static_cast<size_t>(MicSlot::Close)][39] =
+        serializationSource->keys[39];
+    serializationSource->micKeys[static_cast<size_t>(MicSlot::Close)][39]
+        .partials.push_back({1.0f, 0.8f, 0.0f, 2.0f, 0.01f, 0.9f});
+    serializationSource->micKeys[static_cast<size_t>(MicSlot::Close)][39]
+        .bodyModes.push_back({2400.0f, 0.2f, 18.0f, 5.0f});
+    serializationSource->keys[39].bodyModes =
+        {{1500.0f, 0.3f, 22.0f, 4.0f}};
+    MicrophoneProfile serializedMic;
+    serializedMic.name = "Close Neumann";
+    serializedMic.microphoneType = "neumann";
+    serializedMic.position = "Close";
+    serializedMic.orientation = "cardioid";
+    serializedMic.azimuthDegrees = 45.0f;
+    serializedMic.elevationDegrees = -10.0f;
+    serializedMic.directionMeasured = true;
+    serializedMic.distanceMeters = 0.25f;
+    serializedMic.relativeDelayMs = 0.35f;
+    serializedMic.frequencyResponseDb[3] = -2.5f;
+    serializedMic.frequencyResponseMeasured = true;
+    serializedMic.relativeDelayMeasured = true;
+    serializationSource->microphones.push_back(serializedMic);
+    serializationSource->eventProfiles[
+        static_cast<size_t>(AcousticEventKind::Hammer)] = eventMetrics;
+    assert(saveInstrumentProfile(*serializationSource, serializedProfilePath.string()));
+    auto serializationLoaded = std::make_unique<InstrumentProfile>();
+    assert(loadInstrumentProfile(*serializationLoaded, serializedProfilePath.string()));
+    assert(serializationLoaded->keyVelocityTakes[39].takes.size() == 2);
+    assert(serializationLoaded->keyVelocityTakes[39].takesForVelocity(1).front() == 0);
+    assert(serializationLoaded->keyVelocityTakes[39].takesForVelocity(127).front() == 1);
+    assert(serializationLoaded->keyVelocityTakes[39].isVelocityMeasured(1));
+    assert(serializationLoaded->keyVelocityTakes[39].isVelocityMeasured(127));
+    assert(serializationLoaded->keyVelocityTakes[39].takes[1].takeId == "loud-rr2");
+    assert(serializationLoaded->keyVelocityTakes[39].takes[0].micDirectionMeasured);
+    assert(std::abs(serializationLoaded->keyVelocityTakes[39].takes[0].micAzimuthDegrees - 45.0f) < 1e-6f);
+    assert(std::abs(serializationLoaded->keyVelocityTakes[39].takes[0].micElevationDegrees + 10.0f) < 1e-6f);
+    assert(serializationLoaded->keys[39].bodyModes.size() == 1);
+    assert(serializationLoaded->hasMicProfiles);
+    assert(std::abs(serializationLoaded->defaultMicBlend.close - 0.7f) < 1e-6f);
+    const auto& savedCloseMicKey =
+        serializationLoaded->micKeys[static_cast<size_t>(MicSlot::Close)][39];
+    assert(savedCloseMicKey.partials.size() ==
+           serializationSource->micKeys[static_cast<size_t>(MicSlot::Close)][39]
+               .partials.size());
+    assert(!savedCloseMicKey.partials.empty());
+    assert(std::abs(savedCloseMicKey.partials.back().amplitude - 0.8f) < 1e-6f);
+    assert(savedCloseMicKey.bodyModes.size() == 1);
+    assert(std::abs(savedCloseMicKey.bodyModes[0].frequency - 2400.0f) < 1e-6f);
+    assert(serializationLoaded->keyVelocityTakes[39].takes[0].bodyModes.size() == 1);
+    assert(serializationLoaded->micKeyVelocityTakes[
+        static_cast<size_t>(MicSlot::Close)][39].takes.size() == 2);
+    assert(serializationLoaded->microphones.size() == 1);
+    assert(serializationLoaded->microphones[0].microphoneType == "neumann");
+    assert(std::abs(serializationLoaded->microphones[0].distanceMeters - 0.25f) < 1e-6f);
+    assert(serializationLoaded->microphones[0].directionMeasured);
+    assert(std::abs(serializationLoaded->microphones[0].azimuthDegrees - 45.0f) < 1e-6f);
+    assert(std::abs(serializationLoaded->microphones[0].elevationDegrees + 10.0f) < 1e-6f);
+    assert(std::abs(serializationLoaded->microphones[0].frequencyResponseDb[3] + 2.5f) < 1e-6f);
+    assert(serializationLoaded->eventProfiles[
+        static_cast<size_t>(AcousticEventKind::Hammer)].measured);
+    std::filesystem::remove(serializedProfilePath);
 
     // An empty library and silent audio must never be reported as a successful
     // measurement or manufacture a default profile with a false success state.

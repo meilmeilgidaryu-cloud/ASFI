@@ -170,6 +170,12 @@ public:
                     velocityHigh = std::clamp(parsed, 0, 127);
                 ref.velocityMin = velocityLow / 127.0f;
                 ref.velocityMax = velocityHigh / 127.0f;
+                ref.velocityRangeKnown =
+                    !get("lovel").empty() || !get("hivel").empty();
+                ref.midiVelocityMin = velocityLow == 0 ? 1 : velocityLow;
+                ref.midiVelocityMax = velocityHigh;
+                if (ref.midiVelocityMax < ref.midiVelocityMin)
+                    std::swap(ref.midiVelocityMin, ref.midiVelocityMax);
                 if (ref.velocityMax < ref.velocityMin)
                     std::swap(ref.velocityMin, ref.velocityMax);
 
@@ -177,12 +183,118 @@ public:
                     ref.roundRobin = parsed;
                 if (parseInteger(get("group"), parsed))
                     ref.groupId = parsed;
+                ref.takeId = sampleName + "#group" +
+                    std::to_string(ref.groupId) + "#rr" +
+                    std::to_string(ref.roundRobin) + "#vel" +
+                    std::to_string(ref.midiVelocityMin) + "-" +
+                    std::to_string(ref.midiVelocityMax);
+
+                ref.micName = get("mic_name");
+                ref.micType = get("mic_type");
+                ref.micPositionName = get("mic_position");
+                ref.micOrientation = get("mic_orientation");
+                const auto parseAngle = [&](const char* opcode,
+                                            const char* suffix,
+                                            float minimum,
+                                            float maximum,
+                                            float& destination) {
+                    std::string value = trim(get(opcode));
+                    if (value.empty())
+                        return false;
+                    if (value.size() >= std::char_traits<char>::length(suffix) &&
+                        lower(value.substr(value.size() -
+                            std::char_traits<char>::length(suffix))) == suffix) {
+                        value.resize(value.size() -
+                            std::char_traits<char>::length(suffix));
+                    }
+                    try {
+                        size_t consumed = 0;
+                        const float angle = std::stof(value, &consumed);
+                        if (consumed != value.size() || !std::isfinite(angle) ||
+                            angle < minimum || angle > maximum)
+                            return false;
+                        destination = angle;
+                        return true;
+                    } catch (...) {
+                        return false;
+                    }
+                };
+                const bool explicitAzimuth =
+                    parseAngle("mic_azimuth_deg", "deg", -360.0f, 360.0f,
+                               ref.micAzimuthDegrees) ||
+                    parseAngle("mic_azimuth", "deg", -360.0f, 360.0f,
+                               ref.micAzimuthDegrees) ||
+                    parseAngle("mic_az", "deg", -360.0f, 360.0f,
+                               ref.micAzimuthDegrees);
+                const bool explicitElevation =
+                    parseAngle("mic_elevation_deg", "deg", -90.0f, 90.0f,
+                               ref.micElevationDegrees) ||
+                    parseAngle("mic_elevation", "deg", -90.0f, 90.0f,
+                               ref.micElevationDegrees) ||
+                    parseAngle("mic_elev", "deg", -90.0f, 90.0f,
+                               ref.micElevationDegrees);
+                ref.micDirectionMeasured =
+                    explicitAzimuth || explicitElevation;
+                const auto parseDistance = [&](const char* opcode,
+                                                float unitScale) {
+                    const std::string value = trim(get(opcode));
+                    if (value.empty())
+                        return false;
+                    try {
+                        size_t consumed = 0;
+                        const float distance = std::stof(value, &consumed);
+                        if (consumed != value.size() ||
+                            !std::isfinite(distance) || distance <= 0.0f)
+                            return false;
+                        const float meters = distance * unitScale;
+                        if (!std::isfinite(meters) || meters > 100.0f)
+                            return false;
+                        ref.micDistanceMeters = meters;
+                        return true;
+                    } catch (...) {
+                        return false;
+                    }
+                };
+                if (!parseDistance("mic_distance_mm", 0.001f) &&
+                    !parseDistance("mic_distance_cm", 0.01f))
+                    parseDistance("mic_distance_m", 1.0f);
+                std::string micDelay = get("micdelay");
+                if (micDelay.empty())
+                    micDelay = get("mic_delay");
+                if (micDelay.empty())
+                    micDelay = get("mic_delay_ms");
+                if (!micDelay.empty() &&
+                    lower(micDelay).find("ms") == std::string::npos)
+                    micDelay += "ms";
+                const std::string micContext =
+                    get("mic") + " " + get("mic_name") + " " +
+                    get("mic_type") + " " + get("mic_position") + " " +
+                    get("mic_orientation") + " micdelay=" + micDelay +
+                    " azimuth=" + get("mic_azimuth_deg") + "deg elevation=" +
+                    get("mic_elevation_deg") + "deg " + sampleName;
+                KontaktMapper::inferMicMetadata(ref, micContext);
 
                 const std::string trigger = lower(get("trigger"));
                 const std::string label = lower(get("sw_label") + " " + get("label"));
                 if (trigger.find("release") != std::string::npos ||
                     label.find("release") != std::string::npos) {
-                    ref.articulation = KontaktArticulation::Release;
+                    ref.articulation = KontaktArticulation::KeyRelease;
+                } else if (label.find("keypress") != std::string::npos) {
+                    // SFZ trigger=attack is the ordinary note-on trigger for
+                    // sustained instrument regions, not a mechanical key
+                    // action recording. Only explicit event labels classify
+                    // a region as a separate key-press recording.
+                    ref.articulation = KontaktArticulation::KeyPress;
+                } else if (label.find("hammer") != std::string::npos) {
+                    ref.articulation = KontaktArticulation::Hammer;
+                } else if (label.find("action") != std::string::npos) {
+                    ref.articulation = KontaktArticulation::Action;
+                } else if (label.find("damper") != std::string::npos) {
+                    ref.articulation = KontaktArticulation::Damper;
+                } else if (label.find("pedal_down") != std::string::npos) {
+                    ref.articulation = KontaktArticulation::PedalDown;
+                } else if (label.find("pedal_up") != std::string::npos) {
+                    ref.articulation = KontaktArticulation::PedalUp;
                 } else if (label.find("pedal") != std::string::npos) {
                     ref.articulation = KontaktArticulation::Pedal;
                 } else if (label.find("stacc") != std::string::npos) {
@@ -191,7 +303,12 @@ public:
                     ref.articulation = KontaktArticulation::Sustain;
                 }
 
-                if (ref.midiNote >= 21 && ref.midiNote <= 108)
+                const bool hasPitchedNote =
+                    ref.midiNote >= 21 && ref.midiNote <= 108;
+                const bool hasStandaloneEvent =
+                    ref.articulation != KontaktArticulation::Unknown &&
+                    ref.articulation != KontaktArticulation::Sustain;
+                if (hasPitchedNote || hasStandaloneEvent)
                     result.push_back(std::move(ref));
             }
 

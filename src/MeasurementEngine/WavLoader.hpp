@@ -19,7 +19,9 @@
 namespace sfs {
 
 struct WavData {
-    std::vector<float> samples; // Mono float samples.
+    std::vector<float> samples; // Mono fold-down for tonal analysis.
+    std::vector<float> leftSamples;
+    std::vector<float> rightSamples;
     int sampleRate = 44100;
     int numChannels = 1;
     int bitsPerSample = 16;
@@ -373,6 +375,10 @@ public:
         wav.numFrames = frames;
 
         wav.samples.resize(frames);
+        if (channels >= 2) {
+            wav.leftSamples.resize(frames);
+            wav.rightSamples.resize(frames);
+        }
         input.clear();
         input.seekg(dataPosition, std::ios::beg);
         if (!input) {
@@ -406,6 +412,7 @@ public:
                     raw.data() + frame * static_cast<size_t>(blockAlign);
                 double sum = 0.0;
                 double weightSum = 0.0;
+                std::array<float, 2> firstStereoChannels{};
 
                 for (size_t channel = 0; channel < channels; ++channel) {
                     const uint8_t* sampleData =
@@ -463,6 +470,9 @@ public:
                                  integerScale;
                     }
 
+                    if (channel < 2)
+                        firstStereoChannels[channel] = static_cast<float>(sample);
+
                     double channelWeight = 1.0;
                     if (channelMask != 0) {
                         // WAVE extensible channel order follows the ascending
@@ -499,6 +509,12 @@ public:
                 const float output = static_cast<float>(mono);
                 wav.samples[frameOffset + frame] =
                     std::isfinite(output) ? output : 0.0f;
+                if (channels >= 2) {
+                    wav.leftSamples[frameOffset + frame] =
+                        firstStereoChannels[0];
+                    wav.rightSamples[frameOffset + frame] =
+                        firstStereoChannels[1];
+                }
             }
 
             frameOffset += framesThisRead;
@@ -745,6 +761,10 @@ private:
         audio.bitsPerSample = sampleBits;
         audio.numFrames = frames;
         audio.samples.resize(frames);
+        if (channels >= 2) {
+            audio.leftSamples.resize(frames);
+            audio.rightSamples.resize(frames);
+        }
         input.clear();
         input.seekg(samplePosition, std::ios::beg);
         if (!input) {
@@ -775,6 +795,7 @@ private:
             for (size_t frame = 0; frame < framesThisRead; ++frame) {
                 const uint8_t* frameData = raw.data() + frame * blockAlign;
                 double sum = 0.0;
+                std::array<float, 2> firstStereoChannels{};
                 for (size_t channel = 0; channel < channels; ++channel) {
                     const uint8_t* source = frameData + channel * bytesPerSample;
                     double sample = 0.0;
@@ -828,7 +849,15 @@ private:
                         }
                         sample = static_cast<double>(signedValue) / integerScale;
                     }
+                    if (channel < 2)
+                        firstStereoChannels[channel] = static_cast<float>(sample);
                     sum += sample;
+                }
+                if (channels >= 2) {
+                    audio.leftSamples[frameOffset + frame] =
+                        firstStereoChannels[0];
+                    audio.rightSamples[frameOffset + frame] =
+                        firstStereoChannels[1];
                 }
                 const float mono = static_cast<float>(
                     sum / static_cast<double>(channels));

@@ -6,9 +6,10 @@
 #include <vector>
 #include <map>
 #include <set>
-#include <regex>
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
+#include <iterator>
 
 namespace sfs {
 
@@ -19,6 +20,13 @@ enum class KontaktArticulation {
     Pedal,
     SoftPedal,
     Harmonic,
+    KeyPress,
+    KeyRelease,
+    Hammer,
+    Action,
+    Damper,
+    PedalDown,
+    PedalUp,
     Noise,       // dedicated mechanical / hammer / pedal noise samples
     Unknown
 };
@@ -40,14 +48,33 @@ struct KontaktSampleRef {
     float velocityMax = 1.0f;
     int roundRobin = 0;
     int groupId = 0;
+    int midiVelocityMin = 1;
+    int midiVelocityMax = 127;
+    bool velocityRangeKnown = false;
     KontaktArticulation articulation = KontaktArticulation::Sustain;
     KontaktMicPosition mic = KontaktMicPosition::Unknown;
+    std::string takeId;
+    std::string micName;
+    std::string micType;
+    std::string micPositionName;
+    std::string micOrientation;
+    float micAzimuthDegrees = 0.0f;
+    float micElevationDegrees = 0.0f;
+    bool micDirectionMeasured = false;
+    float micDistanceMeters = -1.0f;
+    float explicitMicDelayMs = 0.0f;
     std::string rawName;
     bool valid = false;
 };
 
 class KontaktMapper {
 public:
+    // Parse one sample path without scanning a directory. This is also
+    // useful to importers that already have a manifest of audio files.
+    static KontaktSampleRef parseSamplePath(const std::string& path) {
+        return parsePath(path);
+    }
+
     static std::vector<KontaktSampleRef> scanLibrary(const std::string& rootDir) {
         std::vector<KontaktSampleRef> result;
         auto wavs = collectWavsRecursive(rootDir);
@@ -120,6 +147,240 @@ public:
         }
     }
 
+    // Parse microphone annotations from a SFZ opcode set or a filename/folder.
+    // Tokens are deliberately conservative: unknown values stay blank instead
+    // of being converted into fabricated mic-placement metadata.
+    static bool isTokenSeparator(unsigned char c) noexcept {
+        return !std::isalnum(c);
+    }
+
+    static bool parseNumberAfter(const std::string& text,
+                                 size_t position,
+                                 const char* suffix,
+                                 float minimum,
+                                 float maximum,
+                                 float& output,
+                                 bool allowNegative = false) {
+        while (position < text.size() &&
+               (text[position] == '_' || text[position] == '=' ||
+                text[position] == ' ' ||
+                (!allowNegative && text[position] == '-')))
+            ++position;
+        if (position >= text.size())
+            return false;
+
+        const char* begin = text.c_str() + position;
+        char* end = nullptr;
+        const float value = std::strtof(begin, &end);
+        if (end == begin || !std::isfinite(value) ||
+            value < minimum || value > maximum)
+            return false;
+
+        size_t suffixPosition = static_cast<size_t>(end - text.c_str());
+        while (suffixPosition < text.size() && text[suffixPosition] == ' ')
+            ++suffixPosition;
+        const size_t suffixLength = std::char_traits<char>::length(suffix);
+        if (suffixPosition + suffixLength > text.size() ||
+            text.compare(suffixPosition, suffixLength, suffix) != 0)
+            return false;
+        const size_t afterSuffix = suffixPosition + suffixLength;
+        if (afterSuffix < text.size() &&
+            !isTokenSeparator(static_cast<unsigned char>(text[afterSuffix])))
+            return false;
+        output = value;
+        return true;
+    }
+
+    static bool findAnnotatedFloat(const std::string& text,
+                                   const char* const* prefixes,
+                                   size_t prefixCount,
+                                   const char* suffix,
+                                   float minimum,
+                                   float maximum,
+                                   float& output,
+                                   bool allowNegative = false) {
+        for (size_t prefixIndex = 0; prefixIndex < prefixCount; ++prefixIndex) {
+            const std::string prefix = prefixes[prefixIndex];
+            size_t position = 0;
+            while ((position = text.find(prefix, position)) != std::string::npos) {
+                const bool leftBoundary = position == 0 ||
+                    isTokenSeparator(static_cast<unsigned char>(text[position - 1]));
+                if (leftBoundary &&
+                    parseNumberAfter(text, position + prefix.size(), suffix,
+                                     minimum, maximum, output, allowNegative))
+                    return true;
+                ++position;
+            }
+        }
+        return false;
+    }
+
+    static bool parseUnsignedAt(const std::string& text,
+                                size_t position,
+                                size_t maximumDigits,
+                                int& value,
+                                size_t& endPosition) {
+        while (position < text.size() &&
+               (text[position] == '_' || text[position] == '-' ||
+                text[position] == '=' || text[position] == ' '))
+            ++position;
+        const size_t start = position;
+        unsigned int parsed = 0;
+        while (position < text.size() &&
+               std::isdigit(static_cast<unsigned char>(text[position])) &&
+               position - start < maximumDigits) {
+            parsed = parsed * 10u +
+                static_cast<unsigned int>(text[position] - '0');
+            ++position;
+        }
+        if (position == start ||
+            (position < text.size() &&
+             std::isdigit(static_cast<unsigned char>(text[position]))))
+            return false;
+        if (position < text.size() &&
+            !isTokenSeparator(static_cast<unsigned char>(text[position])))
+            return false;
+        value = static_cast<int>(parsed);
+        endPosition = position;
+        return true;
+    }
+
+    static bool findNamedInteger(const std::string& text,
+                                 const char* const* prefixes,
+                                 size_t prefixCount,
+                                 size_t maximumDigits,
+                                 int& value) {
+        for (size_t prefixIndex = 0; prefixIndex < prefixCount; ++prefixIndex) {
+            const std::string prefix = prefixes[prefixIndex];
+            size_t position = 0;
+            while ((position = text.find(prefix, position)) != std::string::npos) {
+                const bool leftBoundary = position == 0 ||
+                    isTokenSeparator(static_cast<unsigned char>(text[position - 1]));
+                size_t end = 0;
+                if (leftBoundary &&
+                    parseUnsignedAt(text, position + prefix.size(),
+                                    maximumDigits, value, end))
+                    return true;
+                ++position;
+            }
+        }
+        return false;
+    }
+
+    static void inferMicMetadata(KontaktSampleRef& ref,
+                                 const std::string& context) {
+        const std::string low = toLower(context);
+        const auto has = [&](const char* token) {
+            return low.find(token) != std::string::npos;
+        };
+
+        if (ref.mic == KontaktMicPosition::Unknown) {
+            if (has("close") || has("spot") || has("near")) {
+                ref.mic = KontaktMicPosition::Close;
+                if (ref.micPositionName.empty()) ref.micPositionName = "Close";
+            } else if (has("player") || has("performer") || has("bench")) {
+                ref.mic = KontaktMicPosition::Player;
+                if (ref.micPositionName.empty()) ref.micPositionName = "Player";
+            } else if (has("ambient") || has("far") || has("overhead")) {
+                ref.mic = KontaktMicPosition::Ambient;
+                if (ref.micPositionName.empty()) ref.micPositionName = "Ambient";
+            } else if (has("room") || has("hall") || has("space")) {
+                ref.mic = KontaktMicPosition::Room;
+                if (ref.micPositionName.empty()) ref.micPositionName = "Room";
+            } else if (has("mid") || has("medium")) {
+                ref.mic = KontaktMicPosition::Medium;
+                if (ref.micPositionName.empty()) ref.micPositionName = "Medium";
+            }
+        }
+
+        static constexpr const char* micTypes[] = {
+            "neumann", "schoeps", "dpa", "earthworks", "akg",
+            "sennheiser", "shure", "telefunken", "lewy", "ribbon",
+            "condenser", "dynamic", "electret", "tube", "contact"
+        };
+        if (ref.micType.empty()) {
+            for (const char* type : micTypes) {
+                if (has(type)) {
+                    ref.micType = type;
+                    break;
+                }
+            }
+        }
+
+        // "up"/"down" alone are excluded to avoid confusing pedal event labels
+        // with microphone orientation. Use upward/downward or explicit angles.
+        static constexpr const char* orientations[] = {
+            "omni", "supercardioid", "hypercardioid", "cardioid",
+            "figure8", "fig-8", "fig8", "bidirectional",
+            "front", "rear", "upward", "downward"
+        };
+        if (ref.micOrientation.empty()) {
+            for (const char* orientation : orientations) {
+                if (has(orientation)) {
+                    ref.micOrientation = orientation;
+                    break;
+                }
+            }
+        }
+
+        float annotated = 0.0f;
+        static constexpr const char* distancePrefixes[] = {
+            "micdist", "distance", "dist"
+        };
+        if (ref.micDistanceMeters <= 0.0f) {
+            if (findAnnotatedFloat(low, distancePrefixes,
+                    std::size(distancePrefixes), "mm", 0.001f, 100000.0f, annotated))
+                ref.micDistanceMeters = annotated * 0.001f;
+            else if (findAnnotatedFloat(low, distancePrefixes,
+                    std::size(distancePrefixes), "cm", 0.001f, 10000.0f, annotated))
+                ref.micDistanceMeters = annotated * 0.01f;
+            else if (findAnnotatedFloat(low, distancePrefixes,
+                    std::size(distancePrefixes), "m", 0.001f, 100.0f, annotated))
+                ref.micDistanceMeters = annotated;
+        }
+
+        static constexpr const char* delayPrefixes[] = {"micdelay", "delay"};
+        if (std::abs(ref.explicitMicDelayMs) <= 1.0e-6f &&
+            findAnnotatedFloat(low, delayPrefixes, std::size(delayPrefixes),
+                               "ms", -500.0f, 500.0f, annotated, true))
+            ref.explicitMicDelayMs = annotated;
+
+        static constexpr const char* azimuthPrefixes[] = {
+            "azimuth", "az", "angle"
+        };
+        static constexpr const char* elevationPrefixes[] = {
+            "elevation", "elev", "el"
+        };
+        bool directionMeasured = ref.micDirectionMeasured;
+        if (findAnnotatedFloat(low, azimuthPrefixes,
+                               std::size(azimuthPrefixes), "deg",
+                               -360.0f, 360.0f, annotated, true)) {
+            ref.micAzimuthDegrees = annotated;
+            directionMeasured = true;
+        }
+        if (findAnnotatedFloat(low, elevationPrefixes,
+                               std::size(elevationPrefixes), "deg",
+                               -90.0f, 90.0f, annotated, true)) {
+            ref.micElevationDegrees = annotated;
+            directionMeasured = true;
+        }
+        ref.micDirectionMeasured = directionMeasured;
+
+        if (ref.micName.empty() && !ref.micType.empty()) {
+            ref.micName = ref.micPositionName.empty()
+                ? ref.micType : ref.micPositionName + " " + ref.micType;
+        }
+    }
+
+    static void setMidiVelocityRange(KontaktSampleRef& ref) noexcept {
+        ref.midiVelocityMin = std::clamp(
+            static_cast<int>(std::lround(ref.velocityMin * 127.0f)), 1, 127);
+        ref.midiVelocityMax = std::clamp(
+            static_cast<int>(std::lround(ref.velocityMax * 127.0f)), 1, 127);
+        if (ref.midiVelocityMax < ref.midiVelocityMin)
+            std::swap(ref.midiVelocityMin, ref.midiVelocityMax);
+    }
+
     // Collect release / pedal samples separately for future mechanical noise modeling
     static std::vector<KontaktSampleRef> filterArticulation(
         const std::vector<KontaktSampleRef>& samples,
@@ -151,149 +412,301 @@ private:
     static KontaktSampleRef parsePath(const std::string& path) {
         KontaktSampleRef ref;
         ref.path = path;
-
-        size_t slash = path.find_last_of("/\\");
-        std::string name = (slash == std::string::npos) ? path : path.substr(slash + 1);
+        const size_t slash = path.find_last_of("/\\");
+        std::string name = slash == std::string::npos
+            ? path : path.substr(slash + 1);
         ref.rawName = name;
-        size_t dot = name.find_last_of('.');
-        if (dot != std::string::npos) name = name.substr(0, dot);
+        const size_t dot = name.find_last_of('.');
+        if (dot != std::string::npos)
+            name.resize(dot);
 
-        std::string lowerName = toLower(name);
-        std::string lowerPath = toLower(path);
-
-        // ---- Articulation ----
+        const std::string lowerName = toLower(name);
+        const std::string lowerPath = toLower(path);
         ref.articulation = detectArticulation(lowerName, lowerPath);
-
-        // ---- Mic position ----
-        ref.mic = detectMic(lowerName, lowerPath);
-
-        // ---- MIDI / Note ----
+        inferMicMetadata(ref, lowerPath);
         ref.midiNote = detectMidiNote(name, path);
-
-        // ---- Velocity ----
         detectVelocity(lowerName, ref);
+        setMidiVelocityRange(ref);
 
-        // ---- Round robin ----
-        {
-            std::regex re(R"((?:rr|round|take|alt|cycle)[_\-]?(\d{1,2})", std::regex::icase);
-            std::smatch m;
-            if (std::regex_search(name, m, re))
-                ref.roundRobin = std::stoi(m[1].str());
-        }
+        static constexpr const char* rrPrefixes[] = {
+            "roundrobin", "round", "cycle", "take", "alt", "rr"
+        };
+        int parsed = 0;
+        if (findNamedInteger(lowerName, rrPrefixes,
+                             std::size(rrPrefixes), 2, parsed))
+            ref.roundRobin = std::clamp(parsed, 0, 99);
 
-        // Folder note fallback
+        static constexpr const char* groupPrefixes[] = {"group", "grp"};
+        if (findNamedInteger(lowerName, groupPrefixes,
+                             std::size(groupPrefixes), 3, parsed))
+            ref.groupId = std::clamp(parsed, 0, 999);
+
+        ref.takeId = name + "#group" + std::to_string(ref.groupId) +
+            "#rr" + std::to_string(ref.roundRobin) + "#vel" +
+            std::to_string(ref.midiVelocityMin) + "-" +
+            std::to_string(ref.midiVelocityMax);
+
         if (ref.midiNote < 0 && slash != std::string::npos) {
-            std::string parent = path.substr(0, slash);
-            size_t s2 = parent.find_last_of("/\\");
-            std::string folder = (s2 == std::string::npos) ? parent : parent.substr(s2 + 1);
-            int n = detectMidiNote(folder, folder);
-            if (n >= 21) ref.midiNote = n;
+            const std::string parent = path.substr(0, slash);
+            const size_t parentSlash = parent.find_last_of("/\\");
+            const std::string folder = parentSlash == std::string::npos
+                ? parent : parent.substr(parentSlash + 1);
+            const int folderNote = detectMidiNote(folder, folder);
+            if (folderNote >= 21)
+                ref.midiNote = folderNote;
         }
 
-        ref.valid = (ref.midiNote >= 21 && ref.midiNote <= 108);
+        const bool pitched = ref.midiNote >= 21 && ref.midiNote <= 108;
+        const bool event = ref.articulation != KontaktArticulation::Unknown &&
+                           ref.articulation != KontaktArticulation::Sustain;
+        ref.valid = pitched || event;
         return ref;
     }
 
-    static int detectMidiNote(const std::string& name, const std::string& /*fullPath*/) {
-        // MIDI number 21-108
-        {
-            std::regex re(R"((?:^|[^0-9])(0?(?:10[0-8]|[2-9][0-9]|1[0-9]{2}))(?:[^0-9]|$))");
-            std::smatch m;
-            if (std::regex_search(name, m, re)) {
-                int v = std::stoi(m[1].str());
-                if (v >= 21 && v <= 108) return v;
+    static int detectMidiNote(const std::string& name,
+                              const std::string& /*fullPath*/) {
+        // Parse an actual musical note token before considering standalone
+        // numeric MIDI labels. Underscores and punctuation delimit tokens.
+        for (size_t i = 0; i < name.size(); ++i) {
+            const unsigned char c = static_cast<unsigned char>(name[i]);
+            if (!std::isalpha(c))
+                continue;
+            const char note = static_cast<char>(std::toupper(c));
+            if (note < 'A' || note > 'G')
+                continue;
+            if (i > 0 && std::isalnum(
+                    static_cast<unsigned char>(name[i - 1])))
+                continue;
+
+            size_t position = i + 1;
+            char accidental = '\0';
+            if (position < name.size() &&
+                (name[position] == '#' || name[position] == 'b'))
+                accidental = name[position++];
+            bool negativeOctave = false;
+            if (position < name.size() && name[position] == '-') {
+                negativeOctave = true;
+                ++position;
             }
+            if (position >= name.size() ||
+                !std::isdigit(static_cast<unsigned char>(name[position])))
+                continue;
+            const int octaveDigit = name[position++] - '0';
+            if (position < name.size() &&
+                std::isdigit(static_cast<unsigned char>(name[position])))
+                continue;
+            if (position < name.size() &&
+                std::isalnum(static_cast<unsigned char>(name[position])))
+                continue;
+
+            const int octave = negativeOctave ? -octaveDigit : octaveDigit;
+            int semitone = 0;
+            switch (note) {
+                case 'C': semitone = 0; break;
+                case 'D': semitone = 2; break;
+                case 'E': semitone = 4; break;
+                case 'F': semitone = 5; break;
+                case 'G': semitone = 7; break;
+                case 'A': semitone = 9; break;
+                case 'B': semitone = 11; break;
+            }
+            if (accidental == '#') ++semitone;
+            if (accidental == 'b') --semitone;
+            const int midi = (octave + 1) * 12 + semitone;
+            if (midi >= 21 && midi <= 108)
+                return midi;
         }
-        // Note name with sharp/flat + octave (supports C4, c#3, Db2, F-1)
-        {
-            std::regex re(R"(([A-Ga-g])([#b]?)(-?[0-9]))");
-            std::smatch m;
-            if (std::regex_search(name, m, re)) {
-                char note = static_cast<char>(std::toupper(m[1].str()[0]));
-                std::string acc = m[2].str();
-                int oct = std::stoi(m[3].str());
-                int semi = 0;
-                switch (note) {
-                    case 'C': semi = 0; break; case 'D': semi = 2; break;
-                    case 'E': semi = 4; break; case 'F': semi = 5; break;
-                    case 'G': semi = 7; break; case 'A': semi = 9; break;
-                    case 'B': semi = 11; break;
+
+        static constexpr const char* keyPrefixes[] = {"key"};
+        int midi = 0;
+        if (findNamedInteger(name, keyPrefixes, std::size(keyPrefixes),
+                             3, midi) &&
+            midi >= 21 && midi <= 108)
+            return midi;
+
+        static constexpr const char* ignoredPrefixes[] = {
+            "velocity", "velo", "vel", "round", "rr", "take", "alt",
+            "cycle", "group", "grp", "dist", "distance", "micdist",
+            "azimuth", "elevation", "az", "el", "delay"
+        };
+        for (size_t i = 0; i < name.size();) {
+            if (!std::isdigit(static_cast<unsigned char>(name[i]))) {
+                ++i;
+                continue;
+            }
+            const size_t begin = i;
+            while (i < name.size() &&
+                   std::isdigit(static_cast<unsigned char>(name[i])))
+                ++i;
+            const size_t digits = i - begin;
+            const bool leftBoundary = begin == 0 ||
+                isTokenSeparator(static_cast<unsigned char>(name[begin - 1]));
+            const bool rightBoundary = i == name.size() ||
+                isTokenSeparator(static_cast<unsigned char>(name[i]));
+            if (!leftBoundary || !rightBoundary || digits < 2 || digits > 3)
+                continue;
+
+            const size_t contextStart = begin > 16 ? begin - 16 : 0;
+            const std::string context = toLower(
+                name.substr(contextStart, begin - contextStart));
+            bool ignored = false;
+            for (const char* prefix : ignoredPrefixes) {
+                if (context.find(prefix) != std::string::npos) {
+                    ignored = true;
+                    break;
                 }
-                if (acc == "#") ++semi;
-                if (acc == "b") --semi;
-                // C4 = 60 convention (most Kontakt libs)
-                int midi = (oct + 1) * 12 + semi;
-                if (midi >= 21 && midi <= 108) return midi;
             }
-        }
-        // Alternative: key_XX style
-        {
-            std::regex re(R"(key[_\-]?(\d{1,3})", std::regex::icase);
-            std::smatch m;
-            if (std::regex_search(name, m, re)) {
-                int v = std::stoi(m[1].str());
-                if (v >= 21 && v <= 108) return v;
+            if (ignored)
+                continue;
+
+            try {
+                const int value = std::stoi(name.substr(begin, digits));
+                if (value >= 21 && value <= 108)
+                    return value;
+            } catch (...) {
+                // Keep scanning other delimited numeric tokens.
             }
         }
         return -1;
     }
 
-    static void detectVelocity(const std::string& lowerName, KontaktSampleRef& ref) {
+    static void detectVelocity(const std::string& lowerName,
+                                KontaktSampleRef& ref) {
+        ref.velocityRangeKnown = false;
         ref.velocityMin = 0.0f;
         ref.velocityMax = 1.0f;
+        ref.midiVelocityMin = 1;
+        ref.midiVelocityMax = 127;
 
-        // vel / velocity / v + number
-        {
-            std::regex re(R"((?:velocity|velo|vel|v)[_\-]?(\d{1,3}))");
-            std::smatch m;
-            if (std::regex_search(lowerName, m, re)) {
-                int v = std::stoi(m[1].str());
-                if (v <= 16) {
-                    // layer index
-                    int layers = 8;
-                    float step = 1.0f / layers;
-                    int layer = std::min(v, layers);
-                    ref.velocityMin = (layer - 1) * step;
-                    ref.velocityMax = layer * step;
-                } else {
-                    float n = clamp(v / 127.0f, 0.0f, 1.0f);
-                    ref.velocityMin = std::max(0.0f, n - 0.07f);
-                    ref.velocityMax = std::min(1.0f, n + 0.07f);
-                }
-                return;
-            }
-        }
-
-        // Dynamic text (order matters – longer first)
-        struct Dyn { const char* tag; float lo; float hi; };
-        static const Dyn dyns[] = {
-            {"pppp", 0.00f, 0.10f}, {"pppp", 0.00f, 0.10f},
-            {"ppp",  0.00f, 0.18f}, {"pp",   0.08f, 0.28f},
-            {"p",    0.15f, 0.40f}, {"mp",   0.30f, 0.55f},
-            {"mf",   0.45f, 0.70f}, {"f",    0.60f, 0.85f},
-            {"ff",   0.75f, 0.95f}, {"fff",  0.85f, 1.00f},
-            {"softest", 0.00f, 0.12f}, {"soft", 0.00f, 0.30f},
-            {"med",  0.35f, 0.65f}, {"medium", 0.35f, 0.65f},
-            {"hard", 0.70f, 1.00f}, {"loud", 0.70f, 1.00f},
+        static constexpr const char* velocityPrefixes[] = {
+            "velocity", "velo", "vel"
         };
-        for (const auto& d : dyns) {
-            if (lowerName.find(d.tag) != std::string::npos) {
-                ref.velocityMin = d.lo;
-                ref.velocityMax = d.hi;
-                return;
+        for (const char* prefix : velocityPrefixes) {
+            size_t position = 0;
+            const std::string tag = prefix;
+            while ((position = lowerName.find(tag, position)) != std::string::npos) {
+                const bool leftBoundary = position == 0 ||
+                    isTokenSeparator(static_cast<unsigned char>(lowerName[position - 1]));
+                int first = 0;
+                size_t end = 0;
+                if (leftBoundary && parseUnsignedAt(
+                        lowerName, position + tag.size(), 3, first, end) &&
+                    first >= 1 && first <= 127) {
+                    size_t rangePosition = end;
+                    while (rangePosition < lowerName.size() &&
+                           (lowerName[rangePosition] == '_' ||
+                            lowerName[rangePosition] == '-'))
+                        ++rangePosition;
+                    if (rangePosition > end) {
+                        int second = 0;
+                        size_t rangeEnd = 0;
+                        if (parseUnsignedAt(lowerName, rangePosition, 3,
+                                            second, rangeEnd) &&
+                            second >= first && second <= 127) {
+                            ref.midiVelocityMin = first;
+                            ref.midiVelocityMax = second;
+                            ref.velocityMin = first / 127.0f;
+                            ref.velocityMax = second / 127.0f;
+                            ref.velocityRangeKnown = true;
+                            return;
+                        }
+                    }
+                    ref.midiVelocityMin = first;
+                    ref.midiVelocityMax = first;
+                    ref.velocityMin = first / 127.0f;
+                    ref.velocityMax = ref.velocityMin;
+                    ref.velocityRangeKnown = true;
+                    return;
+                }
+                ++position;
             }
         }
 
-        // layer_01 style
-        {
-            std::regex re(R"(layer[_\-]?(\d{1,2}))");
-            std::smatch m;
-            if (std::regex_search(lowerName, m, re)) {
-                int v = std::stoi(m[1].str());
-                float step = 1.0f / 8.0f;
-                ref.velocityMin = (v - 1) * step;
-                ref.velocityMax = v * step;
+        // Compact vNN tags are unambiguous for 17..127; v01..v16 are kept as
+        // descriptive legacy layers unless written as v001..v016.
+        size_t position = 0;
+        while ((position = lowerName.find('v', position)) != std::string::npos) {
+            const bool leftBoundary = position == 0 ||
+                isTokenSeparator(static_cast<unsigned char>(lowerName[position - 1]));
+            int velocity = 0;
+            size_t end = 0;
+            if (leftBoundary && parseUnsignedAt(lowerName, position + 1,
+                                                3, velocity, end) &&
+                velocity >= 1 && velocity <= 127) {
+                size_t digitsStart = position + 1;
+                while (digitsStart < lowerName.size() &&
+                       (lowerName[digitsStart] == '_' ||
+                        lowerName[digitsStart] == '-'))
+                    ++digitsStart;
+                size_t actualEnd = digitsStart;
+                while (actualEnd < lowerName.size() &&
+                       std::isdigit(static_cast<unsigned char>(lowerName[actualEnd])))
+                    ++actualEnd;
+                const size_t digitCount = actualEnd - digitsStart;
+                const bool exact = velocity >= 17 ||
+                    (digitCount == 3 && lowerName[digitsStart] == '0');
+                if (exact) {
+                    ref.midiVelocityMin = velocity;
+                    ref.midiVelocityMax = velocity;
+                    ref.velocityMin = velocity / 127.0f;
+                    ref.velocityMax = ref.velocityMin;
+                    ref.velocityRangeKnown = true;
+                    return;
+                }
+                constexpr int legacyLayerCount = 8;
+                const int layer = std::min(velocity, legacyLayerCount);
+                ref.velocityMin = static_cast<float>(layer - 1) /
+                                  legacyLayerCount;
+                ref.velocityMax = static_cast<float>(layer) /
+                                  legacyLayerCount;
+                return;
             }
+            ++position;
+        }
+
+        struct DynamicRange {
+            const char* tag;
+            float low;
+            float high;
+        };
+        static constexpr DynamicRange dynamics[] = {
+            {"pppp", 0.00f, 0.10f}, {"ppp", 0.00f, 0.18f},
+            {"pp", 0.08f, 0.28f}, {"mp", 0.30f, 0.55f},
+            {"mf", 0.45f, 0.70f}, {"fff", 0.85f, 1.00f},
+            {"ff", 0.75f, 0.95f}, {"f", 0.60f, 0.85f},
+            {"p", 0.15f, 0.40f}, {"softest", 0.00f, 0.12f},
+            {"soft", 0.00f, 0.30f}, {"medium", 0.35f, 0.65f},
+            {"med", 0.35f, 0.65f}, {"hard", 0.70f, 1.00f},
+            {"loud", 0.70f, 1.00f}
+        };
+        for (const auto& dynamic : dynamics) {
+            const std::string tag = dynamic.tag;
+            size_t found = lowerName.find(tag);
+            while (found != std::string::npos) {
+                const bool leftBoundary = found == 0 ||
+                    isTokenSeparator(static_cast<unsigned char>(lowerName[found - 1]));
+                const size_t after = found + tag.size();
+                const bool rightBoundary = after == lowerName.size() ||
+                    isTokenSeparator(static_cast<unsigned char>(lowerName[after]));
+                if (leftBoundary && rightBoundary) {
+                    ref.velocityMin = dynamic.low;
+                    ref.velocityMax = dynamic.high;
+                    return;
+                }
+                found = lowerName.find(tag, found + 1);
+            }
+        }
+
+        // Legacy layer_NN metadata affects only the analysis weighting, never
+        // the integer MIDI coverage map.
+        static constexpr const char* layerPrefixes[] = {"layer"};
+        int layer = 0;
+        if (findNamedInteger(lowerName, layerPrefixes,
+                             std::size(layerPrefixes), 2, layer) &&
+            layer >= 1 && layer <= 8) {
+            constexpr float step = 1.0f / 8.0f;
+            ref.velocityMin = (layer - 1) * step;
+            ref.velocityMax = layer * step;
         }
     }
 
@@ -301,6 +714,22 @@ private:
         auto has = [&](const char* t) {
             return lowerName.find(t) != std::string::npos || lowerPath.find(t) != std::string::npos;
         };
+        if (has("pedal_down") || has("pedaldown") || has("pedal_on"))
+            return KontaktArticulation::PedalDown;
+        if (has("pedal_up") || has("pedalup") || has("pedal_off"))
+            return KontaktArticulation::PedalUp;
+        if (has("damper") || has("sustain_pedal") || has("damp"))
+            return KontaktArticulation::Damper;
+        if (has("hammer") || has("mallet"))
+            return KontaktArticulation::Hammer;
+        if (has("action") || has("escapement") || has("let_off"))
+            return KontaktArticulation::Action;
+        if (has("keypress") || has("key_press") || has("key-down") ||
+            has("keydown") || has("noteon"))
+            return KontaktArticulation::KeyPress;
+        if (has("keyrelease") || has("key_release") || has("key-up") ||
+            has("keyup") || has("noteoff"))
+            return KontaktArticulation::KeyRelease;
         if (has("release") || has("keyoff") || has("key-off") || has("rel_"))
             return KontaktArticulation::Release;
         if (has("staccato") || has("stacc") || has("short"))

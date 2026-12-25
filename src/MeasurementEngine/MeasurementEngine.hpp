@@ -18,6 +18,7 @@
 #include <set>
 #include <stdexcept>
 #include <thread>
+#include <tuple>
 
 namespace sfs {
 
@@ -30,6 +31,25 @@ inline MicSlot kontaktMicToSlot(KontaktMicPosition m) {
         case KontaktMicPosition::Medium: return MicSlot::Room;
         default: return MicSlot::Close;
     }
+}
+
+inline std::string measurementMicIdentity(const KontaktSampleRef& sample) {
+    std::string identity = !sample.micName.empty()
+        ? sample.micName
+        : (!sample.micType.empty() ? sample.micType
+            : (!sample.micPositionName.empty()
+                ? sample.micPositionName : "Unidentified microphone"));
+    if (!sample.micPositionName.empty())
+        identity += " | position=" + sample.micPositionName;
+    if (!sample.micOrientation.empty())
+        identity += " | orientation=" + sample.micOrientation;
+    if (sample.micDistanceMeters > 0.0f)
+        identity += " | distance-m=" + std::to_string(sample.micDistanceMeters);
+    if (sample.micDirectionMeasured) {
+        identity += " | azimuth=" + std::to_string(sample.micAzimuthDegrees);
+        identity += " | elevation=" + std::to_string(sample.micElevationDegrees);
+    }
+    return identity;
 }
 
 class MeasurementEngine {
@@ -130,6 +150,105 @@ public:
         return ns;
     }
 
+    static AcousticEventProfile learnEventFromSamples(
+        const std::vector<KontaktSampleRef>& refs) {
+        AcousticEventProfile aggregate;
+        std::array<double, 8> bandSum{};
+        std::array<double, 8> bandDecaySum{};
+        size_t bandDecayCount = 0;
+        double onset = 0.0;
+        double duration = 0.0;
+        double peak = 0.0;
+        double rms = 0.0;
+        double centroid = 0.0;
+        double decay = 0.0;
+        double transientness = 0.0;
+        size_t measuredCount = 0;
+        for (const auto& ref : refs) {
+            const WavData audio = WavLoader::load(ref.path);
+            if (!audio.valid || audio.samples.size() < 128)
+                continue;
+            const auto event = AnalysisPipeline::analyzeEvent(
+                audio.samples.data(), audio.samples.size(),
+                static_cast<float>(audio.sampleRate));
+            if (!event.measured)
+                continue;
+            onset += event.onsetDelayMs;
+            duration += event.durationMs;
+            peak += event.peakLevel;
+            rms += event.rmsLevel;
+            centroid += event.spectralCentroidHz;
+            decay += event.decayRate;
+            transientness += event.transientness;
+            for (size_t band = 0; band < bandSum.size(); ++band)
+                bandSum[band] += event.bandEnergy[band];
+            if (event.bandDecayMeasured) {
+                for (size_t band = 0; band < bandDecaySum.size(); ++band)
+                    bandDecaySum[band] += event.bandDecayRates[band];
+                ++bandDecayCount;
+            }
+            ++measuredCount;
+        }
+        if (measuredCount == 0)
+            return aggregate;
+        const double inv = 1.0 / static_cast<double>(measuredCount);
+        aggregate.measured = true;
+        aggregate.onsetDelayMs = static_cast<float>(onset * inv);
+        aggregate.durationMs = static_cast<float>(duration * inv);
+        aggregate.peakLevel = static_cast<float>(peak * inv);
+        aggregate.rmsLevel = static_cast<float>(rms * inv);
+        aggregate.spectralCentroidHz = static_cast<float>(centroid * inv);
+        aggregate.decayRate = static_cast<float>(decay * inv);
+        aggregate.transientness = static_cast<float>(transientness * inv);
+        for (size_t band = 0; band < bandSum.size(); ++band)
+            aggregate.bandEnergy[band] =
+                static_cast<float>(bandSum[band] * inv);
+        if (bandDecayCount > 0) {
+            const double inverseDecayCount = 1.0 /
+                static_cast<double>(bandDecayCount);
+            for (size_t band = 0; band < bandDecaySum.size(); ++band)
+                aggregate.bandDecayRates[band] =
+                    static_cast<float>(bandDecaySum[band] * inverseDecayCount);
+            aggregate.bandDecayMeasured = true;
+        }
+        return aggregate;
+    }
+
+    static void appendVelocityTake(KeyVelocityTakes& key,
+                                   const VelocityTakeProfile& take) {
+        if (key.takes.size() >=
+            static_cast<size_t>(std::numeric_limits<uint16_t>::max()))
+            return;
+        const auto index = static_cast<uint16_t>(key.takes.size());
+        key.takes.push_back(take);
+        if (!take.velocityRangeKnown)
+            return;
+        key.midiVelocityMap.resize(127);
+        if (key.midiVelocityMap.size() != 127)
+            key.midiVelocityMap.resize(127);
+        if (key.midiVelocityMeasured.size() != 127)
+            key.midiVelocityMeasured.assign(127, 0);
+        const int low = std::clamp(take.midiVelocityMin, 1, 127);
+        const int high = std::clamp(take.midiVelocityMax, low, 127);
+        for (int velocity = low; velocity <= high; ++velocity) {
+            auto& indices =
+                key.midiVelocityMap[static_cast<size_t>(velocity - 1)];
+            if (std::find(indices.begin(), indices.end(), index) == indices.end())
+                indices.push_back(index);
+            key.midiVelocityMeasured[static_cast<size_t>(velocity - 1)] = 1;
+        }
+    }
+
+    static const char* micSlotName(MicSlot slot) noexcept {
+        switch (slot) {
+            case MicSlot::Close: return "Close";
+            case MicSlot::Player: return "Player";
+            case MicSlot::Room: return "Room";
+            case MicSlot::Ambient: return "Ambient";
+        }
+        return "Unknown";
+    }
+
     InstrumentProfile measureLibrary(const std::string& directory,
                                      const std::string& profileName = "Measured Multi-Mic") {
         lastReport_.clear();
@@ -141,6 +260,7 @@ public:
         p.numKeys = kNumKeys;
         p.lowestMidiNote = kMidiNoteMin;
         p.hasMicProfiles = true;
+        p.formatVersion = "2.0";
         p.defaultMicBlend = {1.0f, 0.0f, 0.0f, 0.0f};
 
         report("Scan: " + directory);
@@ -176,25 +296,118 @@ public:
                 "No usable WAV samples or SFZ regions were found in the selected library.");
         }
 
-        // Separate noise / release / pedal dedicated samples
+        // Separate dedicated event recordings from pitched sustain samples.
         std::vector<KontaktSampleRef> noiseRefs, releaseRefs, pedalRefs, hammerNoiseRefs;
-        for (const auto& s : allSamples) {
+        std::array<std::vector<KontaktSampleRef>, kNumAcousticEvents> eventRefs;
+        for (const auto& sample : allSamples) {
             if (cancellationRequested())
                 throw std::runtime_error("Measurement cancelled");
-            if (s.articulation == KontaktArticulation::Noise) {
-                std::string low = s.rawName;
-                for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-                if (low.find("hammer") != std::string::npos || low.find("knock") != std::string::npos)
-                    hammerNoiseRefs.push_back(s);
-                else if (low.find("pedal") != std::string::npos)
-                    pedalRefs.push_back(s);
-                else
-                    noiseRefs.push_back(s);
-            } else if (s.articulation == KontaktArticulation::Release)
-                releaseRefs.push_back(s);
-            else if (s.articulation == KontaktArticulation::Pedal ||
-                     s.articulation == KontaktArticulation::SoftPedal)
-                pedalRefs.push_back(s);
+            const size_t keyPress = static_cast<size_t>(AcousticEventKind::KeyPress);
+            const size_t keyRelease = static_cast<size_t>(AcousticEventKind::KeyRelease);
+            const size_t hammer = static_cast<size_t>(AcousticEventKind::Hammer);
+            const size_t action = static_cast<size_t>(AcousticEventKind::Action);
+            const size_t damper = static_cast<size_t>(AcousticEventKind::Damper);
+            const size_t pedalDown = static_cast<size_t>(AcousticEventKind::PedalDown);
+            const size_t pedalUp = static_cast<size_t>(AcousticEventKind::PedalUp);
+            const size_t mechanical = static_cast<size_t>(AcousticEventKind::Mechanical);
+            switch (sample.articulation) {
+                case KontaktArticulation::KeyPress:
+                    eventRefs[keyPress].push_back(sample);
+                    break;
+                case KontaktArticulation::KeyRelease:
+                case KontaktArticulation::Release:
+                    eventRefs[keyRelease].push_back(sample);
+                    releaseRefs.push_back(sample);
+                    break;
+                case KontaktArticulation::Hammer:
+                    eventRefs[hammer].push_back(sample);
+                    hammerNoiseRefs.push_back(sample);
+                    break;
+                case KontaktArticulation::Action:
+                    eventRefs[action].push_back(sample);
+                    break;
+                case KontaktArticulation::Damper:
+                    eventRefs[damper].push_back(sample);
+                    pedalRefs.push_back(sample);
+                    break;
+                case KontaktArticulation::PedalDown:
+                    eventRefs[pedalDown].push_back(sample);
+                    pedalRefs.push_back(sample);
+                    break;
+                case KontaktArticulation::PedalUp:
+                    eventRefs[pedalUp].push_back(sample);
+                    pedalRefs.push_back(sample);
+                    break;
+                case KontaktArticulation::Pedal:
+                case KontaktArticulation::SoftPedal:
+                    eventRefs[pedalDown].push_back(sample);
+                    pedalRefs.push_back(sample);
+                    break;
+                case KontaktArticulation::Noise: {
+                    std::string low = sample.rawName;
+                    for (char& c : low)
+                        c = static_cast<char>(std::tolower(
+                            static_cast<unsigned char>(c)));
+                    if (low.find("hammer") != std::string::npos ||
+                        low.find("knock") != std::string::npos) {
+                        hammerNoiseRefs.push_back(sample);
+                        eventRefs[hammer].push_back(sample);
+                    } else if (low.find("pedal") != std::string::npos ||
+                               low.find("damper") != std::string::npos) {
+                        pedalRefs.push_back(sample);
+                        eventRefs[mechanical].push_back(sample);
+                    } else {
+                        noiseRefs.push_back(sample);
+                        eventRefs[mechanical].push_back(sample);
+                    }
+                    break;
+                }
+                default:
+                    break;
+            }
+        }
+
+        for (size_t eventIndex = 0; eventIndex < kNumAcousticEvents;
+             ++eventIndex) {
+            p.eventProfiles[eventIndex] =
+                learnEventFromSamples(eventRefs[eventIndex]);
+        }
+
+        // Collect metadata declared by sample names/folders or SFZ opcodes.
+        std::map<std::string, MicrophoneProfile> microphoneDescriptors;
+        for (const auto& sample : allSamples) {
+            const bool hasMicEvidence =
+                sample.mic != KontaktMicPosition::Unknown ||
+                !sample.micName.empty() || !sample.micType.empty() ||
+                !sample.micPositionName.empty() ||
+                !sample.micOrientation.empty() ||
+                sample.micDistanceMeters > 0.0f ||
+                sample.micDirectionMeasured;
+            if (!hasMicEvidence)
+                continue;
+            const MicSlot slot = kontaktMicToSlot(sample.mic);
+            const std::string identity = measurementMicIdentity(sample);
+            auto& descriptor = microphoneDescriptors[identity];
+            descriptor.name = identity;
+            if (descriptor.microphoneType.empty())
+                descriptor.microphoneType = sample.micType;
+            if (descriptor.position.empty()) {
+                if (!sample.micPositionName.empty())
+                    descriptor.position = sample.micPositionName;
+                else if (sample.mic != KontaktMicPosition::Unknown)
+                    descriptor.position = micSlotName(slot);
+            }
+            if (descriptor.orientation.empty())
+                descriptor.orientation = sample.micOrientation;
+            if (descriptor.distanceMeters <= 0.0f &&
+                sample.micDistanceMeters > 0.0f)
+                descriptor.distanceMeters = sample.micDistanceMeters;
+            if (sample.micDirectionMeasured &&
+                !descriptor.directionMeasured) {
+                descriptor.azimuthDegrees = sample.micAzimuthDegrees;
+                descriptor.elevationDegrees = sample.micElevationDegrees;
+                descriptor.directionMeasured = true;
+            }
         }
 
         // Learn noise models
@@ -226,11 +439,19 @@ public:
             if (cancellationRequested())
                 throw std::runtime_error("Measurement cancelled");
             if (s.midiNote < 21 || s.midiNote > 108) continue;
-            if (s.articulation == KontaktArticulation::Noise) continue;
-            if (s.articulation == KontaktArticulation::Release) continue;
-            if (s.articulation == KontaktArticulation::Pedal) continue;
-            if (s.articulation == KontaktArticulation::SoftPedal) continue;
-            if (s.articulation == KontaktArticulation::Staccato) continue;
+            if (s.articulation == KontaktArticulation::Noise ||
+                s.articulation == KontaktArticulation::Release ||
+                s.articulation == KontaktArticulation::KeyPress ||
+                s.articulation == KontaktArticulation::KeyRelease ||
+                s.articulation == KontaktArticulation::Hammer ||
+                s.articulation == KontaktArticulation::Action ||
+                s.articulation == KontaktArticulation::Damper ||
+                s.articulation == KontaktArticulation::PedalDown ||
+                s.articulation == KontaktArticulation::PedalUp ||
+                s.articulation == KontaktArticulation::Pedal ||
+                s.articulation == KontaktArticulation::SoftPedal ||
+                s.articulation == KontaktArticulation::Staccato)
+                continue;
             MicSlot slot = kontaktMicToSlot(s.mic);
             byNoteMic[s.midiNote][slot].push_back(s);
         }
@@ -240,13 +461,33 @@ public:
         jobs.reserve(256);
         for (auto& [midi, mics] : byNoteMic) {
             for (auto& [slot, vec] : mics) {
-                KontaktMapper::normalizeVelocityLayers(vec);
                 for (const auto& ref : vec) {
                     ParallelNoteJob j;
                     j.midiNote = midi;
                     j.mic = slot;
                     j.path = ref.path;
-                    j.velocityCenter = 0.5f * (ref.velocityMin + ref.velocityMax);
+                    j.midiVelocityMin = ref.midiVelocityMin;
+                    j.midiVelocityMax = ref.midiVelocityMax;
+                    j.velocityRangeKnown = ref.velocityRangeKnown;
+                    j.roundRobinIndex = ref.roundRobin;
+                    j.groupId = ref.groupId;
+                    j.takeId = !ref.takeId.empty() ? ref.takeId : ref.rawName;
+                    j.micName = (
+                        !ref.micName.empty() || !ref.micType.empty() ||
+                        !ref.micPositionName.empty() || !ref.micOrientation.empty() ||
+                        ref.micDistanceMeters > 0.0f || ref.micDirectionMeasured)
+                        ? measurementMicIdentity(ref) : std::string{};
+                    j.explicitMicDelayMs = ref.explicitMicDelayMs;
+                    j.micAzimuthDegrees = ref.micAzimuthDegrees;
+                    j.micElevationDegrees = ref.micElevationDegrees;
+                    j.micDirectionMeasured = ref.micDirectionMeasured;
+                    if (j.micName.empty() && ref.micDirectionMeasured)
+                        j.micName = "Unidentified microphone";
+                    j.velocityCenter = j.velocityRangeKnown
+                        ? 0.5f * static_cast<float>(
+                            j.midiVelocityMin + j.midiVelocityMax) / 127.0f
+                        : clamp(0.5f * (ref.velocityMin + ref.velocityMax),
+                                0.0f, 1.0f);
                     jobs.push_back(std::move(j));
                 }
             }
@@ -281,8 +522,65 @@ public:
         std::map<int, std::map<MicSlot, float>> scorePer;
         std::map<int, std::map<MicSlot, int>> layerCount;
 
+        struct MicAccum {
+            double stereoPan = 0.0;
+            double stereoWidth = 0.0;
+            double channelCorrelation = 0.0;
+            size_t stereoCount = 0;
+            int slot = 0;
+        };
+        struct MatchedMicSample {
+            std::array<double, 16> spectralEnergy{};
+            double onsetDelayMs = 0.0;
+            double explicitDelayMs = 0.0;
+            size_t onsetCount = 0;
+            size_t explicitDelayCount = 0;
+            int slot = 0;
+        };
+        using TakeMatchKey = std::tuple<int, int, int, int, int>;
+        std::map<std::string, MicAccum> micAccum;
+        std::map<TakeMatchKey, std::map<std::string, MatchedMicSample>>
+            matchedMicGroups;
+
         for (auto& r : results) {
-            if (!r.ok) continue;
+            // An unidentified source can still provide its per-Take stereo
+            // metrics, but must not become a fabricated "Close" microphone.
+            if (!r.ok)
+                continue;
+            if (!r.take.micName.empty()) {
+                const std::string micIdentity = r.take.micName;
+
+                // Compare microphone coloration and relative timing only between
+                // matching key/velocity/RR/group recordings. This prevents one
+                // mic's low-note energy from being misread as frequency response.
+                const TakeMatchKey matchKey{
+                    r.midiNote,
+                    r.take.midiVelocityMin,
+                    r.take.midiVelocityMax,
+                    r.take.roundRobinIndex,
+                    r.take.groupId
+                };
+                auto& matched = matchedMicGroups[matchKey][micIdentity];
+                matched.slot = static_cast<int>(r.mic);
+                matched.onsetDelayMs += r.take.attackDelayMs;
+                ++matched.onsetCount;
+                if (std::abs(r.take.explicitMicDelayMs) > 1.0e-6f) {
+                    matched.explicitDelayMs += r.take.explicitMicDelayMs;
+                    ++matched.explicitDelayCount;
+                }
+                for (size_t band = 0; band < matched.spectralEnergy.size(); ++band)
+                    matched.spectralEnergy[band] +=
+                        std::max(0.0f, r.take.spectralBandEnergy[band]);
+    
+                auto& mic = micAccum[micIdentity];
+                mic.slot = static_cast<int>(r.mic);
+                if (r.take.stereoMeasured) {
+                    mic.stereoPan += r.take.stereoPan;
+                    mic.stereoWidth += r.take.stereoWidth;
+                    mic.channelCorrelation += r.take.channelCorrelation;
+                    ++mic.stereoCount;
+                }
+                }
             auto& cur = bestPerNoteMic[r.midiNote][r.mic];
             auto& sc = scorePer[r.midiNote][r.mic];
             auto& lc = layerCount[r.midiNote][r.mic];
@@ -293,6 +591,8 @@ public:
                     cur.attackTime = 0.5f * (cur.attackTime + r.key.attackTime);
                     if (r.key.partials.size() > cur.partials.size())
                         cur.partials = r.key.partials;
+                    if (r.key.bodyModes.size() > cur.bodyModes.size())
+                        cur.bodyModes = r.key.bodyModes;
                     cur.confidence = std::max(cur.confidence, r.key.confidence);
                 } else {
                     cur = r.key;
@@ -332,12 +632,14 @@ public:
                     blended.inharmonicityB =
                         (blended.inharmonicityB * blendWeightSum + best.inharmonicityB * w)
                         / (blendWeightSum + w);
-                    if (best.partials.size() > blended.partials.size())
+                    if (best.partials.size() > blended.partials.size()) {
                         blended.partials = best.partials;
-                    else {
+                    } else {
                         for (auto& pr : blended.partials)
                             pr.amplitude = pr.amplitude * 0.85f + 0.15f * w;
                     }
+                    if (best.bodyModes.size() > blended.bodyModes.size())
+                        blended.bodyModes = best.bodyModes;
                     blended.confidence = std::max(blended.confidence, best.confidence);
                     blendWeightSum += w;
                 }
@@ -350,6 +652,138 @@ public:
                     ++confCount;
                 }
             }
+        }
+
+        // Preserve each independent sample take and build a complete
+        // 1..127 lookup map only where the source library actually declares
+        // its MIDI velocity region. Round robins remain separate indices.
+        for (const auto& result : results) {
+            if (!result.ok)
+                continue;
+            const size_t keyIndex =
+                static_cast<size_t>(result.midiNote - kMidiNoteMin);
+            const size_t micIndex = static_cast<size_t>(result.mic);
+            if (keyIndex >= kNumKeys || micIndex >= kMaxMicSlots)
+                continue;
+            appendVelocityTake(p.micKeyVelocityTakes[micIndex][keyIndex],
+                               result.take);
+            appendVelocityTake(p.keyVelocityTakes[keyIndex], result.take);
+        }
+        // Explicit sample mappings cover their integer MIDI range. Any holes
+        // resolve to the nearest measured layer, while the measured flags stay
+        // false so downstream tools can distinguish fallback from coverage.
+        for (auto& takeSet : p.keyVelocityTakes)
+            takeSet.completeMissingVelocities();
+        for (auto& micTakes : p.micKeyVelocityTakes) {
+            for (auto& takeSet : micTakes)
+                takeSet.completeMissingVelocities();
+        }
+
+        // Publish measured microphone geometry and relative response. Only
+        // explicit metadata identifies mic make, orientation or distance;
+        // spectral response and latency are paired estimates from matching
+        // recordings, not an anechoic calibration.
+        for (auto& [name, descriptor] : microphoneDescriptors) {
+            const auto micInfo = micAccum.find(name);
+            if (micInfo != micAccum.end() && micInfo->second.stereoCount > 0) {
+                const auto& mic = micInfo->second;
+                const double inverseCount = 1.0 / mic.stereoCount;
+                descriptor.stereoPan =
+                    static_cast<float>(mic.stereoPan * inverseCount);
+                descriptor.stereoWidth =
+                    static_cast<float>(mic.stereoWidth * inverseCount);
+                descriptor.channelCorrelation =
+                    static_cast<float>(mic.channelCorrelation * inverseCount);
+            }
+
+            std::array<double, 16> responseDbSum{};
+            size_t responseGroupCount = 0;
+            double relativeDelaySum = 0.0;
+            size_t relativeDelayCount = 0;
+
+            for (const auto& [matchKey, group] : matchedMicGroups) {
+                const auto target = group.find(name);
+                if (target == group.end() || group.empty())
+                    continue;
+
+                auto reference = group.begin();
+                for (auto candidate = group.begin(); candidate != group.end();
+                     ++candidate) {
+                    if (candidate->second.slot ==
+                        static_cast<int>(MicSlot::Close)) {
+                        reference = candidate;
+                        break;
+                    }
+                }
+                const auto& targetSample = target->second;
+                const auto& referenceSample = reference->second;
+                // A relative offset/response cannot be calibrated from a
+                // lone microphone. Leave its measurement flags false.
+                if (group.size() < 2 ||
+                    targetSample.onsetCount == 0 ||
+                    referenceSample.onsetCount == 0)
+                    continue;
+
+                const double targetOnset =
+                    targetSample.onsetDelayMs / targetSample.onsetCount;
+                const double referenceOnset =
+                    referenceSample.onsetDelayMs / referenceSample.onsetCount;
+                double targetDelay = targetOnset;
+                double referenceDelay = referenceOnset;
+                if (targetSample.explicitDelayCount > 0 &&
+                    referenceSample.explicitDelayCount > 0) {
+                    targetDelay = targetSample.explicitDelayMs /
+                                  targetSample.explicitDelayCount;
+                    referenceDelay = referenceSample.explicitDelayMs /
+                                     referenceSample.explicitDelayCount;
+                }
+                relativeDelaySum += targetDelay - referenceDelay;
+                ++relativeDelayCount;
+
+                if (target != reference) {
+                    double targetTotal = 0.0;
+                    double referenceTotal = 0.0;
+                    for (size_t band = 0; band < responseDbSum.size(); ++band) {
+                        targetTotal += targetSample.spectralEnergy[band];
+                        referenceTotal += referenceSample.spectralEnergy[band];
+                    }
+                    if (targetTotal > 1.0e-18 && referenceTotal > 1.0e-18) {
+                        for (size_t band = 0; band < responseDbSum.size(); ++band) {
+                            const double targetNormalized =
+                                targetSample.spectralEnergy[band] / targetTotal;
+                            const double referenceNormalized =
+                                referenceSample.spectralEnergy[band] / referenceTotal;
+                            const double ratio = (targetNormalized + 1.0e-12) /
+                                                 (referenceNormalized + 1.0e-12);
+                            responseDbSum[band] +=
+                                10.0 * std::log10(ratio);
+                        }
+                        ++responseGroupCount;
+                    }
+                } else if (targetSample.slot ==
+                               static_cast<int>(MicSlot::Close) &&
+                           group.size() > 1) {
+                    // The reference channel is defined as 0 dB relative only
+                    // when another microphone from the same take exists.
+                    ++responseGroupCount;
+                }
+            }
+
+            if (relativeDelayCount > 0) {
+                descriptor.relativeDelayMs = static_cast<float>(
+                    relativeDelaySum / relativeDelayCount);
+                descriptor.relativeDelayMeasured = true;
+            }
+            if (responseGroupCount > 0) {
+                for (size_t band = 0; band < responseDbSum.size(); ++band) {
+                    descriptor.frequencyResponseDb[band] = clamp(
+                        static_cast<float>(responseDbSum[band] /
+                                           responseGroupCount),
+                        -80.0f, 24.0f);
+                }
+                descriptor.frequencyResponseMeasured = true;
+            }
+            p.microphones.push_back(descriptor);
         }
 
         if (confCount == 0) {
@@ -370,10 +804,10 @@ public:
         p.defaultMicBlend =
             defaultMicBlendForAvailability(hasClose, hasPlayer, hasRoom, hasAmb);
 
-        auto def = createDefaultPianoProfile();
+        auto def = createDefaultPianoProfileStorage();
         for (int i = 0; i < kNumKeys; ++i) {
             if (p.keys[static_cast<size_t>(i)].partials.empty()) {
-                p.keys[static_cast<size_t>(i)] = def.keys[static_cast<size_t>(i)];
+                p.keys[static_cast<size_t>(i)] = def->keys[static_cast<size_t>(i)];
                 p.keys[static_cast<size_t>(i)].confidence *= 0.3f;
             }
         }

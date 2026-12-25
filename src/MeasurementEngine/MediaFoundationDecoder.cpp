@@ -214,6 +214,12 @@ WavData loadMediaFoundationAudio(const std::string& path) {
         audio.sampleRate = static_cast<int>(sampleRate);
         audio.numChannels = static_cast<int>(channels);
         audio.bitsPerSample = 32;
+        if (channels >= 2) {
+            // Reserve a common estimate up front; vectors still grow safely
+            // when a compressed source exposes a longer-than-advertised stream.
+            audio.leftSamples.reserve(1u << 20);
+            audio.rightSamples.reserve(1u << 20);
+        }
 
         for (;;) {
             DWORD streamFlags = 0;
@@ -281,6 +287,7 @@ WavData loadMediaFoundationAudio(const std::string& path) {
                 for (size_t frame = 0; frame < frames; ++frame) {
                     double sum = 0.0;
                     double weightSum = 0.0;
+                    std::array<float, 2> firstStereoChannels{};
                     const BYTE* frameData = bytes + frame * frameBytes;
                     for (size_t channel = 0; channel < channelCount; ++channel) {
                         float value = 0.0f;
@@ -288,6 +295,8 @@ WavData loadMediaFoundationAudio(const std::string& path) {
                             frameData + channel * sizeof(float), sizeof(float));
                         if (!std::isfinite(value))
                             value = 0.0f;
+                        if (channel < 2)
+                            firstStereoChannels[channel] = value;
                         const double weight = channelWeightForMask(
                             channelMask, channel, channelCount);
                         sum += static_cast<double>(value) * weight;
@@ -298,6 +307,10 @@ WavData loadMediaFoundationAudio(const std::string& path) {
                     const float output = static_cast<float>(mono);
                     audio.samples.push_back(
                         std::isfinite(output) ? output : 0.0f);
+                    if (channelCount >= 2) {
+                        audio.leftSamples.push_back(firstStereoChannels[0]);
+                        audio.rightSamples.push_back(firstStereoChannels[1]);
+                    }
                 }
             } catch (...) {
                 (void)buffer->Unlock();
