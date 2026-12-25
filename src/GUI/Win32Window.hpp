@@ -315,14 +315,19 @@ private:
                         CP_UTF8, WC_ERR_INVALID_CHARS, selectedPath, -1,
                         nullptr, 0, nullptr, nullptr);
                     if (required > 1) {
-                        std::string utf8Path(static_cast<size_t>(required - 1), '\\0');
-                        WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS,
-                            selectedPath, -1, utf8Path.data(), required,
-                            nullptr, nullptr);
-                        component_->measurement().libraryPath = std::move(utf8Path);
-                        component_->measurement().statusMessage =
-                            "Selected library folder.";
-                        component_->statusText = "Library folder selected.";
+                        // Include the terminator in the conversion buffer,
+                        // then remove it from the stored UTF-8 path.
+                        std::string utf8Path(static_cast<size_t>(required), '\\0');
+                        const int written = WideCharToMultiByte(
+                            CP_UTF8, WC_ERR_INVALID_CHARS, selectedPath, -1,
+                            utf8Path.data(), required, nullptr, nullptr);
+                        if (written == required) {
+                            utf8Path.resize(static_cast<size_t>(required - 1));
+                            component_->measurement().libraryPath = std::move(utf8Path);
+                            component_->measurement().statusMessage =
+                                "Selected library folder.";
+                            component_->statusText = "Library folder selected.";
+                        }
                     }
                 }
                 CoTaskMemFree(selected);
