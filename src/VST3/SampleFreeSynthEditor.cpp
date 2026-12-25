@@ -5,6 +5,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <iterator>
 #include <cwctype>
 #include <string>
 
@@ -58,14 +61,6 @@ constexpr ParameterView kSoundGroups[3][5] = {
     }
 };
 
-int whiteKeyIndex(int note) {
-    int count = 0;
-    for (int n = 0; n < note % 12; ++n) {
-        if (n != 1 && n != 3 && n != 6 && n != 8 && n != 10)
-            ++count;
-    }
-    return count;
-}
 } // namespace
 
 SampleFreeSynthEditorView::SampleFreeSynthEditorView(
@@ -720,6 +715,7 @@ void SampleFreeSynthEditorView::onMouseDown(int x, int y) {
         }
         for (auto it = keyHits_.rbegin(); it != keyHits_.rend(); ++it) {
             if (contains(it->area, x, y)) {
+                mouseDraggingPiano_ = true;
                 updateMouseNote(it->note);
                 return;
             }
@@ -738,7 +734,7 @@ void SampleFreeSynthEditorView::onMouseMove(int x, int y) {
         updateParameterEdit(x);
         return;
     }
-    if (GetCapture() == hwnd_ && mouseNote_ != -1) {
+    if (GetCapture() == hwnd_ && mouseDraggingPiano_) {
         int note = -1;
         for (auto it = keyHits_.rbegin(); it != keyHits_.rend(); ++it) {
             if (contains(it->area, x, y)) {
@@ -752,6 +748,7 @@ void SampleFreeSynthEditorView::onMouseMove(int x, int y) {
 
 void SampleFreeSynthEditorView::onMouseUp() {
     endParameterEdit();
+    mouseDraggingPiano_ = false;
     updateMouseNote(-1);
 }
 
@@ -796,6 +793,7 @@ void SampleFreeSynthEditorView::releaseAllNotes() {
     }
     computerKeys_.fill(false);
     mouseNote_ = -1;
+    mouseDraggingPiano_ = false;
     sustainKeyDown_ = false;
     if (sustainLatched_) {
         sustainLatched_ = false;
