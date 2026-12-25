@@ -12,6 +12,8 @@
 #include <thread>
 #include <chrono>
 #include <memory>
+#include <string>
+#include <vector>
 
 #ifdef _WIN32
 #include "GUI/Win32Window.hpp"
@@ -221,23 +223,27 @@ public:
                 // Keep every published profile alive: active voices and public
                 // profile() readers may still refer to an older generation.
                 profileHistory_.push_back(newProfile);
-                while (!profileQueue_.tryPush(std::move(newProfile)))
-                    std::this_thread::yield();
+                if (!profileQueue_.tryPush(std::move(newProfile))) {
+                    MeasurementUiMessage errorMessage;
+                    errorMessage.complete = true;
+                    errorMessage.status = "Measured profile queue is full; profile was not activated.";
+                    measurementUiQueue_.tryPush(std::move(errorMessage));
+                    measuring_.store(false, std::memory_order_release);
+                    return;
+                }
 
                 MeasurementUiMessage message;
                 message.progress = 1.0f;
                 message.keysCompleted = kNumKeys;
                 message.complete = true;
                 message.status = completedStatus;
-                while (!measurementUiQueue_.tryPush(std::move(message)))
-                    std::this_thread::yield();
+                measurementUiQueue_.tryPush(std::move(message));
             } catch (const std::exception& error) {
                 MeasurementUiMessage message;
                 message.status = std::string("Measurement failed: ") + error.what();
                 message.complete = true;
                 message.progress = 0.0f;
-                while (!measurementUiQueue_.tryPush(std::move(message)))
-                    std::this_thread::yield();
+                measurementUiQueue_.tryPush(std::move(message));
             } catch (...) {
                 MeasurementUiMessage message;
                 message.status = "Measurement failed with an unknown error.";
