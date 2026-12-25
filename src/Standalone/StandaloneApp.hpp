@@ -215,24 +215,38 @@ public:
 private:
     int runHeadlessDemo() {
         std::cout << "Headless demo...\n";
-        midi_.injectNoteOn(60, 0.85f);
-        midi_.injectNoteOn(64, 0.75f);
-        midi_.injectNoteOn(67, 0.80f);
+        auto queueDemoNoteOn = [this](int note, float velocity) {
+            RtMessage msg;
+            msg.type = RtMessageType::NoteOn;
+            msg.note = note;
+            msg.value = velocity;
+            pushUiMessage(msg);
+        };
+        auto queueDemoNoteOff = [this](int note) {
+            RtMessage msg;
+            msg.type = RtMessageType::NoteOff;
+            msg.note = note;
+            msg.value = 0.5f;
+            pushUiMessage(msg);
+        };
+        queueDemoNoteOn(60, 0.85f);
+        queueDemoNoteOn(64, 0.75f);
+        queueDemoNoteOn(67, 0.80f);
         if (audio_.isHardwareActive()) {
             // The hardware callback owns the DSP graph. Do not run an
             // additional offline render on the main thread at the same time.
             std::this_thread::sleep_for(std::chrono::milliseconds(1700));
-            midi_.injectNoteOff(60);
-            midi_.injectNoteOff(64);
-            midi_.injectNoteOff(67);
+            queueDemoNoteOff(60);
+            queueDemoNoteOff(64);
+            queueDemoNoteOff(67);
             std::this_thread::sleep_for(std::chrono::milliseconds(700));
         } else {
             std::vector<float> L(256), R(256);
             for (int i = 0; i < 300; ++i)
                 processOfflineBlock(L.data(), R.data(), 256);
-            midi_.injectNoteOff(60);
-            midi_.injectNoteOff(64);
-            midi_.injectNoteOff(67);
+            queueDemoNoteOff(60);
+            queueDemoNoteOff(64);
+            queueDemoNoteOff(67);
             for (int i = 0; i < 100; ++i)
                 processOfflineBlock(L.data(), R.data(), 256);
         }
