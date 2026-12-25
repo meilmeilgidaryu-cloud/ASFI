@@ -217,7 +217,7 @@ struct ResonatorSoAKernel {
     static float processOne(float* re, float* im, const float* cosW,
                             const float* sinW, const float* gain, size_t count) noexcept {
 #if SFS_HAS_AVX2
-        static const bool use = CpuFeatures::detect().avx2;
+        const bool use = CpuFeatures::cached().avx2;
         if (use) {
             size_t i = 0;
             for (; i + 16 <= count; i += 16)
