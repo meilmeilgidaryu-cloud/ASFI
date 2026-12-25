@@ -58,3 +58,30 @@ jobs:
           name: SampleFreeSynth-Linux
           path: artifacts/**
           if-no-files-found: error
+
+  sanitizer-build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure AddressSanitizer and UndefinedBehaviorSanitizer
+        run: >-
+          cmake -S . -B build/sanitizers
+          -DCMAKE_BUILD_TYPE=Debug
+          -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
+          -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+          -DSFS_BUILD_STANDALONE=OFF
+          -DSFS_BUILD_TESTS=ON
+          -DSFS_BUILD_VST3=OFF
+          -DSFS_ENABLE_AVX2=OFF
+          -DSFS_ENABLE_AVX512=OFF
+
+      - name: Build sanitized unit tests
+        run: cmake --build build/sanitizers --parallel 2
+
+      - name: Run sanitized unit tests
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: ctest --test-dir build/sanitizers --output-on-failure
