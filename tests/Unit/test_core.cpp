@@ -52,6 +52,70 @@ int main() {
     assert(p.keys[0].fundamentalHz > 20.0f);
     assert(!p.keys[40].partials.empty());
 
+    // Profile v2 round-trip retains per-velocity takes, take identity,
+    // frequency-band decay, and pitch-bearing release events.
+    auto profileV2Source = std::make_unique<InstrumentProfile>(
+        createDefaultPianoProfile());
+    profileV2Source->name = "Velocity take round-trip";
+    profileV2Source->hasMicProfiles = true;
+    profileV2Source->defaultMicBlend = {0.7f, 0.2f, 0.1f, 0.0f};
+    profileV2Source->keys[39].attackDelaySeconds = 0.0125f;
+    profileV2Source->keys[39].stereoPosition = -0.25f;
+    profileV2Source->keys[39].stereoWidth = 0.4f;
+    profileV2Source->keys[39].frequencyBandDecayRates[3] = 6.75f;
+    profileV2Source->micKeys[1][39] = profileV2Source->keys[39];
+
+    VelocityTakeProfile retainedTake;
+    retainedTake.velocityMin = 12;
+    retainedTake.velocityMax = 45;
+    retainedTake.measuredVelocity = 28;
+    retainedTake.hasExplicitVelocityMapping = true;
+    retainedTake.takeIndex = 3;
+    retainedTake.roundRobinIndex = 2;
+    retainedTake.groupId = 456;
+    retainedTake.microphone = MicSlot::Player;
+    retainedTake.sourcePath = "Samples\Piano C4 RR3.wav";
+    retainedTake.parameters = profileV2Source->keys[39];
+    profileV2Source->velocityTakes[39].push_back(retainedTake);
+
+    SampleEventProfile releaseEvent;
+    releaseEvent.eventType = SampleEventType::NoteRelease;
+    releaseEvent.midiNote = 60;
+    releaseEvent.velocityMin = 1;
+    releaseEvent.velocityMax = 127;
+    releaseEvent.measuredVelocity = 0;
+    releaseEvent.takeIndex = 1;
+    releaseEvent.groupId = 789;
+    releaseEvent.sourcePath = "Samples\Release C4.wav";
+    releaseEvent.audioFeatures.energy = 0.125f;
+    releaseEvent.hasTonalFeatures = true;
+    releaseEvent.tonalFeatures = profileV2Source->keys[39];
+    profileV2Source->eventProfiles.push_back(releaseEvent);
+
+    const auto profileV2Path =
+        std::filesystem::temp_directory_path() / "ASFI-profile-v2-roundtrip.sfsp";
+    assert(saveInstrumentProfile(*profileV2Source, profileV2Path.string()));
+    auto profileV2Loaded = std::make_unique<InstrumentProfile>();
+    assert(loadInstrumentProfile(*profileV2Loaded, profileV2Path.string()));
+    assert(profileV2Loaded->name == profileV2Source->name);
+    assert(std::abs(profileV2Loaded->keys[39].attackDelaySeconds - 0.0125f) < 1.0e-6f);
+    assert(std::abs(profileV2Loaded->keys[39].frequencyBandDecayRates[3] - 6.75f) < 1.0e-6f);
+    assert(profileV2Loaded->hasMicProfiles);
+    assert(profileV2Loaded->velocityTakes[39].size() == 1);
+    const auto& loadedTake = profileV2Loaded->velocityTakes[39].front();
+    assert(loadedTake.velocityMin == 12 && loadedTake.velocityMax == 45);
+    assert(loadedTake.measuredVelocity == 28 && loadedTake.takeIndex == 3);
+    assert(loadedTake.roundRobinIndex == 2 && loadedTake.groupId == 456);
+    assert(loadedTake.microphone == MicSlot::Player);
+    assert(loadedTake.sourcePath == retainedTake.sourcePath);
+    assert(profileV2Loaded->eventProfiles.size() == 1);
+    assert(profileV2Loaded->eventProfiles.front().eventType ==
+           SampleEventType::NoteRelease);
+    assert(profileV2Loaded->eventProfiles.front().hasTonalFeatures);
+    assert(std::abs(profileV2Loaded->eventProfiles.front().audioFeatures.energy -
+                    0.125f) < 1.0e-6f);
+    std::filesystem::remove(profileV2Path);
+
     // WAV reader: chunk padding, stereo downmix, recursive discovery, and
     // strict detection of truncated RIFF payloads.
     auto writeU16Le = [](std::ofstream& out, uint16_t value) {
