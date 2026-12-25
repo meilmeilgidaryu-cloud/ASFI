@@ -1,0 +1,23 @@
+name: Linux CI
+
+on:
+  push:
+    branches: [ main, master, develop ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -S . -B build/linux -DSFS_BUILD_STANDALONE=ON -DSFS_ENABLE_AVX2=OFF -DSFS_ENABLE_AVX512=OFF -DSFS_BUILD_TESTS=ON
+
+      - name: Build
+        run: cmake --build build/linux --parallel 2
+
+      - name: Test
+        run: ctest --test-dir build/linux --output-on-failure

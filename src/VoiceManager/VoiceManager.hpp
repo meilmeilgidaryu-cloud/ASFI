@@ -116,9 +116,9 @@ public:
         if (idx == size_t(-1)) idx = stealVoice(ev.midiNote);
         if (idx == size_t(-1)) return;
 
-        KeyProfile key = blendedKey(ev.midiNote);
+        voiceKeys_[idx] = blendedKey(ev.midiNote);
         voices_[idx].setBrightness(brightness_);
-        voices_[idx].noteOn(ev, key, profile_->soundboardModes, masterGain_);
+        voices_[idx].noteOn(ev, voiceKeys_[idx], profile_->soundboardModes, masterGain_);
         heldNotes_.insert(ev.midiNote);
         ++activeCount_;
         updateSympatheticFromProfile();
@@ -207,6 +207,14 @@ public:
     }
 
 private:
+    void ensureRenderer_() {
+        if (renderer_) return;
+        ParallelRenderConfig config;
+        const size_t hardware = std::max<size_t>(1, std::thread::hardware_concurrency());
+        config.maxWorkers = std::min<size_t>(8, hardware > 1 ? hardware - 1 : 1);
+        renderer_ = std::make_unique<ParallelVoiceRenderer>(config);
+    }
+
     size_t findFreeVoice() const {
         for (size_t i = 0; i < maxVoices_; ++i)
             if (!voices_[i].isActive()) return i;
@@ -232,6 +240,7 @@ private:
     }
 
     std::array<Voice, kMaxPolyphony> voices_{};
+    std::array<KeyProfile, kMaxPolyphony> voiceKeys_{};
     SympatheticResonance sympathetic_;
     const InstrumentProfile* profile_ = nullptr;
     MicBlendSettings micBlend_{};

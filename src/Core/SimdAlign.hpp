@@ -7,6 +7,10 @@
 #include <new>
 #include <type_traits>
 
+#if defined(__AVX2__) || (defined(_MSC_VER) && defined(__AVX2__))
+  #include <immintrin.h>
+#endif
+
 #if defined(_MSC_VER)
   #include <malloc.h>
 #endif
@@ -107,8 +111,6 @@ struct alignas(Align) AlignedArray {
 // Choose load/store intrinsic based on alignment
 // ---------------------------------------------------------------------------
 #if defined(__AVX2__) || (defined(_MSC_VER) && defined(__AVX2__))
-#include <immintrin.h>
-
 inline __m256 load_ps_auto(const float* p) noexcept {
     if (isAligned32(p))
         return _mm256_load_ps(p);

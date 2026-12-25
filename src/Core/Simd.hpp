@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Types.hpp"
+#include "SimdAlign.hpp"
 #include <cstring>
 #include <cstdint>
 
@@ -60,11 +61,7 @@ struct CpuFeatures {
 // ---------------------------------------------------------------------------
 // Alignment helpers
 // ---------------------------------------------------------------------------
-constexpr size_t kSimdAlign = 32; // AVX
-
-inline bool isAligned32(const void* p) noexcept {
-    return (reinterpret_cast<uintptr_t>(p) & 31u) == 0;
-}
+constexpr size_t kSimdAlign = kAlignAVX; // AVX
 
 // ---------------------------------------------------------------------------
 // Scalar fallbacks (always available)
@@ -253,7 +250,8 @@ inline void resonatorStep8_avx2(float* re, float* im,
 #endif // SFS_HAS_AVX2
 
 
-// Aligned-only fast path (caller guarantees 32-byte alignment + count multiple of 8)
+#if SFS_HAS_AVX2
+// Aligned-only fast path (caller guarantees 32-byte alignment + count multiple of 8).
 inline void scaleAdd_aligned_avx2(float* dst, const float* src, float gain, size_t n) noexcept {
     const __m256 g = _mm256_set1_ps(gain);
     size_t i = 0;
@@ -277,6 +275,7 @@ inline void clear_aligned_avx2(float* dst, size_t n) noexcept {
         _mm256_store_ps(dst + i, z);
     for (; i < n; ++i) dst[i] = 0.0f;
 }
+#endif // SFS_HAS_AVX2
 
 // ---------------------------------------------------------------------------
 // Dispatch layer – pick AVX2 at runtime when available
@@ -385,10 +384,25 @@ struct ResonatorSoA {
 private:
     void stepAll_() noexcept {
         size_t i = 0;
+#if defined(__AVX512F__)
+        static const bool use512 = CpuFeatures::detect().avx512;
+        if (use512) {
+            for (; i + 16 <= count; i += 16) {
+                __m512 r = _mm512_load_ps(re + i);
+                __m512 m = _mm512_load_ps(im + i);
+                __m512 c = _mm512_load_ps(cosW + i);
+                __m512 s = _mm512_load_ps(sinW + i);
+                __m512 nr = _mm512_fmsub_ps(r, c, _mm512_mul_ps(m, s));
+                __m512 ni = _mm512_fmadd_ps(r, s, _mm512_mul_ps(m, c));
+                _mm512_store_ps(re + i, nr);
+                _mm512_store_ps(im + i, ni);
+            }
+        }
+#endif
 #if SFS_HAS_AVX2
         static const bool useAvx = CpuFeatures::detect().avx2;
         if (useAvx) {
-            // 16-wide dual-issue for higher ILP, then 8-wide, then scalar
+            // 16-wide dual-issue AVX2 for higher ILP, then 8-wide, then scalar
             for (; i + 16 <= count; i += 16) {
                 // re/im/cosW/sinW are alignas(32); index is multiple of 8 after pad
                 __m256 r0 = _mm256_load_ps(re + i);

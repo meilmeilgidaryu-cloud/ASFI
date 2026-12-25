@@ -29,6 +29,10 @@ jobs:
       run: |
         cmake --build --preset windows-msvc-${{ matrix.config == 'Debug' && 'debug' || 'release' }} --config ${{ matrix.config }}
 
+    - name: Test
+      run: |
+        ctest --preset windows-msvc-${{ matrix.config == 'Debug' && 'debug' || 'release' }} --build-config ${{ matrix.config }}
+
     - name: Upload artifacts
       uses: actions/upload-artifact@v4
       with:

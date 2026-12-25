@@ -1,0 +1,70 @@
+// Basic smoke tests – can be expanded with a real framework later
+#include "Core/Types.hpp"
+#include "Core/InstrumentProfile.hpp"
+#include "DSP/ComplexResonator.hpp"
+#include "MeasurementEngine/InharmonicityEstimator.hpp"
+#include "VoiceManager/VoiceManager.hpp"
+#include <iostream>
+#include <cmath>
+#include <cassert>
+
+int main() {
+    using namespace sfs;
+
+    // Profile
+    auto p = createDefaultPianoProfile();
+    assert(p.numKeys == 88);
+    assert(p.keys[0].fundamentalHz > 20.0f);
+    assert(!p.keys[40].partials.empty());
+
+    // Resonator stability
+    ComplexResonator r;
+    r.setup(440.0f, 1.0f, 48000.0f);
+    r.excite(1.0f);
+    float sum = 0.0f;
+    for (int i = 0; i < 48000; ++i) {
+        float s = r.process();
+        sum += s * s;
+        assert(std::isfinite(s));
+    }
+    assert(sum > 0.0f);
+
+    // Inharmonicity
+    std::vector<std::pair<float, float>> peaks = {
+        {440.0f, 1.0f}, {881.5f, 0.7f}, {1324.0f, 0.4f}, {1768.0f, 0.25f}
+    };
+    auto res = InharmonicityEstimator::estimate(peaks, 440.0f);
+    assert(res.B > 0.0f && res.B < 0.01f);
+
+    // VoiceManager smoke test: the voice must retain a stable KeyProfile after noteOn.
+    VoiceManager manager;
+    manager.prepare(48000.0f, 16);
+    manager.setProfile(&p);
+    NoteOnEvent on;
+    on.midiNote = 60;
+    on.velocity = 0.8f;
+    manager.noteOn(on);
+    assert(manager.activeVoices() == 1);
+
+    std::array<float, VoiceManager::kMaxBlock> left{};
+    std::array<float, VoiceManager::kMaxBlock> right{};
+    manager.processBlock(left.data(), right.data(), 128);
+    bool hasSignal = false;
+    for (size_t i = 0; i < 128; ++i) {
+        assert(std::isfinite(left[i]));
+        assert(std::isfinite(right[i]));
+        hasSignal = hasSignal || std::abs(left[i]) > 1e-8f || std::abs(right[i]) > 1e-8f;
+    }
+    assert(hasSignal);
+
+    NoteOffEvent off;
+    off.midiNote = 60;
+    manager.noteOff(off);
+    for (int block = 0; block < 64 && manager.activeVoices() > 0; ++block)
+        manager.processBlock(left.data(), right.data(), 128);
+    manager.allNotesOff();
+    assert(manager.activeVoices() == 0);
+
+    std::cout << "All core and voice smoke tests passed.\n";
+    return 0;
+}

@@ -2,6 +2,7 @@
 
 #include "Types.hpp"
 #include "Simd.hpp"
+#include "SimdAvx512.hpp"
 #include "SimdAdvanced.hpp"
 #include "AlignedBuffer.hpp"
 #include "ThreadPool.hpp"
@@ -73,8 +74,8 @@ public:
                 } else
 #endif
                 {
-                    Simd::scaleAdd(left, tL, 1.0f, n);
-                    Simd::scaleAdd(right, tR, 1.0f, n);
+                    SimdWide::scaleAdd(left, tL, 1.0f, n);
+                    SimdWide::scaleAdd(right, tR, 1.0f, n);
                 }
             }
             return;
@@ -111,8 +112,8 @@ public:
                     scaleAdd_prefetch(workerL_[w].data(), localL, 1.0f, n);
                     scaleAdd_prefetch(workerR_[w].data(), localR, 1.0f, n);
 #else
-                    Simd::scaleAdd(workerL_[w].data(), localL, 1.0f, n);
-                    Simd::scaleAdd(workerR_[w].data(), localR, 1.0f, n);
+                    SimdWide::scaleAdd(workerL_[w].data(), localL, 1.0f, n);
+                    SimdWide::scaleAdd(workerR_[w].data(), localR, 1.0f, n);
 #endif
                 }
                 workerStats_[w].value.fetch_add(end - begin, std::memory_order_relaxed);
@@ -133,8 +134,8 @@ public:
                 } else
 #endif
                 {
-                    Simd::scaleAdd(left, workerL_[w].data(), 1.0f, n);
-                    Simd::scaleAdd(right, workerR_[w].data(), 1.0f, n);
+                    SimdWide::scaleAdd(left, workerL_[w].data(), 1.0f, n);
+                    SimdWide::scaleAdd(right, workerR_[w].data(), 1.0f, n);
                 }
             }
         }
@@ -144,7 +145,7 @@ private:
     void ensureWorkers(size_t n) {
         workerL_.resize(n);
         workerR_.resize(n);
-        workerStats_.resize(n);
+        workerStats_ = std::make_unique<PaddedAtomicU64[]>(n);
         for (size_t i = 0; i < n; ++i) {
             workerL_[i].resize(512);
             workerR_[i].resize(512);
@@ -158,13 +159,13 @@ private:
         size_t step = 1;
         while (step < nWorkers) {
             for (size_t w = 0; w + step < nWorkers; w += 2 * step) {
-                Simd::scaleAdd(workerL_[w].data(), workerL_[w + step].data(), 1.0f, n);
-                Simd::scaleAdd(workerR_[w].data(), workerR_[w + step].data(), 1.0f, n);
+                SimdWide::scaleAdd(workerL_[w].data(), workerL_[w + step].data(), 1.0f, n);
+                SimdWide::scaleAdd(workerR_[w].data(), workerR_[w + step].data(), 1.0f, n);
             }
             step *= 2;
         }
-        Simd::scaleAdd(left, workerL_[0].data(), 1.0f, n);
-        Simd::scaleAdd(right, workerR_[0].data(), 1.0f, n);
+        SimdWide::scaleAdd(left, workerL_[0].data(), 1.0f, n);
+        SimdWide::scaleAdd(right, workerR_[0].data(), 1.0f, n);
     }
 
     ParallelRenderConfig cfg_;
@@ -172,7 +173,7 @@ private:
     std::vector<AlignedFloatBuffer> workerL_;
     std::vector<AlignedFloatBuffer> workerR_;
     // Per-worker touch counters (debug/profile) — each on own cache line
-    std::vector<PaddedAtomicU64> workerStats_;
+    std::unique_ptr<PaddedAtomicU64[]> workerStats_;
 };
 
 

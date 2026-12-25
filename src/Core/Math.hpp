@@ -20,14 +20,6 @@ inline float softClip(float x) noexcept {
     return fastTanh(x);
 }
 
-inline float clamp(float x, float lo, float hi) noexcept {
-    return std::max(lo, std::min(hi, x));
-}
-
-inline float lerp(float a, float b, float t) noexcept {
-    return a + (b - a) * t;
-}
-
 // One-pole lowpass coefficient from cutoff
 inline float onePoleCoeff(float cutoffHz, float sampleRate) noexcept {
     const float w = kTwoPi * cutoffHz / sampleRate;

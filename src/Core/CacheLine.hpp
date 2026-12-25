@@ -10,13 +10,8 @@ namespace sfs {
 // Cache-line false sharing mitigations
 // =============================================================================
 
-#if defined(__cpp_lib_hardware_interference_size)
-  // Prefer standard constant when available (C++17)
-  #include <new>
-  constexpr size_t kCacheLineSize = std::hardware_destructive_interference_size;
-#else
-  constexpr size_t kCacheLineSize = 64; // x86-64 / typical ARM
-#endif
+// Keep the layout deterministic across compiler flags and standard libraries.
+constexpr size_t kCacheLineSize = 64; // x86-64 / typical ARM cache line
 
 // Wrap T so each instance occupies (at least) one full cache line.
 template <typename T>

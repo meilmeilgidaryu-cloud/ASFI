@@ -137,77 +137,76 @@ public:
     float currentEnergy() const noexcept { return gain_ * velocity_; }
 
     void process(float& left, float& right) noexcept {
-        if (!isActive()) {
-            left = right = 0.0f;
-            return;
-        }
-        float sample = renderOne_();
-        left  = sample * 0.72f;
+        const float sample = renderOne_();
+        left = sample * 0.72f;
         right = sample * 0.68f;
     }
 
-    // Block path: partial bank fills contiguous buffer (cache-friendly SoA+AVX2),
-    // then per-sample modal/waveguide/filters/envelope (IIR sequential).
+    // The current DSP blocks are stateful IIR/resonator processors, so each
+    // output frame is advanced in order. Keeping one shared sample renderer
+    // guarantees identical envelope and filter behaviour for scalar and block calls.
     void processBlock(float* left, float* right, size_t nFrames) noexcept {
-        if (!isActive() || nFrames == 0) {
-            for (size_t i = 0; i < nFrames; ++i) left[i] = right[i] = 0.0f;
-            return;
-        }
-        if (nFrames > kVoiceBlockMax) nFrames = kVoiceBlockMax;
-        soa_.processBlock(partialBuf_, nFrames);
-
-        const float dt = 1.0f / sampleRate_;
-        const float residualScale = (key_ && key_->residual.energy > 0.0f)
-            ? key_->residual.energy * velocity_ * 0.12f : 0.0f;
-        const float atk = key_ ? key_->attackTime : 0.005f;
-        const float rel = key_ ? key_->releaseTime : 0.1f;
-        const float atkCoeff = dt / std::max(atk, 0.0005f);
-        const float relCoeff = std::exp(-dt / std::max(rel, 0.01f));
-        const float outGain = masterGain_ * velocity_;
-
-        for (size_t f = 0; f < nFrames; ++f) {
-            float sample = partialBuf_[f];
-            sample += modal_.process() * 0.35f;
-            sample += waveguide_.process() * 0.25f;
-            if (residualScale > 0.0f)
-                sample += noise_.process() * residualScale;
-            sample += mech_.process();
-            if (useParallelResidual_) {
-                // Parallel band EQ on residual path: dry + shaped
-                float shaped = residualBank_.processSum(sample);
-                sample = sample * 0.7f + shaped * 0.3f;
-            } else {
-                sample = residualFilter_.process(sample);
-            }
-            sample = toneFilter_.process(sample);
-            sample = dcBlock_.process(sample);
-
-            age_ += dt;
-            if (state_ == VoiceState::Attack) {
-                gain_ += (1.0f - gain_) * atkCoeff;
-                if (gain_ > 0.995f) {
-                    gain_ = 1.0f;
-                    state_ = VoiceState::Sustain;
-                }
-            } else if (state_ == VoiceState::Release) {
-                gain_ *= relCoeff;
-                if (gain_ < 0.00008f) {
-                    state_ = VoiceState::Finished;
-                    soa_.reset();
-                    modal_.reset();
-                    waveguide_.reset();
-                    for (size_t k = f; k < nFrames; ++k)
-                        left[k] = right[k] = 0.0f;
-                    return;
-                }
-            }
-            sample *= gain_ * outGain;
-            left[f]  = sample * 0.72f;
-            right[f] = sample * 0.68f;
+        if (!left || !right) return;
+        for (size_t frame = 0; frame < nFrames; ++frame) {
+            const float sample = renderOne_();
+            left[frame] = sample * 0.72f;
+            right[frame] = sample * 0.68f;
         }
     }
 
+    void setMasterGain(float gain) noexcept {
+        masterGain_ = clamp(gain, 0.0f, 4.0f);
+    }
+
+    void setUseParallelResidual(bool enabled) noexcept {
+        useParallelResidual_ = enabled;
+    }
+
 private:
+    float renderOne_() noexcept {
+        if (!isActive()) return 0.0f;
+
+        const float dt = 1.0f / std::max(sampleRate_, 1.0f);
+        const float residualScale = (key_ && key_->residual.energy > 0.0f)
+            ? key_->residual.energy * velocity_ * 0.12f : 0.0f;
+
+        float sample = soa_.process();
+        sample += modal_.process() * 0.35f;
+        sample += waveguide_.process() * 0.25f;
+        if (residualScale > 0.0f)
+            sample += noise_.process() * residualScale;
+        sample += mech_.process();
+
+        if (useParallelResidual_) {
+            const float shaped = residualBank_.processSum(sample);
+            sample = sample * 0.7f + shaped * 0.3f;
+        } else {
+            sample = residualFilter_.process(sample);
+        }
+        sample = toneFilter_.process(sample);
+        sample = dcBlock_.process(sample);
+
+        age_ += dt;
+        if (state_ == VoiceState::Attack) {
+            const float attack = key_ ? key_->attackTime : 0.005f;
+            const float attackCoeff = dt / std::max(attack, 0.0005f);
+            gain_ += (1.0f - gain_) * attackCoeff;
+            if (gain_ > 0.995f) {
+                gain_ = 1.0f;
+                state_ = VoiceState::Sustain;
+            }
+        } else if (state_ == VoiceState::Release) {
+            const float release = key_ ? key_->releaseTime : 0.1f;
+            const float releaseCoeff = std::exp(-dt / std::max(release, 0.01f));
+            gain_ *= releaseCoeff;
+            if (gain_ < 0.00008f) {
+                forceOff();
+                return 0.0f;
+            }
+        }
+
+        return sample * gain_ * masterGain_ * velocity_;
+    }
     ResonatorSoA soa_;          // SIMD SoA partial bank
     ModalBank modal_;
     DigitalWaveguide waveguide_;
