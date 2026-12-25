@@ -94,6 +94,9 @@ bool saveInstrumentProfile(const InstrumentProfile& profile,
             !writeString(mic.position) ||
             !writeString(mic.orientation))
             return false;
+        writePod(mic.azimuthDegrees);
+        writePod(mic.elevationDegrees);
+        writePod(mic.directionMeasured);
         writePod(mic.distanceMeters);
         writePod(mic.relativeDelayMs);
         writePod(mic.stereoPan);
@@ -134,6 +137,9 @@ bool saveInstrumentProfile(const InstrumentProfile& profile,
                 !writeString(take.micName))
                 return false;
             writePod(take.micSlot);
+            writePod(take.micAzimuthDegrees);
+            writePod(take.micElevationDegrees);
+            writePod(take.micDirectionMeasured);
             writePod(take.velocityRangeKnown);
             writePod(take.fundamentalHz);
             writePod(take.inharmonicityB);
@@ -310,6 +316,9 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
                 !readString(mic.microphoneType) ||
                 !readString(mic.position) ||
                 !readString(mic.orientation) ||
+                !readPod(mic.azimuthDegrees) ||
+                !readPod(mic.elevationDegrees) ||
+                !readPod(mic.directionMeasured) ||
                 !readPod(mic.distanceMeters) ||
                 !readPod(mic.relativeDelayMs) ||
                 !readPod(mic.stereoPan) ||
@@ -357,6 +366,9 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
                     !readString(take.samplePath) ||
                     !readString(take.micName) ||
                     !readPod(take.micSlot) ||
+                    !readPod(take.micAzimuthDegrees) ||
+                    !readPod(take.micElevationDegrees) ||
+                    !readPod(take.micDirectionMeasured) ||
                     !readPod(take.velocityRangeKnown) ||
                     !readPod(take.fundamentalHz) ||
                     !readPod(take.inharmonicityB) ||
