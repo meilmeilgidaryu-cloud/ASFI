@@ -187,6 +187,16 @@ public:
                 if (trigger.find("release") != std::string::npos ||
                     label.find("release") != std::string::npos) {
                     ref.articulation = KontaktArticulation::Release;
+                } else if (label.find("soft") != std::string::npos &&
+                           label.find("pedal") != std::string::npos) {
+                    ref.articulation = KontaktArticulation::SoftPedal;
+                } else if (label.find("damper") != std::string::npos ||
+                           label.find("hammer") != std::string::npos ||
+                           label.find("action") != std::string::npos ||
+                           label.find("mechanical") != std::string::npos ||
+                           label.find("knock") != std::string::npos ||
+                           label.find("noise") != std::string::npos) {
+                    ref.articulation = KontaktArticulation::Noise;
                 } else if (label.find("pedal") != std::string::npos) {
                     ref.articulation = KontaktArticulation::Pedal;
                 } else if (label.find("stacc") != std::string::npos) {
