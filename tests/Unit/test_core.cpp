@@ -670,7 +670,18 @@ int main() {
     pluginEngine.setParameter(PluginProcessor::kBrightness, 0.7f);
     pluginEngine.setParameter(PluginProcessor::kReverb, 0.2f);
     pluginEngine.setParameter(PluginProcessor::kSympathetic, 0.4f);
+    pluginEngine.setParameter(PluginProcessor::kAttackScale, 0.6f);
+    pluginEngine.setParameter(PluginProcessor::kDecayScale, 0.7f);
+    pluginEngine.setParameter(PluginProcessor::kReleaseScale, 0.8f);
+    pluginEngine.setParameter(PluginProcessor::kInharmonicity, 0.4f);
+    pluginEngine.setParameter(PluginProcessor::kDetune, 0.7f);
+    pluginEngine.setParameter(PluginProcessor::kResonance, 0.35f);
+    pluginEngine.setParameter(PluginProcessor::kHammerNoise, 0.25f);
+    pluginEngine.setParameter(PluginProcessor::kMechanicalNoise, 0.15f);
+    pluginEngine.setParameter(PluginProcessor::kStereoWidth, 0.9f);
     assert(std::abs(pluginEngine.getParameter(PluginProcessor::kBrightness) - 0.7f) < 1e-6f);
+    assert(std::abs(pluginEngine.getParameter(PluginProcessor::kDetune) - 0.7f) < 1e-6f);
+    assert(std::abs(pluginEngine.getParameter(PluginProcessor::kStereoWidth) - 0.9f) < 1e-6f);
     pluginEngine.setParameter(PluginProcessor::kBrightness,
                               std::numeric_limits<float>::quiet_NaN());
     assert(std::abs(pluginEngine.getParameter(PluginProcessor::kBrightness) - 0.7f) < 1e-6f);
@@ -688,13 +699,19 @@ int main() {
 
     std::vector<uint8_t> pluginState;
     pluginEngine.getState(pluginState);
-    assert(pluginState.size() == sizeof(float) * 4);
+    assert(pluginState.size() ==
+           sizeof(float) * static_cast<size_t>(PluginProcessor::kNumParams));
     PluginProcessor restoredEngine;
     restoredEngine.setState(pluginState.data(), pluginState.size());
     assert(std::abs(restoredEngine.getParameter(PluginProcessor::kMasterVolume) - 0.6f) < 1e-6f);
-    std::array<float, 4> invalidPluginState{
-        std::numeric_limits<float>::quiet_NaN(), 0.2f, 0.3f, 0.4f
-    };
+    assert(std::abs(restoredEngine.getParameter(PluginProcessor::kAttackScale) - 0.6f) < 1e-6f);
+    assert(std::abs(restoredEngine.getParameter(PluginProcessor::kDecayScale) - 0.7f) < 1e-6f);
+    assert(std::abs(restoredEngine.getParameter(PluginProcessor::kReleaseScale) - 0.8f) < 1e-6f);
+    assert(std::abs(restoredEngine.getParameter(PluginProcessor::kInharmonicity) - 0.4f) < 1e-6f);
+    assert(std::abs(restoredEngine.getParameter(PluginProcessor::kMechanicalNoise) - 0.15f) < 1e-6f);
+    std::array<float, PluginProcessor::kNumParams> invalidPluginState{};
+    invalidPluginState.fill(0.2f);
+    invalidPluginState[0] = std::numeric_limits<float>::quiet_NaN();
     restoredEngine.setState(
         reinterpret_cast<const uint8_t*>(invalidPluginState.data()),
         sizeof(invalidPluginState));
