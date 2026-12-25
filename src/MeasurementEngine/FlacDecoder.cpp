@@ -56,6 +56,10 @@ WavData loadFlacAudio(const std::string& path) {
 
     try {
         audio.samples.resize(frames);
+        if (channels >= 2) {
+            audio.leftSamples.resize(frames);
+            audio.rightSamples.resize(frames);
+        }
         constexpr size_t kFramesPerRead = 4096;
         const size_t bufferFrames = std::min(frames, kFramesPerRead);
         if (bufferFrames > std::numeric_limits<size_t>::max() / channels) {
@@ -82,9 +86,14 @@ WavData loadFlacAudio(const std::string& path) {
             for (size_t frame = 0; frame < framesThisRead; ++frame) {
                 double sum = 0.0;
                 for (size_t channel = 0; channel < channels; ++channel) {
-                    const float sample =
-                        interleaved[frame * channels + channel];
-                    sum += std::isfinite(sample) ? sample : 0.0;
+                    float sample = interleaved[frame * channels + channel];
+                    if (!std::isfinite(sample))
+                        sample = 0.0f;
+                    if (channels >= 2 && channel == 0)
+                        audio.leftSamples[frameOffset + frame] = sample;
+                    else if (channels >= 2 && channel == 1)
+                        audio.rightSamples[frameOffset + frame] = sample;
+                    sum += sample;
                 }
                 const float mono = static_cast<float>(
                     sum / static_cast<double>(channels));
