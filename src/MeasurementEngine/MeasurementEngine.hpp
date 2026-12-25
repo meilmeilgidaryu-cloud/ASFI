@@ -526,17 +526,6 @@ public:
                 cur.keyOffNoiseGain = std::max(cur.keyOffNoiseGain, p.keyOffNoise.energy * 0.5f);
         }
 
-        // Preserve each independent sample take and build a complete
-        // 1..127 lookup map only where the source library actually declares
-        // its MIDI velocity region. Round robins remain separate indices.
-        for (const auto& result : results) {
-            if (!result.ok)
-                continue;
-            appendVelocityTake(p.getMicKey(result.mic, result.midiNote),
-                               result.take);
-            appendVelocityTake(p.getKey(result.midiNote), result.take);
-        }
-
         float confSum = 0;
         int confCount = 0;
 
@@ -579,6 +568,17 @@ public:
                     ++confCount;
                 }
             }
+        }
+
+        // Preserve each independent sample take and build a complete
+        // 1..127 lookup map only where the source library actually declares
+        // its MIDI velocity region. Round robins remain separate indices.
+        for (const auto& result : results) {
+            if (!result.ok)
+                continue;
+            appendVelocityTake(p.getMicKey(result.mic, result.midiNote),
+                               result.take);
+            appendVelocityTake(p.getKey(result.midiNote), result.take);
         }
 
         // Publish per-microphone geometry and response metadata. The
