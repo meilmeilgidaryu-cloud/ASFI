@@ -15,6 +15,7 @@
 #include <map>
 #include <set>
 #include <stdexcept>
+#include <thread>
 
 namespace sfs {
 
@@ -250,7 +251,14 @@ public:
         }
 
         report("Parallel jobs: " + std::to_string(jobs.size()));
-        ThreadPool analysisPool; // uses HW concurrency - 1
+        const size_t hardwareThreads = std::max<size_t>(
+            1, std::thread::hardware_concurrency());
+        // Bound analysis fan-out: some workstations report hundreds of
+        // hardware threads, but decoding and spectral transforms are memory
+        // bandwidth bound and do not benefit from spawning one worker per core.
+        const size_t analysisWorkers = std::min<size_t>(
+            8, hardwareThreads > 1 ? hardwareThreads - 1 : 1);
+        ThreadPool analysisPool(analysisWorkers);
         auto results = runParallelAnalysis(jobs, analysisPool, &cancel_,
             [this](float frac, const std::string& msg) {
                 if (progressCb_) progressCb_(0.05f + 0.9f * frac, msg, 0);
