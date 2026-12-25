@@ -175,6 +175,8 @@ public:
         if (idx == size_t(-1)) return;
 
         blendedKeyInto_(ev.midiNote, voiceKeys_[idx]);
+        blendedEnvelopeTimes_(ev.midiNote, baseAttackTime_[idx],
+                              baseReleaseTime_[idx]);
         sustainHeldVoices_[idx] = false;
         sustainReleaseVelocity_[idx] = 0.5f;
         NoteOnEvent adjustedEvent = ev;
@@ -471,6 +473,54 @@ private:
         applyPerformanceScales_(out);
     }
 
+    // Read only the envelope fields needed for live attack/release edits.
+    // Release time follows the first non-empty weighted mic profile, matching
+    // blendedKeyInto_(); attack time is weighted across all selected mics.
+    void blendedEnvelopeTimes_(int midiNote, float& attackTime,
+                               float& releaseTime) const {
+        if (!profile_) {
+            attackTime = 0.005f;
+            releaseTime = 0.1f;
+            return;
+        }
+
+        if (!profile_->hasMicProfiles) {
+            const auto& key = profile_->getKey(midiNote);
+            attackTime = key.attackTime;
+            releaseTime = key.releaseTime;
+            return;
+        }
+
+        const MicSlot slots[4] = {
+            MicSlot::Close, MicSlot::Player, MicSlot::Room, MicSlot::Ambient
+        };
+        float weightSum = 0.0f;
+        bool foundProfile = false;
+        for (MicSlot slot : slots) {
+            const float weight = micBlend_.weight(slot);
+            if (weight < 1e-4f) continue;
+            const auto& key = profile_->getMicKey(slot, midiNote);
+            if (key.partials.empty()) continue;
+
+            if (!foundProfile) {
+                attackTime = key.attackTime;
+                releaseTime = key.releaseTime;
+                weightSum = weight;
+                foundProfile = true;
+            } else {
+                attackTime = (attackTime * weightSum + key.attackTime * weight) /
+                             (weightSum + weight);
+                weightSum += weight;
+            }
+        }
+
+        if (!foundProfile) {
+            const auto& key = profile_->getKey(midiNote);
+            attackTime = key.attackTime;
+            releaseTime = key.releaseTime;
+        }
+    }
+
     void applyPerformanceScales_(KeyProfile& key) const noexcept {
         key.attackTime = clamp(key.attackTime * attackScale_, 0.0005f, 1.0f);
         key.releaseTime = clamp(key.releaseTime * releaseScale_, 0.01f, 10.0f);
@@ -501,13 +551,19 @@ private:
     }
 
     void refreshActiveVoiceProfiles_() noexcept {
-        if (!profile_ || !voices_ || !voiceKeys_)
+        if (!voices_ || !voiceKeys_)
             return;
         for (size_t voice = 0; voice < maxVoices_; ++voice) {
-            if (voices_[voice].isActive()) {
-                blendedKeyInto_(voices_[voice].midiNote(), voiceKeys_[voice]);
-                voices_[voice].refreshEnvelopeCoefficients();
-            }
+            if (!voices_[voice].isActive())
+                continue;
+
+            // Attack/release controls only alter envelope timing. Do not
+            // rebuild/copy every partial and modal profile on the audio thread.
+            voiceKeys_[voice].attackTime = clamp(
+                baseAttackTime_[voice] * attackScale_, 0.0005f, 1.0f);
+            voiceKeys_[voice].releaseTime = clamp(
+                baseReleaseTime_[voice] * releaseScale_, 0.01f, 10.0f);
+            voices_[voice].refreshEnvelopeCoefficients();
         }
     }
 
@@ -589,6 +645,8 @@ private:
     std::array<bool, 128> heldNotes_{};
     std::array<bool, kMaxPolyphony> sustainHeldVoices_{};
     std::array<float, kMaxPolyphony> sustainReleaseVelocity_{};
+    std::array<float, kMaxPolyphony> baseAttackTime_{};
+    std::array<float, kMaxPolyphony> baseReleaseTime_{};
     std::vector<float> sympatheticFrequencies_;
     float sampleRate_ = 48000.0f;
     size_t maxVoices_ = kDefaultPolyphony;

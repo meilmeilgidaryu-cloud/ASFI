@@ -692,6 +692,12 @@ int main() {
     on.velocity = 0.8f;
     manager.noteOn(on);
     assert(manager.activeVoices() == 1);
+    // Live envelope edits update cached per-voice coefficients without
+    // rebuilding the full partial/modal key profile.
+    manager.setAttackScale(1.5f);
+    manager.setReleaseScale(1.25f);
+    manager.setAttackScale(1.0f);
+    manager.setReleaseScale(1.0f);
     manager.setPitchBend(-1.0f); // active voice retunes in place
     manager.setPitchBend(0.0f);
 
@@ -709,6 +715,10 @@ int main() {
     NoteOffEvent off;
     off.midiNote = 60;
     manager.noteOff(off);
+    // A release-time change during the release stage must refresh the cached
+    // multiplier for the already sounding voice.
+    manager.setReleaseScale(1.5f);
+    manager.setReleaseScale(1.0f);
     for (int block = 0; block < 64 && manager.activeVoices() > 0; ++block)
         manager.processBlock(left.data(), right.data(), 128);
     manager.allNotesOff();
