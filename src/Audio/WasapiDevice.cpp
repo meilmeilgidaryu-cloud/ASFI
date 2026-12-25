@@ -10,6 +10,7 @@
 #include <vector>
 
 #ifdef _WIN32
+#include <avrt.h>
 #include <ksmedia.h>
 #include <propvarutil.h>
 #endif
