@@ -36,6 +36,11 @@ public:
     ~StandaloneApp() { shutdown(); }
 
     bool initialize(bool createGui = true) {
+        mediaFoundationInitialized_ = initializeMediaFoundation();
+        if (!mediaFoundationInitialized_)
+            gui_.measurement().addLog(
+                "Windows media codecs unavailable; WAV/AIFF/FLAC native decoding remains available.");
+
         profileOwner_ = std::make_shared<InstrumentProfile>(createDefaultPianoProfile());
         profileHistory_.push_back(profileOwner_);
         publishedProfile_.store(profileOwner_.get(), std::memory_order_release);
@@ -344,6 +349,10 @@ public:
         midi_.shutdown();
         if (measurementThread_.joinable())
             measurementThread_.join();
+        if (mediaFoundationInitialized_) {
+            shutdownMediaFoundation();
+            mediaFoundationInitialized_ = false;
+        }
     }
 
     int run() {
@@ -686,6 +695,7 @@ private:
     MainComponent gui_;
     MeasurementEngine measurement_;
     std::atomic<bool> measuring_{false};
+    bool mediaFoundationInitialized_ = false;
 #ifdef _WIN32
     Win32Window window_;
     bool hasGui_ = false;

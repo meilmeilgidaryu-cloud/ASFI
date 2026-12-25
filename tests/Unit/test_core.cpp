@@ -37,6 +37,10 @@ int main() {
     };
     reportTestStage("begin: profile and audio fixtures");
 
+    // Media Foundation is initialized on the test's main thread and
+    // explicitly shut down after decoder fallback checks.
+    const bool mediaFoundationAvailable = initializeMediaFoundation();
+
     // Profile
     // InstrumentProfile owns hundreds of vector-bearing key records. Keep
     // the fixture on the heap so Debug stack instrumentation cannot exhaust
@@ -65,6 +69,10 @@ int main() {
             static_cast<char>((value >> 24) & 0xffu)
         };
         out.write(bytes, sizeof(bytes));
+    };
+    auto writeU64Le = [&](std::ofstream& out, uint64_t value) {
+        writeU32Le(out, static_cast<uint32_t>(value & 0xFFFFFFFFu));
+        writeU32Le(out, static_cast<uint32_t>(value >> 32));
     };
     auto writeBEU16 = [](std::ofstream& out, uint16_t value) {
         const char bytes[2] = {
@@ -230,6 +238,20 @@ int main() {
                   sizeof(flacFixture));
         assert(out.good());
     }
+    if (mediaFoundationAvailable) {
+        const auto invalidCompressedPath =
+            wavTestDir / "invalid-media-source.unsupported";
+        {
+            std::ofstream out(invalidCompressedPath, std::ios::binary);
+            out.write("not an audio stream", 19);
+            assert(out.good());
+        }
+        const WavData invalidCompressed =
+            WavLoader::load(invalidCompressedPath.string());
+        assert(!invalidCompressed.valid);
+        assert(!invalidCompressed.error.empty());
+    }
+
     const WavData flacAudio = WavLoader::load(flacPath.string());
     assert(flacAudio.valid);
     assert(flacAudio.sampleRate == 44100);
@@ -293,10 +315,157 @@ int main() {
     assert(std::abs(extensibleWav.samples[1]) < 1e-7f);
     assert(extensibleWav.samples[2] > 0.9999f);
 
-    // All six supported audio fixtures now exist: WAV, AIFF, AIFC, FLAC,
-    // truncated WAV, and WAVE_FORMAT_EXTENSIBLE WAV.
+    // RF64 replaces RIFF's 32-bit size fields with a leading ds64 chunk.
+    // This compact fixture exercises the 64-bit container/data-size path.
+    const auto rf64Path = wavTestDir / "rf64-sample.rf64";
+    {
+        std::ofstream out(rf64Path, std::ios::binary);
+        assert(out.good());
+        out.write("RF64", 4);
+        writeU32Le(out, 0xFFFFFFFFu);
+        out.write("WAVE", 4);
+        out.write("ds64", 4);
+        writeU32Le(out, 40);
+        writeU64Le(out, 100); // file size minus the initial 8 bytes
+        writeU64Le(out, 4);   // data chunk size
+        writeU64Le(out, 2);   // sample-frame count
+        writeU32Le(out, 1);   // one auxiliary 64-bit chunk size
+        out.write("JUNK", 4);
+        writeU64Le(out, 3);
+        out.write("JUNK", 4);
+        writeU32Le(out, 0xFFFFFFFFu);
+        out.write("abc", 3);
+        out.put('\0'); // RIFF alignment byte for the odd-sized JUNK chunk
+        out.write("fmt ", 4);
+        writeU32Le(out, 16);
+        writeU16Le(out, 1);
+        writeU16Le(out, 1);
+        writeU32Le(out, 44100);
+        writeU32Le(out, 88200);
+        writeU16Le(out, 2);
+        writeU16Le(out, 16);
+        out.write("data", 4);
+        writeU32Le(out, 0xFFFFFFFFu);
+        writeU16Le(out, 16384);
+        writeU16Le(out, static_cast<uint16_t>(-16384));
+        assert(out.good());
+    }
+    const WavData rf64Audio = WavLoader::load(rf64Path.string());
+    assert(rf64Audio.valid);
+    assert(rf64Audio.sampleRate == 44100);
+    assert(rf64Audio.numFrames == 2);
+    assert(std::abs(rf64Audio.samples[0] - 0.5f) < 1e-7f);
+    assert(std::abs(rf64Audio.samples[1] + 0.5f) < 1e-7f);
+
+    // RIFX is the big-endian WAVE variant; metadata and signed PCM data must
+    // both be byte-swapped, unlike ordinary little-endian RIFF/WAVE.
+    const auto rifxPath = wavTestDir / "big-endian-rifx.wav";
+    {
+        std::ofstream out(rifxPath, std::ios::binary);
+        assert(out.good());
+        out.write("RIFX", 4);
+        writeBEU32(out, 40); // WAVE(4) + fmt(24) + data(12)
+        out.write("WAVE", 4);
+        out.write("fmt ", 4);
+        writeBEU32(out, 16);
+        writeBEU16(out, 1);
+        writeBEU16(out, 1);
+        writeBEU32(out, 44100);
+        writeBEU32(out, 88200);
+        writeBEU16(out, 2);
+        writeBEU16(out, 16);
+        out.write("data", 4);
+        writeBEU32(out, 4);
+        writeBEU16(out, 0x4000);
+        writeBEU16(out, 0xC000);
+        assert(out.good());
+    }
+    const WavData rifxAudio = WavLoader::load(rifxPath.string());
+    assert(rifxAudio.valid);
+    assert(rifxAudio.sampleRate == 44100);
+    assert(rifxAudio.numFrames == 2);
+    assert(std::abs(rifxAudio.samples[0] - 0.5f) < 1e-7f);
+    assert(std::abs(rifxAudio.samples[1] + 0.5f) < 1e-7f);
+
+    // RIFX float32 payloads require endian-aware bit reconstruction too.
+    const auto rifxFloatPath = wavTestDir / "big-endian-float.WAVE";
+    {
+        std::ofstream out(rifxFloatPath, std::ios::binary);
+        assert(out.good());
+        out.write("RIFX", 4);
+        writeBEU32(out, 44); // WAVE(4) + fmt(24) + data(16)
+        out.write("WAVE", 4);
+        out.write("fmt ", 4);
+        writeBEU32(out, 16);
+        writeBEU16(out, 3);  // IEEE float
+        writeBEU16(out, 1);  // mono
+        writeBEU32(out, 48000);
+        writeBEU32(out, 48000 * 4);
+        writeBEU16(out, 4);
+        writeBEU16(out, 32);
+        out.write("data", 4);
+        writeBEU32(out, 8);
+        const uint8_t float32Samples[8] = {
+            0x3F, 0x00, 0x00, 0x00, // +0.5f
+            0xBF, 0x00, 0x00, 0x00  // -0.5f
+        };
+        out.write(reinterpret_cast<const char*>(float32Samples),
+                  sizeof(float32Samples));
+        assert(out.good());
+    }
+    const WavData rifxFloatAudio = WavLoader::load(rifxFloatPath.string());
+    assert(rifxFloatAudio.valid);
+    assert(rifxFloatAudio.bitsPerSample == 32);
+    assert(std::abs(rifxFloatAudio.samples[0] - 0.5f) < 1e-7f);
+    assert(std::abs(rifxFloatAudio.samples[1] + 0.5f) < 1e-7f);
+
+    // WAVE_FORMAT_EXTENSIBLE's 5.1 speaker mask is honored during fold-down.
+    // An isolated LFE signal must not leak into the tonal measurement signal.
+    const auto surroundPath = wavTestDir / "surround-lfe.wav";
+    {
+        std::ofstream out(surroundPath, std::ios::binary);
+        assert(out.good());
+        out.write("RIFF", 4);
+        writeU32Le(out, 72); // WAVE(4) + fmt(48) + data(20)
+        out.write("WAVE", 4);
+        out.write("fmt ", 4);
+        writeU32Le(out, 40);
+        writeU16Le(out, 0xFFFE);
+        writeU16Le(out, 6);
+        writeU32Le(out, 48000);
+        writeU32Le(out, 48000 * 12);
+        writeU16Le(out, 12);
+        writeU16Le(out, 16);
+        writeU16Le(out, 22);
+        writeU16Le(out, 16);
+        writeU32Le(out, 0x3F); // FL, FR, FC, LFE, BL, BR
+        writeU32Le(out, 1);
+        writeU16Le(out, 0);
+        writeU16Le(out, 0x0010);
+        const uint8_t guidTail[8] = {
+            0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71
+        };
+        out.write(reinterpret_cast<const char*>(guidTail), sizeof(guidTail));
+        out.write("data", 4);
+        writeU32Le(out, 12);
+        writeU16Le(out, 0);
+        writeU16Le(out, 0);
+        writeU16Le(out, 0);
+        writeU16Le(out, 32767); // LFE only
+        writeU16Le(out, 0);
+        writeU16Le(out, 0);
+        assert(out.good());
+    }
+    const WavData surroundAudio = WavLoader::load(surroundPath.string());
+    assert(surroundAudio.valid);
+    assert(surroundAudio.numChannels == 6);
+    assert(surroundAudio.numFrames == 1);
+    assert(std::abs(surroundAudio.samples[0]) < 1e-7f);
+
+    // The discovered fixtures include WAV, RF64, RIFX, AIFF, AIFC, FLAC,
+    // WAVE_FORMAT_EXTENSIBLE, and a deliberately truncated WAV.
     const auto discoveredAudio = WavLoader::findAudioFiles(wavTestDir.string());
-    assert(discoveredAudio.size() == 6);
+    assert(discoveredAudio.size() == 10);
 
     // SFZ path normalization works on both Windows and POSIX and malformed
     // integer opcodes are ignored rather than throwing out of measurement.
@@ -321,10 +490,46 @@ int main() {
     assert(std::abs(parsedRegions[0].velocityMin - 20.0f / 127.0f) < 1e-6f);
     assert(std::filesystem::path(parsedRegions[0].path) ==
            sfzDir / "samples" / "C4 close.wav");
+
+    // Real-world SFZ libraries commonly put several opcodes and even several
+    // section tags on one line. Control/global/group opcodes are inherited by
+    // regions, quoted sample paths may contain spaces, and note ranges map to
+    // their midpoint when no explicit pitch center is supplied.
+    const auto layeredSfzPath = sfzDir / "layered-piano.sfz";
+    {
+        std::ofstream out(layeredSfzPath);
+        assert(out.good());
+        out << "<control> default_path=\"alternate samples\"\n"
+               "<global> lovel=12 hivel=96\n"
+               "<group> group=17 seq_length=3\n"
+               "<region> sample=\"Grand Piano/Sample C4.wav\" key=60 seq_position=2\n"
+               "<region> sample=\"Grand Piano/Range D4.wav\" lokey=61 hikey=64 seq_position=3\n"
+               "<group> group=18 lovel=30 hivel=80 "
+               "<region> sample=E4.wav pitch_keycenter=65 trigger=release // trailing comment\n";
+    }
+    const auto layeredRegions =
+        SfzParser::parse(layeredSfzPath.string(), sfzDir.string());
+    assert(layeredRegions.size() == 3);
+    assert(layeredRegions[0].midiNote == 60);
+    assert(layeredRegions[0].groupId == 17);
+    assert(layeredRegions[0].roundRobin == 2);
+    assert(std::abs(layeredRegions[0].velocityMin - 12.0f / 127.0f) < 1e-6f);
+    assert(std::abs(layeredRegions[0].velocityMax - 96.0f / 127.0f) < 1e-6f);
+    assert(std::filesystem::path(layeredRegions[0].path) ==
+           sfzDir / "alternate samples" / "Grand Piano" / "Sample C4.wav");
+    assert(layeredRegions[1].midiNote == 62);
+    assert(layeredRegions[1].groupId == 17);
+    assert(layeredRegions[1].roundRobin == 3);
+    assert(layeredRegions[2].midiNote == 65);
+    assert(layeredRegions[2].groupId == 18);
+    assert(layeredRegions[2].articulation == KontaktArticulation::Release);
+    assert(std::abs(layeredRegions[2].velocityMin - 30.0f / 127.0f) < 1e-6f);
+    assert(std::abs(layeredRegions[2].velocityMax - 80.0f / 127.0f) < 1e-6f);
     const auto discoveredSfz = SfzParser::findSfzFiles(wavTestDir.string());
-    assert(discoveredSfz.size() == 1);
+    assert(discoveredSfz.size() == 2);
     std::filesystem::remove_all(wavTestDir);
-    reportTestStage("completed: WAV, AIFF, AIFC, FLAC and SFZ fixtures");
+    shutdownMediaFoundation();
+    reportTestStage("completed: expanded audio formats, Media Foundation fallback and SFZ fixtures");
 
     // An empty library and silent audio must never be reported as a successful
     // measurement or manufacture a default profile with a false success state.

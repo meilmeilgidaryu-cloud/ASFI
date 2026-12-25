@@ -61,11 +61,15 @@ add_library(sfs_measurement STATIC
     src/MeasurementEngine/WavLoader.hpp
     src/MeasurementEngine/KontaktMapper.hpp
     src/MeasurementEngine/SfzParser.hpp
-    src/MeasurementEngine/FlacDecoder.cpp)
+    src/MeasurementEngine/FlacDecoder.cpp
+    src/MeasurementEngine/MediaFoundationDecoder.cpp)
 target_link_libraries(sfs_measurement PUBLIC sfs_core sfs_dsp)
 target_include_directories(sfs_measurement PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
+if(WIN32)
+    target_link_libraries(sfs_measurement PUBLIC mfplat mfreadwrite mfuuid ole32)
+endif()
 
 add_library(sfs_synthesis STATIC
     src/SynthesisEngine/Voice.hpp src/SynthesisEngine/Voice.cpp

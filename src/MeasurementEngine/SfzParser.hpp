@@ -1,188 +1,334 @@
 #pragma once
 
 #include "KontaktMapper.hpp"
-#include <string>
-#include <vector>
-#include <fstream>
-#include <sstream>
-#include <regex>
+
 #include <algorithm>
 #include <cctype>
 #include <charconv>
 #include <filesystem>
+#include <fstream>
+#include <string>
 #include <system_error>
+#include <unordered_map>
+#include <vector>
 
 namespace sfs {
 
-// Minimal SFZ parser – useful as Kontakt export / companion mapping format
+// SFZ reader focused on the mapping opcodes required by measurement. It
+// accepts normal multi-opcode lines and applies <control>/<global>/<group>
+// inheritance to each <region>, rather than assuming one opcode per line.
 class SfzParser {
 public:
     static std::vector<KontaktSampleRef> parse(const std::string& sfzPath,
                                                const std::string& baseDir = "") {
         std::vector<KontaktSampleRef> result;
-        std::ifstream in(std::filesystem::u8path(sfzPath));
-        if (!in) return result;
+        std::ifstream input(std::filesystem::u8path(sfzPath));
+        if (!input)
+            return result;
 
-        std::string base = baseDir;
-        if (base.empty()) {
-            const auto sourcePath = std::filesystem::u8path(sfzPath);
-            const auto parent = sourcePath.parent_path();
-            const auto parent8 = parent.u8string();
-            base.assign(reinterpret_cast<const char*>(parent8.data()),
-                        parent8.size());
-            if (base.empty()) base = ".";
-        }
-        for (char& ch : base)
-            if (ch == '\\') ch = '/';
+        namespace fs = std::filesystem;
+        const fs::path sourcePath = fs::u8path(sfzPath);
+        fs::path sourceDirectory = sourcePath.parent_path();
+        if (sourceDirectory.empty() && !baseDir.empty())
+            sourceDirectory = fs::u8path(baseDir);
+        if (sourceDirectory.empty())
+            sourceDirectory = fs::path(".");
 
-        auto parseInteger = [](const std::string& text, int& value) noexcept {
-            if (text.empty()) return false;
+        using OpcodeMap = std::unordered_map<std::string, std::string>;
+        OpcodeMap control;
+        OpcodeMap global;
+        OpcodeMap group;
+        OpcodeMap region;
+        enum class Scope { None, Control, Global, Group, Region };
+        Scope scope = Scope::Control;
+        bool inRegion = false;
+
+        const auto parseInteger = [](const std::string& text, int& value) noexcept {
+            if (text.empty())
+                return false;
             const char* begin = text.data();
             const char* end = begin + text.size();
-            const auto result = std::from_chars(begin, end, value);
-            return result.ec == std::errc{} && result.ptr == end;
+            const auto parsed = std::from_chars(begin, end, value);
+            return parsed.ec == std::errc{} && parsed.ptr == end;
         };
 
-        std::string line;
-        KontaktSampleRef cur;
-        bool inRegion = false;
-        int defaultLokey = 0, defaultHikey = 127;
-        int defaultLovel = 0, defaultHivel = 127;
-        std::string defaultPath;
+        const auto lower = [](std::string value) {
+            std::transform(value.begin(), value.end(), value.begin(),
+                [](unsigned char ch) {
+                    return static_cast<char>(std::tolower(ch));
+                });
+            return value;
+        };
 
-        auto flush = [&]() {
-            if (inRegion && cur.valid) {
-                result.push_back(cur);
+        const auto isAbsolutePath = [](const std::string& value) {
+            if (value.empty())
+                return false;
+            if (value.front() == '/' || value.front() == '\\')
+                return true;
+            return value.size() >= 3 &&
+                std::isalpha(static_cast<unsigned char>(value[0])) &&
+                value[1] == ':' &&
+                (value[2] == '/' || value[2] == '\\');
+        };
+
+        const auto trim = [](std::string value) {
+            const auto notSpace = [](unsigned char ch) {
+                return !std::isspace(ch);
+            };
+            value.erase(value.begin(),
+                std::find_if(value.begin(), value.end(), notSpace));
+            value.erase(std::find_if(value.rbegin(), value.rend(), notSpace).base(),
+                        value.end());
+            return value;
+        };
+
+        const auto flushRegion = [&]() {
+            if (!inRegion) {
+                region.clear();
+                return;
             }
-            cur = KontaktSampleRef{};
-            cur.velocityMin = defaultLovel / 127.0f;
-            cur.velocityMax = defaultHivel / 127.0f;
+
+            OpcodeMap effective = control;
+            for (const auto& entry : global)
+                effective[entry.first] = entry.second;
+            for (const auto& entry : group)
+                effective[entry.first] = entry.second;
+            for (const auto& entry : region)
+                effective[entry.first] = entry.second;
+
+            const auto get = [&](const char* key) -> std::string {
+                const auto found = effective.find(key);
+                return found == effective.end() ? std::string{} : found->second;
+            };
+
+            std::string sampleName = trim(get("sample"));
+            if (!sampleName.empty()) {
+                if (sampleName.size() >= 2 &&
+                    ((sampleName.front() == '"' && sampleName.back() == '"') ||
+                     (sampleName.front() == '\'' && sampleName.back() == '\''))) {
+                    sampleName = sampleName.substr(1, sampleName.size() - 2);
+                }
+                std::replace(sampleName.begin(), sampleName.end(), '\\', '/');
+
+                std::string defaultPath = trim(get("default_path"));
+                if (defaultPath.size() >= 2 &&
+                    ((defaultPath.front() == '"' && defaultPath.back() == '"') ||
+                     (defaultPath.front() == '\'' && defaultPath.back() == '\''))) {
+                    defaultPath = defaultPath.substr(1, defaultPath.size() - 2);
+                }
+                std::replace(defaultPath.begin(), defaultPath.end(), '\\', '/');
+
+                fs::path resolved;
+                if (isAbsolutePath(sampleName)) {
+                    resolved = fs::u8path(sampleName);
+                } else {
+                    fs::path root = sourceDirectory;
+                    if (!defaultPath.empty()) {
+                        if (isAbsolutePath(defaultPath))
+                            root = fs::u8path(defaultPath);
+                        else
+                            root /= fs::u8path(defaultPath);
+                    }
+                    resolved = root / fs::u8path(sampleName);
+                }
+                resolved = resolved.lexically_normal();
+                const auto resolved8 = resolved.u8string();
+
+                KontaktSampleRef ref;
+                ref.path.assign(reinterpret_cast<const char*>(resolved8.data()),
+                                resolved8.size());
+                ref.rawName = sampleName;
+                ref.valid = true;
+
+                int parsed = -1;
+                if (parseInteger(get("key"), parsed) && parsed >= 0 && parsed <= 127) {
+                    ref.midiNote = parsed;
+                } else if (parseInteger(get("pitch_keycenter"), parsed) &&
+                           parsed >= 0 && parsed <= 127) {
+                    ref.midiNote = parsed;
+                } else if (parseInteger(get("pitchkeycenter"), parsed) &&
+                           parsed >= 0 && parsed <= 127) {
+                    ref.midiNote = parsed;
+                } else {
+                    int low = -1;
+                    int high = -1;
+                    const bool haveLow = parseInteger(get("lokey"), low);
+                    const bool haveHigh = parseInteger(get("hikey"), high);
+                    if (haveLow && haveHigh && low <= high)
+                        ref.midiNote = (low + high) / 2;
+                    else if (haveLow)
+                        ref.midiNote = low;
+                    else if (haveHigh)
+                        ref.midiNote = high;
+                }
+
+                int velocityLow = 0;
+                int velocityHigh = 127;
+                if (parseInteger(get("lovel"), parsed))
+                    velocityLow = std::clamp(parsed, 0, 127);
+                if (parseInteger(get("hivel"), parsed))
+                    velocityHigh = std::clamp(parsed, 0, 127);
+                ref.velocityMin = velocityLow / 127.0f;
+                ref.velocityMax = velocityHigh / 127.0f;
+                if (ref.velocityMax < ref.velocityMin)
+                    std::swap(ref.velocityMin, ref.velocityMax);
+
+                if (parseInteger(get("seq_position"), parsed))
+                    ref.roundRobin = parsed;
+                if (parseInteger(get("group"), parsed))
+                    ref.groupId = parsed;
+
+                const std::string trigger = lower(get("trigger"));
+                const std::string label = lower(get("sw_label") + " " + get("label"));
+                if (trigger.find("release") != std::string::npos ||
+                    label.find("release") != std::string::npos) {
+                    ref.articulation = KontaktArticulation::Release;
+                } else if (label.find("pedal") != std::string::npos) {
+                    ref.articulation = KontaktArticulation::Pedal;
+                } else if (label.find("stacc") != std::string::npos) {
+                    ref.articulation = KontaktArticulation::Staccato;
+                } else {
+                    ref.articulation = KontaktArticulation::Sustain;
+                }
+
+                if (ref.midiNote >= 21 && ref.midiNote <= 108)
+                    result.push_back(std::move(ref));
+            }
+
+            region.clear();
             inRegion = false;
         };
 
-        while (std::getline(in, line)) {
-            // strip comments
-            auto sc = line.find("//");
-            if (sc != std::string::npos) line = line.substr(0, sc);
-            // trim
-            while (!line.empty() && std::isspace(static_cast<unsigned char>(line.front()))) line.erase(line.begin());
-            while (!line.empty() && std::isspace(static_cast<unsigned char>(line.back()))) line.pop_back();
-            if (line.empty()) continue;
-
-            std::string lower = line;
-            for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-
-            if (lower.find("<global>") != std::string::npos || lower.find("<group>") != std::string::npos) {
-                flush();
-                continue;
-            }
-            if (lower.find("<region>") != std::string::npos) {
-                flush();
+        const auto beginTag = [&](const std::string& tagText) {
+            const std::string tag = lower(trim(tagText));
+            if (tag == "control") {
+                flushRegion();
+                control.clear();
+                scope = Scope::Control;
+            } else if (tag == "global") {
+                flushRegion();
+                global.clear();
+                group.clear();
+                scope = Scope::Global;
+            } else if (tag == "group") {
+                flushRegion();
+                group.clear();
+                scope = Scope::Group;
+            } else if (tag == "region") {
+                flushRegion();
+                region.clear();
                 inRegion = true;
-                cur.velocityMin = defaultLovel / 127.0f;
-                cur.velocityMax = defaultHivel / 127.0f;
-                cur.articulation = KontaktArticulation::Sustain;
-                continue;
+                scope = Scope::Region;
+            } else {
+                // Non-mapping SFZ sections (curve, effect, master, ...) are
+                // ignored without accidentally attaching their opcodes to a
+                // preceding region.
+                flushRegion();
+                scope = Scope::None;
             }
+        };
 
-            // key=value opcodes
-            auto eq = line.find('=');
-            if (eq == std::string::npos) continue;
-            std::string key = line.substr(0, eq);
-            std::string val = line.substr(eq + 1);
-            for (char& c : key) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            while (!key.empty() && std::isspace(static_cast<unsigned char>(key.back()))) key.pop_back();
-            while (!val.empty() && std::isspace(static_cast<unsigned char>(val.front()))) val.erase(val.begin());
-            while (!val.empty() && std::isspace(static_cast<unsigned char>(val.back()))) val.pop_back();
-
-            if (key == "default_path") {
-                defaultPath = val;
-                const bool defaultPathQuoted =
-                    defaultPath.size() >= 2 &&
-                    ((defaultPath.front() == '"' && defaultPath.back() == '"') ||
-                     (defaultPath.front() == '\'' && defaultPath.back() == '\''));
-                if (defaultPathQuoted)
-                    defaultPath = defaultPath.substr(1, defaultPath.size() - 2);
-                for (char& ch : defaultPath)
-                    if (ch == '\\') ch = '/';
-            } else if (key == "sample") {
-                std::string sampleName = val;
-                const bool quoted =
-                    sampleName.size() >= 2 &&
-                    ((sampleName.front() == '"' && sampleName.back() == '"') ||
-                     (sampleName.front() == '\'' && sampleName.back() == '\''));
-                if (quoted)
-                    sampleName = sampleName.substr(1, sampleName.size() - 2);
-
-                for (char& ch : sampleName)
-                    if (ch == '\\') ch = '/';
-
-                // Forward slashes work on both Windows and POSIX and avoid
-                // turning a relative SFZ path into a filename on Linux.
-                if (sampleName.find(':') == std::string::npos &&
-                    !sampleName.empty() && sampleName.front() != '/') {
-                    if (!defaultPath.empty()) {
-                        std::string root = defaultPath;
-                        if (root.find(':') == std::string::npos &&
-                            (root.empty() || root.front() != '/'))
-                            root = base + "/" + root;
-                        sampleName = root + "/" + sampleName;
-                    } else {
-                        sampleName = base + "/" + sampleName;
-                    }
+        std::string line;
+        while (std::getline(input, line)) {
+            // SFZ comments are removed only outside quoted sample/path values.
+            bool quoted = false;
+            char quote = '\0';
+            size_t commentAt = std::string::npos;
+            for (size_t i = 0; i + 1 < line.size(); ++i) {
+                const char ch = line[i];
+                if (quoted) {
+                    if (ch == quote && (i == 0 || line[i - 1] != '\\'))
+                        quoted = false;
+                } else if (ch == '"' || ch == '\'') {
+                    quoted = true;
+                    quote = ch;
+                } else if (ch == '/' && line[i + 1] == '/') {
+                    commentAt = i;
+                    break;
                 }
-                cur.path = sampleName;
-                cur.rawName = val;
-                cur.valid = true;
-            } else if (key == "key" || key == "pitch_keycenter" || key == "pitchkeycenter") {
-                int n = -1;
-                if (parseInteger(val, n) && n >= 0 && n <= 127)
-                    cur.midiNote = n;
-            } else if (key == "lokey") {
-                int n = -1;
-                if (parseInteger(val, n) && cur.midiNote < 0 &&
-                    n >= 0 && n <= 127)
-                    cur.midiNote = n;
-            } else if (key == "hikey") {
-                // Keep an explicit key or pitch_keycenter when present.
-            } else if (key == "lovel") {
-                int n = 0;
-                if (parseInteger(val, n))
-                    cur.velocityMin = clamp(n / 127.0f, 0.0f, 1.0f);
-            } else if (key == "hivel") {
-                int n = 127;
-                if (parseInteger(val, n))
-                    cur.velocityMax = clamp(n / 127.0f, 0.0f, 1.0f);
-            } else if (key == "seq_position" || key == "seq_length") {
-                // Round-robin hint.
-                int n = 0;
-                if (parseInteger(val, n)) cur.roundRobin = n;
-            } else if (key == "group") {
-                int n = 0;
-                if (parseInteger(val, n)) cur.groupId = n;
-            } else if (key == "trigger") {
-                if (val.find("release") != std::string::npos)
-                    cur.articulation = KontaktArticulation::Release;
-            } else if (key == "sw_label" || key == "label") {
-                std::string lv = val;
-                for (char& c : lv) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-                if (lv.find("release") != std::string::npos) cur.articulation = KontaktArticulation::Release;
-                if (lv.find("pedal") != std::string::npos) cur.articulation = KontaktArticulation::Pedal;
-                if (lv.find("stacc") != std::string::npos) cur.articulation = KontaktArticulation::Staccato;
             }
-        }
-        flush();
+            if (commentAt != std::string::npos)
+                line.resize(commentAt);
 
-        // If midiNote still missing, try filename
-        for (auto& r : result) {
-            if (r.midiNote < 21) {
-                // leave invalid; KontaktMapper parse can be applied later if needed
+            size_t position = 0;
+            while (position < line.size()) {
+                while (position < line.size() &&
+                       std::isspace(static_cast<unsigned char>(line[position])))
+                    ++position;
+                if (position >= line.size())
+                    break;
+
+                if (line[position] == '<') {
+                    const size_t close = line.find('>', position + 1);
+                    if (close == std::string::npos)
+                        break;
+                    beginTag(line.substr(position + 1, close - position - 1));
+                    position = close + 1;
+                    continue;
+                }
+
+                const size_t keyStart = position;
+                while (position < line.size() && line[position] != '=' &&
+                       line[position] != '<' &&
+                       !std::isspace(static_cast<unsigned char>(line[position])))
+                    ++position;
+                if (position == keyStart) {
+                    ++position;
+                    continue;
+                }
+
+                std::string key = lower(line.substr(keyStart, position - keyStart));
+                while (position < line.size() &&
+                       std::isspace(static_cast<unsigned char>(line[position])))
+                    ++position;
+                if (position >= line.size() || line[position] != '=') {
+                    while (position < line.size() && line[position] != '<' &&
+                           !std::isspace(static_cast<unsigned char>(line[position])))
+                        ++position;
+                    continue;
+                }
+                ++position;
+                while (position < line.size() &&
+                       std::isspace(static_cast<unsigned char>(line[position])))
+                    ++position;
+
+                std::string value;
+                if (position < line.size() &&
+                    (line[position] == '"' || line[position] == '\'')) {
+                    const char valueQuote = line[position++];
+                    while (position < line.size()) {
+                        const char ch = line[position++];
+                        if (ch == valueQuote)
+                            break;
+                        if (ch == '\\' && position < line.size() &&
+                            line[position] == valueQuote) {
+                            value.push_back(valueQuote);
+                            ++position;
+                        } else {
+                            value.push_back(ch);
+                        }
+                    }
+                } else {
+                    const size_t valueStart = position;
+                    while (position < line.size() && line[position] != '<' &&
+                           !std::isspace(static_cast<unsigned char>(line[position])))
+                        ++position;
+                    value = line.substr(valueStart, position - valueStart);
+                }
+
+                switch (scope) {
+                    case Scope::Control: control[key] = value; break;
+                    case Scope::Global: global[key] = value; break;
+                    case Scope::Group: group[key] = value; break;
+                    case Scope::Region:
+                        if (inRegion) region[key] = value;
+                        break;
+                    case Scope::None: break;
+                }
             }
-            if (r.midiNote >= 21 && r.midiNote <= 108) r.valid = true;
-            else r.valid = false;
         }
-        result.erase(std::remove_if(result.begin(), result.end(),
-            [](const KontaktSampleRef& r) { return !r.valid; }), result.end());
+
+        flushRegion();
         return result;
     }
 
@@ -216,7 +362,8 @@ public:
             }
 
             it.increment(error);
-            if (error) error.clear();
+            if (error)
+                error.clear();
         }
         std::sort(files.begin(), files.end());
         return files;

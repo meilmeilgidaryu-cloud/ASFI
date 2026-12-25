@@ -13,6 +13,7 @@
 #include <limits>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 namespace sfs {
@@ -28,6 +29,9 @@ struct WavData {
 };
 
 WavData loadFlacAudio(const std::string& path);
+bool initializeMediaFoundation() noexcept;
+void shutdownMediaFoundation() noexcept;
+WavData loadMediaFoundationAudio(const std::string& path);
 
 class WavLoader {
 public:
@@ -59,11 +63,17 @@ public:
             return loadAiff(path);
         if (std::memcmp(riff, "fLaC", 4) == 0)
             return loadFlacAudio(path);
-        if (std::memcmp(riff, "RIFF", 4) != 0) {
-            wav.error = "Unsupported sample container (expected RIFF/WAVE, FORM/AIFF, or FLAC)";
-            return wav;
-        }
-        if (!readU32(input, riffSize)) {
+
+        const bool bigEndian = std::memcmp(riff, "RIFX", 4) == 0;
+        const bool rf64 = std::memcmp(riff, "RF64", 4) == 0;
+        if (std::memcmp(riff, "RIFF", 4) != 0 && !bigEndian && !rf64)
+            return loadMediaFoundationAudio(path);
+        if (bigEndian) {
+            if (!readBEU32(input, riffSize)) {
+                wav.error = "Truncated RIFX size";
+                return wav;
+            }
+        } else if (!readU32(input, riffSize)) {
             wav.error = "Truncated RIFF size";
             return wav;
         }
@@ -73,14 +83,94 @@ public:
             return wav;
         }
 
-        const uint64_t riffEndUnsigned = uint64_t{8} + riffSize;
+        uint64_t rf64DataSize = 0;
+        std::vector<std::pair<std::array<char, 4>, uint64_t>> rf64ChunkSizes;
+        uint64_t riffEndUnsigned = uint64_t{8} + riffSize;
+        if (rf64) {
+            // RF64 requires ds64 immediately after the WAVE signature. Its
+            // 64-bit sizes replace the 0xFFFFFFFF placeholders in RIFF.
+            char ds64Id[4]{};
+            uint32_t ds64Size = 0;
+            input.read(ds64Id, sizeof(ds64Id));
+            if (!input || !readU32(input, ds64Size) ||
+                std::memcmp(ds64Id, "ds64", 4) != 0 || ds64Size < 28) {
+                wav.error = "RF64 is missing a valid ds64 chunk";
+                return wav;
+            }
+            // Keep the payload start separately: the parser consumes the
+            // fixed header and table before seeking to the chunk's padded end.
+            const std::streamoff ds64ChunkDataStart = input.tellg();
+            if (ds64ChunkDataStart < 0) {
+                wav.error = "Invalid RF64 ds64 chunk position";
+                return wav;
+            }
+            std::array<uint8_t, 28> ds64{};
+            input.read(reinterpret_cast<char*>(ds64.data()),
+                       static_cast<std::streamsize>(ds64.size()));
+            if (!input) {
+                wav.error = "Truncated RF64 ds64 chunk";
+                return wav;
+            }
+            const uint64_t rf64RiffSize = readU64(ds64.data());
+            rf64DataSize = readU64(ds64.data() + 8);
+            const uint32_t tableLength = readU32(ds64.data() + 24);
+            if (tableLength > (ds64Size - 28u) / 12u ||
+                rf64RiffSize > std::numeric_limits<uint64_t>::max() - 8u) {
+                wav.error = "Invalid RF64 ds64 size table";
+                return wav;
+            }
+            rf64ChunkSizes.reserve(tableLength);
+            for (uint32_t entryIndex = 0; entryIndex < tableLength;
+                 ++entryIndex) {
+                std::array<uint8_t, 12> entry{};
+                input.read(reinterpret_cast<char*>(entry.data()),
+                           static_cast<std::streamsize>(entry.size()));
+                if (!input) {
+                    wav.error = "Truncated RF64 ds64 size table";
+                    return wav;
+                }
+                std::array<char, 4> chunkId{};
+                std::memcpy(chunkId.data(), entry.data(), chunkId.size());
+                rf64ChunkSizes.emplace_back(chunkId, readU64(entry.data() + 4));
+            }
+            riffEndUnsigned = uint64_t{8} + rf64RiffSize;
+            const uint64_t ds64Advance =
+                uint64_t{ds64Size} + (ds64Size & 1u);
+            if (ds64Advance > static_cast<uint64_t>(
+                    std::numeric_limits<std::streamoff>::max()) ||
+                static_cast<uint64_t>(ds64ChunkDataStart) + ds64Advance >
+                    static_cast<uint64_t>(fileLength)) {
+                wav.error = "RF64 ds64 chunk exceeds file bounds";
+                return wav;
+            }
+            input.seekg(ds64ChunkDataStart +
+                        static_cast<std::streamoff>(ds64Advance),
+                        std::ios::beg);
+            if (!input) {
+                wav.error = "Unable to seek past RF64 ds64 chunk";
+                return wav;
+            }
+        } else if (riffSize == 0xFFFFFFFFu) {
+            wav.error = "RF64 size marker found in a non-RF64 WAVE file";
+            return wav;
+        }
+
         if (riffEndUnsigned < 12 ||
-            riffEndUnsigned > static_cast<uint64_t>(fileLength)) {
+            riffEndUnsigned > static_cast<uint64_t>(fileLength) ||
+            riffEndUnsigned > static_cast<uint64_t>(
+                std::numeric_limits<std::streamoff>::max())) {
             wav.error = "RIFF size exceeds file bounds";
             return wav;
         }
         const std::streamoff riffEnd =
             static_cast<std::streamoff>(riffEndUnsigned);
+
+        const auto read16 = [bigEndian](const uint8_t* bytes) noexcept {
+            return bigEndian ? readBEU16(bytes) : readU16(bytes);
+        };
+        const auto read32 = [bigEndian](const uint8_t* bytes) noexcept {
+            return bigEndian ? readBEU32(bytes) : readU32(bytes);
+        };
 
         uint16_t formatTag = 0;
         uint16_t channels = 0;
@@ -88,7 +178,8 @@ public:
         uint16_t validBits = 0;
         uint16_t blockAlign = 0;
         uint32_t sampleRate = 0;
-        uint32_t dataSize = 0;
+        uint32_t channelMask = 0;
+        uint64_t dataSize = 0;
         std::streamoff dataPosition = -1;
         bool haveFormat = false;
 
@@ -101,21 +192,40 @@ public:
             char chunkId[4]{};
             uint32_t chunkSize = 0;
             input.read(chunkId, sizeof(chunkId));
-            if (!input || !readU32(input, chunkSize)) {
+            if (!input ||
+                (bigEndian ? !readBEU32(input, chunkSize)
+                           : !readU32(input, chunkSize))) {
                 wav.error = "Truncated chunk header";
                 return wav;
             }
 
+            uint64_t chunkSize64 = chunkSize;
+            if (rf64 && chunkSize == 0xFFFFFFFFu &&
+                std::memcmp(chunkId, "data", 4) == 0) {
+                chunkSize64 = rf64DataSize;
+            } else if (rf64 && chunkSize == 0xFFFFFFFFu) {
+                std::array<char, 4> wantedId{};
+                std::memcpy(wantedId.data(), chunkId, wantedId.size());
+                const auto sizeEntry = std::find_if(
+                    rf64ChunkSizes.begin(), rf64ChunkSizes.end(),
+                    [&](const auto& entry) { return entry.first == wantedId; });
+                if (sizeEntry == rf64ChunkSizes.end()) {
+                    wav.error = "RF64 chunk size is missing from ds64 table";
+                    return wav;
+                }
+                chunkSize64 = sizeEntry->second;
+                rf64ChunkSizes.erase(sizeEntry);
+            }
+
             const std::streamoff chunkDataPosition = input.tellg();
             if (chunkDataPosition < 0 ||
-                static_cast<uint64_t>(chunkSize) >
-                    static_cast<uint64_t>(riffEnd - chunkDataPosition)) {
+                chunkSize64 > static_cast<uint64_t>(riffEnd - chunkDataPosition)) {
                 wav.error = "Chunk exceeds RIFF bounds";
                 return wav;
             }
 
             if (std::memcmp(chunkId, "fmt ", 4) == 0) {
-                if (chunkSize < 16) {
+                if (chunkSize64 < 16) {
                     wav.error = "Invalid fmt chunk";
                     return wav;
                 }
@@ -128,15 +238,15 @@ public:
                     return wav;
                 }
 
-                formatTag = readU16(baseFormat.data());
-                channels = readU16(baseFormat.data() + 2);
-                sampleRate = readU32(baseFormat.data() + 4);
-                blockAlign = readU16(baseFormat.data() + 12);
-                containerBits = readU16(baseFormat.data() + 14);
+                formatTag = read16(baseFormat.data());
+                channels = read16(baseFormat.data() + 2);
+                sampleRate = read32(baseFormat.data() + 4);
+                blockAlign = read16(baseFormat.data() + 12);
+                containerBits = read16(baseFormat.data() + 14);
                 validBits = containerBits;
 
                 if (formatTag == 0xFFFE) { // WAVE_FORMAT_EXTENSIBLE
-                    if (chunkSize < 40) {
+                    if (chunkSize64 < 40 || bigEndian) {
                         wav.error = "Truncated WAVE_FORMAT_EXTENSIBLE fmt chunk";
                         return wav;
                     }
@@ -149,9 +259,10 @@ public:
                         return wav;
                     }
 
-                    const uint16_t extensionSize = readU16(extension.data());
+                    const uint16_t extensionSize = read16(extension.data());
                     const uint16_t advertisedValidBits =
-                        readU16(extension.data() + 2);
+                        read16(extension.data() + 2);
+                    channelMask = read32(extension.data() + 4);
                     validBits = advertisedValidBits == 0
                         ? containerBits : advertisedValidBits;
                     static constexpr uint8_t guidTail[12] = {
@@ -165,7 +276,7 @@ public:
                         return wav;
                     }
 
-                    const uint32_t subFormat = readU32(extension.data() + 8);
+                    const uint32_t subFormat = read32(extension.data() + 8);
                     if (subFormat != 1 && subFormat != 3) {
                         wav.error = "Unsupported WAVE_FORMAT_EXTENSIBLE encoding";
                         return wav;
@@ -176,12 +287,12 @@ public:
                 haveFormat = true;
             } else if (std::memcmp(chunkId, "data", 4) == 0 &&
                        dataPosition < 0) {
-                dataSize = chunkSize;
+                dataSize = chunkSize64;
                 dataPosition = chunkDataPosition;
             }
 
             // RIFF chunks are word-aligned. Skip the pad byte after odd sizes.
-            const uint64_t advance = uint64_t{chunkSize} + (chunkSize & 1u);
+            const uint64_t advance = chunkSize64 + (chunkSize64 & 1u);
             const std::streamoff afterChunk = input.tellg();
             if (afterChunk < 0) {
                 wav.error = "Invalid chunk position";
@@ -228,15 +339,12 @@ public:
 
         const bool pcm = formatTag == 1;
         const bool ieeeFloat = formatTag == 3;
-        if (!pcm && !ieeeFloat) {
-            wav.error = "Unsupported WAV encoding";
-            return wav;
-        }
+        if (!pcm && !ieeeFloat)
+            return loadMediaFoundationAudio(path);
         if ((pcm && containerBits != 8 && containerBits != 16 &&
              containerBits != 24 && containerBits != 32) ||
             (ieeeFloat && containerBits != 32 && containerBits != 64)) {
-            wav.error = "Unsupported PCM/float bit depth";
-            return wav;
+            return loadMediaFoundationAudio(path);
         }
         if (ieeeFloat && validBits != containerBits) {
             wav.error = "IEEE float valid bits must match container bits";
@@ -297,6 +405,7 @@ public:
                 const uint8_t* frameData =
                     raw.data() + frame * static_cast<size_t>(blockAlign);
                 double sum = 0.0;
+                double weightSum = 0.0;
 
                 for (size_t channel = 0; channel < channels; ++channel) {
                     const uint8_t* sampleData =
@@ -304,12 +413,15 @@ public:
                     double sample = 0.0;
 
                     if (ieeeFloat && containerBits == 32) {
+                        const uint32_t rawBits = read32(sampleData);
                         float value = 0.0f;
-                        std::memcpy(&value, sampleData, sizeof(value));
+                        std::memcpy(&value, &rawBits, sizeof(value));
                         sample = std::isfinite(value) ? value : 0.0;
                     } else if (ieeeFloat && containerBits == 64) {
+                        const uint64_t rawBits = bigEndian
+                            ? readBEU64(sampleData) : readU64(sampleData);
                         double value = 0.0;
-                        std::memcpy(&value, sampleData, sizeof(value));
+                        std::memcpy(&value, &rawBits, sizeof(value));
                         sample = std::isfinite(value) ? value : 0.0;
                     } else if (pcm && containerBits == 8) {
                         uint32_t value = sampleData[0];
@@ -322,20 +434,23 @@ public:
                     } else {
                         int64_t signedValue = 0;
                         if (containerBits == 16) {
-                            const uint16_t rawValue = readU16(sampleData);
+                            const uint16_t rawValue = read16(sampleData);
                             int16_t value = 0;
                             std::memcpy(&value, &rawValue, sizeof(value));
                             signedValue = value;
                         } else if (containerBits == 24) {
-                            int32_t value =
-                                static_cast<int32_t>(sampleData[0]) |
-                                (static_cast<int32_t>(sampleData[1]) << 8) |
-                                (static_cast<int32_t>(sampleData[2]) << 16);
+                            int32_t value = bigEndian
+                                ? ((static_cast<int32_t>(sampleData[0]) << 16) |
+                                   (static_cast<int32_t>(sampleData[1]) << 8) |
+                                   static_cast<int32_t>(sampleData[2]))
+                                : (static_cast<int32_t>(sampleData[0]) |
+                                   (static_cast<int32_t>(sampleData[1]) << 8) |
+                                   (static_cast<int32_t>(sampleData[2]) << 16));
                             if ((value & 0x800000) != 0)
                                 value |= static_cast<int32_t>(0xFF000000u);
                             signedValue = value;
                         } else { // PCM32
-                            const uint32_t rawValue = readU32(sampleData);
+                            const uint32_t rawValue = read32(sampleData);
                             int32_t value = 0;
                             std::memcpy(&value, &rawValue, sizeof(value));
                             signedValue = value;
@@ -348,10 +463,39 @@ public:
                                  integerScale;
                     }
 
-                    sum += sample;
+                    double channelWeight = 1.0;
+                    if (channelMask != 0) {
+                        // WAVE extensible channel order follows the ascending
+                        // speaker-mask bits. Ignore LFE during tonal analysis
+                        // and attenuate center/surround channels before a
+                        // normalized mono fold-down.
+                        unsigned int ordinal = 0;
+                        int speakerBit = -1;
+                        for (int bit = 0; bit < 32; ++bit) {
+                            if ((channelMask & (uint32_t{1} << bit)) != 0) {
+                                if (ordinal == channel) {
+                                    speakerBit = bit;
+                                    break;
+                                }
+                                ++ordinal;
+                            }
+                        }
+                        switch (speakerBit) {
+                            case 3: channelWeight = 0.0; break; // LFE
+                            case 2: case 4: case 5: case 6: case 7:
+                            case 8: case 9: case 10:
+                                channelWeight = 0.7071067811865476; break;
+                            case -1: channelWeight = 1.0; break;
+                            default: channelWeight = 1.0; break;
+                        }
+                    }
+                    sum += sample * channelWeight;
+                    weightSum += channelWeight;
                 }
 
-                const double mono = sum / static_cast<double>(channels);
+                const double mono = weightSum > 1.0e-12
+                    ? sum / weightSum
+                    : sum / static_cast<double>(channels);
                 const float output = static_cast<float>(mono);
                 wav.samples[frameOffset + frame] =
                     std::isfinite(output) ? output : 0.0f;
@@ -385,9 +529,12 @@ public:
                                extension.begin(), [](unsigned char ch) {
                                    return static_cast<char>(std::tolower(ch));
                                });
-                if (extension == ".wav" || extension == ".aiff" ||
+                if (extension == ".wav" || extension == ".wave" ||
+                    extension == ".rf64" || extension == ".aiff" ||
                     extension == ".aif" || extension == ".aifc" ||
-                    extension == ".flac") {
+                    extension == ".flac" || extension == ".mp3" ||
+                    extension == ".m4a" || extension == ".aac" ||
+                    extension == ".wma" || extension == ".mp4") {
                     const auto path8 = it->path().u8string();
                     files.emplace_back(
                         reinterpret_cast<const char*>(path8.data()),
@@ -751,6 +898,16 @@ private:
                (static_cast<uint32_t>(bytes[1]) << 8) |
                (static_cast<uint32_t>(bytes[2]) << 16) |
                (static_cast<uint32_t>(bytes[3]) << 24);
+    }
+
+    static uint64_t readU64(const uint8_t* bytes) noexcept {
+        return static_cast<uint64_t>(readU32(bytes)) |
+               (static_cast<uint64_t>(readU32(bytes + 4)) << 32);
+    }
+
+    static uint64_t readBEU64(const uint8_t* bytes) noexcept {
+        return (static_cast<uint64_t>(readBEU32(bytes)) << 32) |
+               readBEU32(bytes + 4);
     }
 };
 
