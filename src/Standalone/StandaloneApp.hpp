@@ -277,9 +277,18 @@ public:
             gui_.statusText = audio_.isHardwareActive()
                 ? "Running – play keys / drag sliders / M to measure"
                 : "Running offline – no active audio output device";
+            std::array<float, VoiceManager::kMaxBlock> offlineLeft{};
+            std::array<float, VoiceManager::kMaxBlock> offlineRight{};
             while (window_.processMessages()) {
-                // Keep all GUI model writes on the UI thread. The audio thread
-                // publishes meters and note events through atomics/one SPSC queue.
+                // If WASAPI has fallen back to offline mode, keep the same
+                // engine callback running so GUI keyboard/MIDI events still
+                // advance the synth and update meters (output remains silent).
+                if (!audio_.isHardwareActive())
+                    processOfflineBlock(offlineLeft.data(), offlineRight.data(),
+                                        offlineLeft.size());
+
+                // MainComponent is owned by the UI thread. Audio-thread state
+                // reaches it only through atomics and the visual SPSC queue.
                 updateGuiFromAudio_();
                 window_.requestRedraw();
                 Sleep(16);
