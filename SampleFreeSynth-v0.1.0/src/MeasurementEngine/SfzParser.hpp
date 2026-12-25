@@ -1,0 +1,159 @@
+#pragma once
+
+#include "KontaktMapper.hpp"
+#include <string>
+#include <vector>
+#include <fstream>
+#include <sstream>
+#include <regex>
+#include <algorithm>
+#include <cctype>
+
+namespace sfs {
+
+// Minimal SFZ parser – useful as Kontakt export / companion mapping format
+class SfzParser {
+public:
+    static std::vector<KontaktSampleRef> parse(const std::string& sfzPath,
+                                               const std::string& baseDir = "") {
+        std::vector<KontaktSampleRef> result;
+        std::ifstream in(sfzPath);
+        if (!in) return result;
+
+        std::string base = baseDir;
+        if (base.empty()) {
+            size_t slash = sfzPath.find_last_of("/\\");
+            base = (slash == std::string::npos) ? "." : sfzPath.substr(0, slash);
+        }
+
+        std::string line;
+        KontaktSampleRef cur;
+        bool inRegion = false;
+        int defaultLokey = 0, defaultHikey = 127;
+        int defaultLovel = 0, defaultHivel = 127;
+        std::string defaultPath;
+
+        auto flush = [&]() {
+            if (inRegion && cur.valid) {
+                result.push_back(cur);
+            }
+            cur = KontaktSampleRef{};
+            cur.velocityMin = defaultLovel / 127.0f;
+            cur.velocityMax = defaultHivel / 127.0f;
+            inRegion = false;
+        };
+
+        while (std::getline(in, line)) {
+            // strip comments
+            auto sc = line.find("//");
+            if (sc != std::string::npos) line = line.substr(0, sc);
+            // trim
+            while (!line.empty() && std::isspace(static_cast<unsigned char>(line.front()))) line.erase(line.begin());
+            while (!line.empty() && std::isspace(static_cast<unsigned char>(line.back()))) line.pop_back();
+            if (line.empty()) continue;
+
+            std::string lower = line;
+            for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+
+            if (lower.find("<global>") != std::string::npos || lower.find("<group>") != std::string::npos) {
+                flush();
+                continue;
+            }
+            if (lower.find("<region>") != std::string::npos) {
+                flush();
+                inRegion = true;
+                cur.velocityMin = defaultLovel / 127.0f;
+                cur.velocityMax = defaultHivel / 127.0f;
+                cur.articulation = KontaktArticulation::Sustain;
+                continue;
+            }
+
+            // key=value opcodes
+            auto eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            std::string key = line.substr(0, eq);
+            std::string val = line.substr(eq + 1);
+            for (char& c : key) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            while (!key.empty() && std::isspace(static_cast<unsigned char>(key.back()))) key.pop_back();
+            while (!val.empty() && std::isspace(static_cast<unsigned char>(val.front()))) val.erase(val.begin());
+
+            if (key == "sample") {
+                std::string path = val;
+                // relative path
+                if (path.find(':') == std::string::npos && path.size() > 0 && path[0] != '/' && path[0] != '\\') {
+                    path = base + "/" + path;
+                }
+                // normalize separators
+                for (char& c : path) if (c == '/') c = '\\';
+                cur.path = path;
+                cur.rawName = val;
+                cur.valid = true;
+            } else if (key == "key" || key == "pitch_keycenter" || key == "pitchkeycenter") {
+                int n = std::stoi(val);
+                if (n >= 0 && n <= 127) cur.midiNote = n;
+            } else if (key == "lokey") {
+                int n = std::stoi(val);
+                if (cur.midiNote < 0) cur.midiNote = n;
+            } else if (key == "hikey") {
+                // keep center if set; otherwise use mid
+            } else if (key == "lovel") {
+                cur.velocityMin = clamp(std::stoi(val) / 127.0f, 0.0f, 1.0f);
+            } else if (key == "hivel") {
+                cur.velocityMax = clamp(std::stoi(val) / 127.0f, 0.0f, 1.0f);
+            } else if (key == "seq_position" || key == "seq_length") {
+                // RR hint
+                try { cur.roundRobin = std::stoi(val); } catch (...) {}
+            } else if (key == "group") {
+                try { cur.groupId = std::stoi(val); } catch (...) {}
+            } else if (key == "trigger") {
+                if (val.find("release") != std::string::npos)
+                    cur.articulation = KontaktArticulation::Release;
+            } else if (key == "sw_label" || key == "label") {
+                std::string lv = val;
+                for (char& c : lv) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (lv.find("release") != std::string::npos) cur.articulation = KontaktArticulation::Release;
+                if (lv.find("pedal") != std::string::npos) cur.articulation = KontaktArticulation::Pedal;
+                if (lv.find("stacc") != std::string::npos) cur.articulation = KontaktArticulation::Staccato;
+            }
+        }
+        flush();
+
+        // If midiNote still missing, try filename
+        for (auto& r : result) {
+            if (r.midiNote < 21) {
+                // leave invalid; KontaktMapper parse can be applied later if needed
+            }
+            if (r.midiNote >= 21 && r.midiNote <= 108) r.valid = true;
+            else r.valid = false;
+        }
+        result.erase(std::remove_if(result.begin(), result.end(),
+            [](const KontaktSampleRef& r) { return !r.valid; }), result.end());
+        return result;
+    }
+
+    static std::vector<std::string> findSfzFiles(const std::string& directory) {
+        std::vector<std::string> files;
+#ifdef _WIN32
+        std::string pattern = directory;
+        if (!pattern.empty() && pattern.back() != '\\' && pattern.back() != '/')
+            pattern += "\\";
+        pattern += "*.sfz";
+        WIN32_FIND_DATAA fd;
+        HANDLE h = FindFirstFileA(pattern.c_str(), &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+                    std::string full = directory;
+                    if (!full.empty() && full.back() != '\\' && full.back() != '/') full += "\\";
+                    full += fd.cFileName;
+                    files.push_back(full);
+                }
+            } while (FindNextFileA(h, &fd));
+            FindClose(h);
+        }
+#endif
+        return files;
+    }
+};
+
+} // namespace sfs

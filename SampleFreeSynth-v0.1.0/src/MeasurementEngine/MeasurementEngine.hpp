@@ -1,0 +1,350 @@
+#pragma once
+
+#include "Core/Types.hpp"
+#include "Core/InstrumentProfile.hpp"
+#include "AnalysisPipeline.hpp"
+#include "WavLoader.hpp"
+#include "KontaktMapper.hpp"
+#include "SfzParser.hpp"
+#include "ParallelAnalysis.hpp"
+#include "Core/ThreadPool.hpp"
+#include <string>
+#include <vector>
+#include <functional>
+#include <atomic>
+#include <map>
+#include <set>
+
+namespace sfs {
+
+inline MicSlot kontaktMicToSlot(KontaktMicPosition m) {
+    switch (m) {
+        case KontaktMicPosition::Close: return MicSlot::Close;
+        case KontaktMicPosition::Player: return MicSlot::Player;
+        case KontaktMicPosition::Room: return MicSlot::Room;
+        case KontaktMicPosition::Ambient: return MicSlot::Ambient;
+        case KontaktMicPosition::Medium: return MicSlot::Room;
+        default: return MicSlot::Close;
+    }
+}
+
+class MeasurementEngine {
+public:
+    using ProgressCallback = std::function<void(float, const std::string&, int)>;
+
+    void setProgressCallback(ProgressCallback cb) { progressCb_ = std::move(cb); }
+    void requestCancel() { cancel_.store(true); }
+    void resetCancel() { cancel_.store(false); }
+    std::string lastReport() const { return lastReport_; }
+
+    KeyProfile analyzeNote(const float* samples, size_t numSamples,
+                           float sampleRate, int midiNote) {
+        float expectedF0 = midiNoteToHz(midiNote);
+        auto result = AnalysisPipeline::analyze(samples, numSamples, sampleRate, expectedF0);
+        KeyProfile key;
+        key.fundamentalHz = result.fundamentalHz;
+        key.inharmonicityB = result.inharmonicityB;
+        key.partials = std::move(result.partials);
+        key.decay = result.decay;
+        key.residual = result.residual;
+        key.attackTime = result.attackTime;
+        key.confidence = result.confidence;
+        key.releaseTime = 0.08f + 0.05f * (1.0f - static_cast<float>(midiNote - 21) / 87.0f);
+        key.keyOffNoiseGain = 0.03f + 0.02f * result.percussiveEnergy;
+        if (midiNote < 30) key.numStrings = 1;
+        else if (midiNote < 50) key.numStrings = 2;
+        else key.numStrings = 3;
+        return key;
+    }
+
+    // Learn NoiseStatistics from a set of noise/release WAVs
+    static NoiseStatistics learnNoiseFromSamples(const std::vector<KontaktSampleRef>& refs) {
+        NoiseStatistics ns;
+        if (refs.empty()) return ns;
+        float eSum = 0, tiltSum = 0, atkSum = 0, decSum = 0;
+        int n = 0;
+        std::array<float, 8> bands{};
+        for (const auto& r : refs) {
+            auto wav = WavLoader::load(r.path);
+            if (!wav.valid || wav.samples.size() < 64) continue;
+            // RMS
+            float e = 0;
+            for (float s : wav.samples) e += s * s;
+            e = std::sqrt(e / wav.samples.size());
+            eSum += e;
+            // crude attack: time to 90% peak
+            float peak = 0;
+            for (float s : wav.samples) peak = std::max(peak, std::abs(s));
+            size_t atk = 0;
+            for (; atk < wav.samples.size(); ++atk)
+                if (std::abs(wav.samples[atk]) >= peak * 0.9f) break;
+            atkSum += 1000.0f * atk / wav.sampleRate;
+            // crude decay from second half energy ratio
+            size_t mid = wav.samples.size() / 2;
+            float e1 = 0, e2 = 0;
+            for (size_t i = 0; i < mid; ++i) e1 += wav.samples[i] * wav.samples[i];
+            for (size_t i = mid; i < wav.samples.size(); ++i) e2 += wav.samples[i] * wav.samples[i];
+            e1 = std::sqrt(e1 / mid + 1e-12f);
+            e2 = std::sqrt(e2 / (wav.samples.size() - mid) + 1e-12f);
+            float dur = 0.5f * wav.samples.size() / wav.sampleRate;
+            float rate = (e2 > 1e-8f && e1 > 1e-8f) ? -std::log(e2 / e1) / dur : 15.0f;
+            decSum += clamp(rate, 1.0f, 80.0f);
+            // very rough spectral tilt via zero-crossing density
+            int zc = 0;
+            for (size_t i = 1; i < wav.samples.size(); ++i)
+                if ((wav.samples[i] >= 0) != (wav.samples[i-1] >= 0)) ++zc;
+            float zcRate = static_cast<float>(zc) * wav.sampleRate / wav.samples.size();
+            tiltSum += clamp(-1.0f - zcRate / 2000.0f, -8.0f, 0.0f);
+            ++n;
+        }
+        if (n == 0) return ns;
+        ns.energy = eSum / n;
+        ns.spectralTilt = tiltSum / n;
+        ns.attackMs = atkSum / n;
+        ns.decayRate = decSum / n;
+        ns.roughness = clamp(ns.energy * 2.0f, 0.0f, 1.0f);
+        return ns;
+    }
+
+    InstrumentProfile measureLibrary(const std::string& directory,
+                                     const std::string& profileName = "Measured Multi-Mic") {
+        resetCancel();
+        lastReport_.clear();
+        InstrumentProfile p;
+        p.name = profileName;
+        p.manufacturer = "Measured (Kontakt multi-mic)";
+        p.model = directory;
+        p.numKeys = kNumKeys;
+        p.lowestMidiNote = kMidiNoteMin;
+        p.hasMicProfiles = true;
+        p.defaultMicBlend = {1.0f, 0.0f, 0.0f, 0.0f};
+
+        report("Scan: " + directory);
+        if (progressCb_) progressCb_(0.0f, "Scanning...", 0);
+
+        std::vector<KontaktSampleRef> allSamples;
+        auto sfzFiles = SfzParser::findSfzFiles(directory);
+        for (const auto& sfz : sfzFiles) {
+            auto regions = SfzParser::parse(sfz, directory);
+            allSamples.insert(allSamples.end(), regions.begin(), regions.end());
+            report("SFZ " + sfz + " → " + std::to_string(regions.size()));
+        }
+        auto named = KontaktMapper::scanLibrary(directory);
+        report("Filename scan → " + std::to_string(named.size()));
+        if (allSamples.empty()) allSamples = named;
+        else {
+            std::set<std::string> have;
+            for (const auto& s : allSamples) have.insert(s.path);
+            for (const auto& s : named)
+                if (!have.count(s.path)) allSamples.push_back(s);
+        }
+        if (allSamples.empty()) {
+            report("No samples");
+            return createDefaultPianoProfile();
+        }
+
+        // Separate noise / release / pedal dedicated samples
+        std::vector<KontaktSampleRef> noiseRefs, releaseRefs, pedalRefs, hammerNoiseRefs;
+        for (const auto& s : allSamples) {
+            if (s.articulation == KontaktArticulation::Noise) {
+                std::string low = s.rawName;
+                for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (low.find("hammer") != std::string::npos || low.find("knock") != std::string::npos)
+                    hammerNoiseRefs.push_back(s);
+                else if (low.find("pedal") != std::string::npos)
+                    pedalRefs.push_back(s);
+                else
+                    noiseRefs.push_back(s);
+            } else if (s.articulation == KontaktArticulation::Release)
+                releaseRefs.push_back(s);
+            else if (s.articulation == KontaktArticulation::Pedal ||
+                     s.articulation == KontaktArticulation::SoftPedal)
+                pedalRefs.push_back(s);
+        }
+
+        // Learn noise models
+        if (!hammerNoiseRefs.empty()) {
+            p.hammerNoise = learnNoiseFromSamples(hammerNoiseRefs);
+            report("Learned hammer noise from " + std::to_string(hammerNoiseRefs.size()) + " samples");
+            p.hasLearnedNoise = true;
+        }
+        if (!pedalRefs.empty()) {
+            p.pedalNoise = learnNoiseFromSamples(pedalRefs);
+            report("Learned pedal noise from " + std::to_string(pedalRefs.size()) + " samples");
+            p.hasLearnedNoise = true;
+        }
+        if (!releaseRefs.empty()) {
+            p.keyOffNoise = learnNoiseFromSamples(releaseRefs);
+            report("Learned key-off noise from " + std::to_string(releaseRefs.size()) + " samples");
+            p.hasLearnedNoise = true;
+        }
+        if (!noiseRefs.empty()) {
+            p.generalMechNoise = learnNoiseFromSamples(noiseRefs);
+            report("Learned general mech noise from " + std::to_string(noiseRefs.size()) + " samples");
+            p.hasLearnedNoise = true;
+        }
+
+        // Group sustain samples by note AND mic
+        // map: midi -> micSlot -> samples
+        std::map<int, std::map<MicSlot, std::vector<KontaktSampleRef>>> byNoteMic;
+        for (const auto& s : allSamples) {
+            if (s.midiNote < 21 || s.midiNote > 108) continue;
+            if (s.articulation == KontaktArticulation::Noise) continue;
+            if (s.articulation == KontaktArticulation::Release) continue;
+            if (s.articulation == KontaktArticulation::Pedal) continue;
+            if (s.articulation == KontaktArticulation::SoftPedal) continue;
+            if (s.articulation == KontaktArticulation::Staccato) continue;
+            MicSlot slot = kontaktMicToSlot(s.mic);
+            byNoteMic[s.midiNote][slot].push_back(s);
+        }
+
+        // ---- Parallel analysis jobs ----
+        std::vector<ParallelNoteJob> jobs;
+        jobs.reserve(256);
+        for (auto& [midi, mics] : byNoteMic) {
+            for (auto& [slot, vec] : mics) {
+                KontaktMapper::normalizeVelocityLayers(vec);
+                for (const auto& ref : vec) {
+                    ParallelNoteJob j;
+                    j.midiNote = midi;
+                    j.mic = slot;
+                    j.path = ref.path;
+                    j.velocityCenter = 0.5f * (ref.velocityMin + ref.velocityMax);
+                    jobs.push_back(std::move(j));
+                }
+            }
+        }
+        if (jobs.empty()) {
+            report("No analysis jobs");
+            return createDefaultPianoProfile();
+        }
+
+        report("Parallel jobs: " + std::to_string(jobs.size()));
+        ThreadPool analysisPool; // uses HW concurrency - 1
+        auto results = runParallelAnalysis(jobs, analysisPool, &cancel_,
+            [this](float frac, const std::string& msg) {
+                if (progressCb_) progressCb_(0.05f + 0.9f * frac, msg, 0);
+            });
+
+        // Aggregate: best score per (midi, mic), then blend mics into primary keys
+        // map key: midi * 10 + micSlot
+        std::map<int, std::map<MicSlot, KeyProfile>> bestPerNoteMic;
+        std::map<int, std::map<MicSlot, float>> scorePer;
+        std::map<int, std::map<MicSlot, int>> layerCount;
+
+        for (auto& r : results) {
+            if (!r.ok) continue;
+            auto& cur = bestPerNoteMic[r.midiNote][r.mic];
+            auto& sc = scorePer[r.midiNote][r.mic];
+            auto& lc = layerCount[r.midiNote][r.mic];
+            if (r.score > sc || cur.partials.empty()) {
+                // average B/attack across layers later
+                if (!cur.partials.empty()) {
+                    cur.inharmonicityB = 0.5f * (cur.inharmonicityB + r.key.inharmonicityB);
+                    cur.attackTime = 0.5f * (cur.attackTime + r.key.attackTime);
+                    if (r.key.partials.size() > cur.partials.size())
+                        cur.partials = r.key.partials;
+                    cur.confidence = std::max(cur.confidence, r.key.confidence);
+                } else {
+                    cur = r.key;
+                }
+                sc = r.score;
+            } else {
+                cur.inharmonicityB = 0.5f * (cur.inharmonicityB + r.key.inharmonicityB);
+                cur.attackTime = 0.5f * (cur.attackTime + r.key.attackTime);
+                cur.confidence = std::min(0.98f, cur.confidence + 0.02f);
+            }
+            ++lc;
+            if (p.hasLearnedNoise)
+                cur.keyOffNoiseGain = std::max(cur.keyOffNoiseGain, p.keyOffNoise.energy * 0.5f);
+        }
+
+        float confSum = 0;
+        int confCount = 0;
+
+        for (auto& [midi, mics] : bestPerNoteMic) {
+            KeyProfile blended;
+            blended.confidence = 0;
+            float blendWeightSum = 0;
+            for (auto& [slot, best] : mics) {
+                if (best.confidence <= 0.05f) continue;
+                p.getMicKey(slot, midi) = best;
+
+                float w = 0.25f;
+                if (slot == MicSlot::Close) w = 1.0f;
+                else if (slot == MicSlot::Player) w = 0.6f;
+                else if (slot == MicSlot::Room) w = 0.35f;
+                else w = 0.2f;
+
+                if (blended.partials.empty()) {
+                    blended = best;
+                    blendWeightSum = w;
+                } else {
+                    blended.inharmonicityB =
+                        (blended.inharmonicityB * blendWeightSum + best.inharmonicityB * w)
+                        / (blendWeightSum + w);
+                    if (best.partials.size() > blended.partials.size())
+                        blended.partials = best.partials;
+                    else {
+                        for (auto& pr : blended.partials)
+                            pr.amplitude = pr.amplitude * 0.85f + 0.15f * w;
+                    }
+                    blended.confidence = std::max(blended.confidence, best.confidence);
+                    blendWeightSum += w;
+                }
+            }
+            if (blended.confidence > 0.05f) {
+                int idx = midi - kMidiNoteMin;
+                if (idx >= 0 && idx < kNumKeys) {
+                    p.keys[static_cast<size_t>(idx)] = blended;
+                    confSum += blended.confidence;
+                    ++confCount;
+                }
+            }
+        }
+
+        if (confCount > 0) p.overallConfidence = confSum / confCount;
+
+        // Auto default blend based on which mics exist
+        bool hasClose = false, hasRoom = false, hasPlayer = false, hasAmb = false;
+        for (int i = 0; i < kNumKeys; ++i) {
+            if (!p.micKeys[0][i].partials.empty()) hasClose = true;
+            if (!p.micKeys[1][i].partials.empty()) hasPlayer = true;
+            if (!p.micKeys[2][i].partials.empty()) hasRoom = true;
+            if (!p.micKeys[3][i].partials.empty()) hasAmb = true;
+        }
+        p.defaultMicBlend = {hasClose ? 0.7f : 0.f, hasPlayer ? 0.15f : 0.f,
+                             hasRoom ? 0.15f : 0.f, hasAmb ? 0.0f : 0.f};
+        if (!hasClose && !hasPlayer && !hasRoom && !hasAmb)
+            p.defaultMicBlend = {1.f, 0, 0, 0};
+        p.defaultMicBlend.normalize();
+
+        auto def = createDefaultPianoProfile();
+        for (int i = 0; i < kNumKeys; ++i) {
+            if (p.keys[static_cast<size_t>(i)].partials.empty()) {
+                p.keys[static_cast<size_t>(i)] = def.keys[static_cast<size_t>(i)];
+                p.keys[static_cast<size_t>(i)].confidence *= 0.3f;
+            }
+        }
+
+        report("Keys: " + std::to_string(confCount) +
+               " mics C/P/R/A: " + std::to_string(hasClose) + "/" +
+               std::to_string(hasPlayer) + "/" + std::to_string(hasRoom) + "/" +
+               std::to_string(hasAmb) +
+               " learnedNoise=" + std::to_string(p.hasLearnedNoise));
+        if (progressCb_) progressCb_(1.0f, "Done – multi-mic profile", confCount);
+        return p;
+    }
+
+private:
+    void report(const std::string& line) {
+        lastReport_ += line + "\n";
+        if (lastReport_.size() > 10000)
+            lastReport_ = lastReport_.substr(lastReport_.size() - 7000);
+    }
+    ProgressCallback progressCb_;
+    std::atomic<bool> cancel_{false};
+    std::string lastReport_;
+};
+
+} // namespace sfs

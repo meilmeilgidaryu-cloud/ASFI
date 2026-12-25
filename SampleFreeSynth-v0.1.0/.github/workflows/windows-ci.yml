@@ -1,0 +1,39 @@
+name: Windows CI
+
+on:
+  push:
+    branches: [ main, master, develop ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        config: [Debug, Release]
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+
+    - name: Setup MSVC
+      uses: ilammy/msvc-dev-cmd@v1
+
+    - name: Configure CMake
+      run: |
+        cmake --preset windows-msvc-${{ matrix.config == 'Debug' && 'debug' || 'release' }}
+
+    - name: Build
+      run: |
+        cmake --build --preset windows-msvc-${{ matrix.config == 'Debug' && 'debug' || 'release' }} --config ${{ matrix.config }}
+
+    - name: Upload artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: SampleFreeSynth-${{ matrix.config }}
+        path: |
+          build/**/bin/**
+          build/**/lib/**
+        if-no-files-found: ignore
