@@ -13,8 +13,10 @@
 #include <cstring>
 #include <filesystem>
 #include <limits>
+#include <mutex>
 #include <string>
 #include <vector>
+#include <atomic>
 
 namespace sfs {
 namespace {
@@ -38,24 +40,9 @@ private:
     HRESULT result_;
 };
 
-class MediaFoundationRuntime final {
-public:
-    static HRESULT ensureStarted() noexcept {
-        static MediaFoundationRuntime runtime;
-        return runtime.result_;
-    }
-
-    ~MediaFoundationRuntime() {
-        if (SUCCEEDED(result_))
-            MFShutdown();
-    }
-
-private:
-    MediaFoundationRuntime() noexcept
-        : result_(MFStartup(MF_VERSION, MFSTARTUP_LITE)) {}
-
-    HRESULT result_;
-};
+std::mutex gMediaFoundationMutex;
+std::atomic<bool> gMediaFoundationStarted{false};
+size_t gMediaFoundationUsers = 0;
 
 std::string hresultText(const char* operation, HRESULT result) {
     return std::string(operation) + " failed (HRESULT " +
@@ -92,19 +79,43 @@ double channelWeightForMask(uint32_t mask, size_t channel,
 
 } // namespace
 
+bool initializeMediaFoundation() noexcept {
+    std::lock_guard<std::mutex> lock(gMediaFoundationMutex);
+    if (gMediaFoundationUsers != 0) {
+        ++gMediaFoundationUsers;
+        return true;
+    }
+    const HRESULT result = MFStartup(MF_VERSION, MFSTARTUP_LITE);
+    if (FAILED(result))
+        return false;
+    gMediaFoundationUsers = 1;
+    gMediaFoundationStarted.store(true, std::memory_order_release);
+    return true;
+}
+
+void shutdownMediaFoundation() noexcept {
+    std::lock_guard<std::mutex> lock(gMediaFoundationMutex);
+    if (gMediaFoundationUsers == 0)
+        return;
+    --gMediaFoundationUsers;
+    if (gMediaFoundationUsers == 0) {
+        gMediaFoundationStarted.store(false, std::memory_order_release);
+        (void)MFShutdown();
+    }
+}
+
 WavData loadMediaFoundationAudio(const std::string& path) {
     WavData audio;
-    const ComApartment apartment;
+    if (!gMediaFoundationStarted.load(std::memory_order_acquire)) {
+        audio.error = "Media Foundation fallback is not initialized by the host application";
+        return audio;
+    }
+    const ComApartment apartment();
     if (!apartment.usable()) {
         audio.error = hresultText("COM initialization", apartment.result());
         return audio;
     }
 
-    const HRESULT startupResult = MediaFoundationRuntime::ensureStarted();
-    if (FAILED(startupResult)) {
-        audio.error = hresultText("Media Foundation startup", startupResult);
-        return audio;
-    }
 
     try {
         const std::wstring widePath = std::filesystem::u8path(path).wstring();
