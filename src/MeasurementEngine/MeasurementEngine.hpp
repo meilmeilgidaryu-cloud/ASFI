@@ -363,7 +363,9 @@ public:
             const MicSlot slot = kontaktMicToSlot(sample.mic);
             const std::string identity = !sample.micName.empty()
                 ? sample.micName
-                : (!sample.micType.empty() ? sample.micType : micSlotName(slot));
+                : (!sample.micType.empty() ? sample.micType
+                    : (!sample.micPositionName.empty()
+                        ? sample.micPositionName : "Unidentified microphone"));
             auto& descriptor = microphoneDescriptors[identity];
             descriptor.name = identity;
             if (descriptor.microphoneType.empty())
@@ -443,10 +445,17 @@ public:
                     j.roundRobinIndex = ref.roundRobin;
                     j.groupId = ref.groupId;
                     j.takeId = !ref.takeId.empty() ? ref.takeId : ref.rawName;
-                    j.micName = !ref.micName.empty()
-                        ? ref.micName
-                        : (!ref.micType.empty() ? ref.micType
-                                                : micSlotName(slot));
+                    if (!ref.micName.empty())
+                        j.micName = ref.micName;
+                    else if (!ref.micType.empty())
+                        j.micName = ref.micType;
+                    else if (!ref.micPositionName.empty())
+                        j.micName = ref.micPositionName;
+                    else if (!ref.micOrientation.empty() ||
+                             ref.micDistanceMeters > 0.0f)
+                        j.micName = "Unidentified microphone";
+                    else
+                        j.micName.clear();
                     j.explicitMicDelayMs = ref.explicitMicDelayMs;
                     j.velocityCenter = j.velocityRangeKnown
                         ? 0.5f * static_cast<float>(
