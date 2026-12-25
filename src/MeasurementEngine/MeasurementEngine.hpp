@@ -223,6 +223,7 @@ public:
         key.takes.push_back(take);
         if (!take.velocityRangeKnown)
             return;
+        key.midiVelocityMap.resize(127);
         if (key.midiVelocityMap.size() != 127)
             key.midiVelocityMap.resize(127);
         if (key.midiVelocityMeasured.size() != 127)
