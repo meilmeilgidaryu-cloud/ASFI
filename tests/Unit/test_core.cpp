@@ -192,8 +192,10 @@ int main() {
     reportTestStage("passed: v2 profile round-trip assertions");
 
     // The v2 loader must continue to read the original v1 on-disk layout.
+    reportTestStage("before: v1 compatibility fixture path");
     const auto profileV1Path =
         std::filesystem::temp_directory_path() / "ASFI-profile-v1-compat.sfsp";
+    reportTestStage("after: v1 compatibility fixture path");
     {
         std::ofstream out(profileV1Path, std::ios::binary);
         assert(out.good());
@@ -231,7 +233,9 @@ int main() {
         out.write(reinterpret_cast<const char*>(&stereoWidth), sizeof(stereoWidth));
         out.write(reinterpret_cast<const char*>(&roomSize), sizeof(roomSize));
 
+        reportTestStage("before: v1 legacy key copy");
         const KeyProfile legacyKey = p.keys[39];
+        reportTestStage("after: v1 legacy key copy");
         out.write(reinterpret_cast<const char*>(&legacyKey.fundamentalHz), sizeof(float));
         out.write(reinterpret_cast<const char*>(&legacyKey.inharmonicityB), sizeof(float));
         out.write(reinterpret_cast<const char*>(&legacyKey.numStrings), sizeof(int));
@@ -250,9 +254,14 @@ int main() {
         out.write(reinterpret_cast<const char*>(&legacyKey.keyOffNoiseGain), sizeof(float));
         out.write(reinterpret_cast<const char*>(&legacyKey.confidence), sizeof(float));
         assert(out.good());
+        reportTestStage("after: v1 compatibility fixture write");
     }
+    reportTestStage("before: v1 profile heap allocation");
     auto profileV1Loaded = std::make_unique<InstrumentProfile>();
+    reportTestStage("after: v1 profile heap allocation");
+    reportTestStage("before: v1 profile load");
     assert(loadInstrumentProfile(*profileV1Loaded, profileV1Path.string()));
+    reportTestStage("after: v1 profile load");
     assert(profileV1Loaded->name == "Legacy v1 profile");
     assert(profileV1Loaded->formatVersion == "1.1");
     assert(profileV1Loaded->numKeys == 1);
@@ -263,6 +272,7 @@ int main() {
     assert(!profileV1Loaded->hasMicProfiles);
     assert(profileV1Loaded->velocityTakes[0].empty());
     assert(profileV1Loaded->eventProfiles.empty());
+    reportTestStage("passed: v1 compatibility assertions");
     std::filesystem::remove(profileV1Path);
 
     // A synthetic piano note with a non-harmonic low resonance verifies that
