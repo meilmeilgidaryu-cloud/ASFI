@@ -4,9 +4,55 @@
 #include "pluginterfaces/base/ibstream.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace sfs::vst3 {
+
+namespace {
+constexpr std::array<Steinberg::Vst::ParamID, 13> kControllerParameterIds{
+    kMasterVolumeId, kBrightnessId, kReverbId, kSympatheticId,
+    kAttackScaleId, kDecayScaleId, kReleaseScaleId, kInharmonicityId,
+    kDetuneId, kResonanceId, kHammerNoiseId, kMechanicalNoiseId,
+    kStereoWidthId
+};
+
+constexpr std::array<float, 13> kControllerParameterDefaults{
+    0.4f, 0.5f, 0.15f, 0.35f,
+    0.5f, 0.5f, 0.5f, 0.5f, 0.575f,
+    1.0f / 3.0f, 1.0f / 3.0f, 1.0f / 3.0f, 0.75f
+};
+
+bool readControllerState(
+    Steinberg::IBStream* state,
+    std::array<float, 13>& values) {
+    values = kControllerParameterDefaults;
+    Steinberg::IBStreamer streamer(state, Steinberg::IBStreamer::kLittleEndian);
+    for (size_t index = 0; index < 4; ++index) {
+        if (!streamer.readFloat(values[index]) || !std::isfinite(values[index]))
+            return false;
+    }
+    for (size_t index = 4; index < values.size(); ++index) {
+        if (!streamer.readFloat(values[index])) {
+            if (index == 4) break;
+            return false;
+        }
+        if (!std::isfinite(values[index]))
+            return false;
+    }
+    return true;
+}
+
+void applyControllerState(
+    SampleFreeSynthController& controller,
+    const std::array<float, 13>& values) {
+    for (size_t index = 0; index < values.size(); ++index)
+        controller.setParamNormalized(
+            kControllerParameterIds[index],
+            std::clamp(static_cast<Steinberg::Vst::ParamValue>(values[index]),
+                       0.0, 1.0));
+}
+} // namespace
 
 Steinberg::tresult PLUGIN_API SampleFreeSynthController::initialize(
     Steinberg::FUnknown* context) {
@@ -54,19 +100,10 @@ Steinberg::tresult PLUGIN_API SampleFreeSynthController::setComponentState(
     Steinberg::IBStream* state) {
     if (!state) return Steinberg::kInvalidArgument;
 
-    Steinberg::IBStreamer streamer(state, kLittleEndian);
-    const Steinberg::Vst::ParamID ids[] = {
-        kMasterVolumeId, kBrightnessId, kReverbId, kSympatheticId,
-        kAttackScaleId, kDecayScaleId, kReleaseScaleId, kInharmonicityId,
-        kDetuneId, kResonanceId, kHammerNoiseId, kMechanicalNoiseId,
-        kStereoWidthId
-    };
-    for (const auto id : ids) {
-        float value = 0.0f;
-        if (!streamer.readFloat(value) || !std::isfinite(value))
-            return Steinberg::kResultFalse;
-        setParamNormalized(id, std::clamp(value, 0.0f, 1.0f));
-    }
+    std::array<float, 13> values{};
+    if (!readControllerState(state, values))
+        return Steinberg::kResultFalse;
+    applyControllerState(*this, values);
     return Steinberg::kResultOk;
 }
 
@@ -74,19 +111,10 @@ Steinberg::tresult PLUGIN_API SampleFreeSynthController::setState(
     Steinberg::IBStream* state) {
     if (!state) return Steinberg::kInvalidArgument;
 
-    Steinberg::IBStreamer streamer(state, kLittleEndian);
-    const Steinberg::Vst::ParamID ids[] = {
-        kMasterVolumeId, kBrightnessId, kReverbId, kSympatheticId,
-        kAttackScaleId, kDecayScaleId, kReleaseScaleId, kInharmonicityId,
-        kDetuneId, kResonanceId, kHammerNoiseId, kMechanicalNoiseId,
-        kStereoWidthId
-    };
-    for (const auto id : ids) {
-        float value = 0.0f;
-        if (!streamer.readFloat(value) || !std::isfinite(value))
-            return Steinberg::kResultFalse;
-        setParamNormalized(id, std::clamp(value, 0.0f, 1.0f));
-    }
+    std::array<float, 13> values{};
+    if (!readControllerState(state, values))
+        return Steinberg::kResultFalse;
+    applyControllerState(*this, values);
     return Steinberg::kResultOk;
 }
 
@@ -95,13 +123,7 @@ Steinberg::tresult PLUGIN_API SampleFreeSynthController::getState(
     if (!state) return Steinberg::kInvalidArgument;
 
     Steinberg::IBStreamer streamer(state, kLittleEndian);
-    const Steinberg::Vst::ParamID ids[] = {
-        kMasterVolumeId, kBrightnessId, kReverbId, kSympatheticId,
-        kAttackScaleId, kDecayScaleId, kReleaseScaleId, kInharmonicityId,
-        kDetuneId, kResonanceId, kHammerNoiseId, kMechanicalNoiseId,
-        kStereoWidthId
-    };
-    for (const auto id : ids) {
+    for (const auto id : kControllerParameterIds) {
         const float value = static_cast<float>(getParamNormalized(id));
         if (!streamer.writeFloat(value))
             return Steinberg::kResultFalse;
