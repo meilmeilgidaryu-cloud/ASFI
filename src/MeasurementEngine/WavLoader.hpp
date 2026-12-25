@@ -29,6 +29,7 @@ struct WavData {
 };
 
 WavData loadFlacAudio(const std::string& path);
+WavData loadMediaFoundationAudio(const std::string& path);
 
 class WavLoader {
 public:
@@ -63,10 +64,8 @@ public:
 
         const bool bigEndian = std::memcmp(riff, "RIFX", 4) == 0;
         const bool rf64 = std::memcmp(riff, "RF64", 4) == 0;
-        if (std::memcmp(riff, "RIFF", 4) != 0 && !bigEndian && !rf64) {
-            wav.error = "Unsupported sample container (expected RIFF/RF64/RIFX WAVE, FORM/AIFF, or FLAC)";
-            return wav;
-        }
+        if (std::memcmp(riff, "RIFF", 4) != 0 && !bigEndian && !rf64)
+            return loadMediaFoundationAudio(path);
         if (bigEndian) {
             if (!readBEU32(input, riffSize)) {
                 wav.error = "Truncated RIFX size";
@@ -333,15 +332,12 @@ public:
 
         const bool pcm = formatTag == 1;
         const bool ieeeFloat = formatTag == 3;
-        if (!pcm && !ieeeFloat) {
-            wav.error = "Unsupported WAV encoding";
-            return wav;
-        }
+        if (!pcm && !ieeeFloat)
+            return loadMediaFoundationAudio(path);
         if ((pcm && containerBits != 8 && containerBits != 16 &&
              containerBits != 24 && containerBits != 32) ||
             (ieeeFloat && containerBits != 32 && containerBits != 64)) {
-            wav.error = "Unsupported PCM/float bit depth";
-            return wav;
+            return loadMediaFoundationAudio(path);
         }
         if (ieeeFloat && validBits != containerBits) {
             wav.error = "IEEE float valid bits must match container bits";
@@ -529,7 +525,9 @@ public:
                 if (extension == ".wav" || extension == ".wave" ||
                     extension == ".rf64" || extension == ".aiff" ||
                     extension == ".aif" || extension == ".aifc" ||
-                    extension == ".flac") {
+                    extension == ".flac" || extension == ".mp3" ||
+                    extension == ".m4a" || extension == ".aac" ||
+                    extension == ".wma" || extension == ".mp4") {
                     const auto path8 = it->path().u8string();
                     files.emplace_back(
                         reinterpret_cast<const char*>(path8.data()),
