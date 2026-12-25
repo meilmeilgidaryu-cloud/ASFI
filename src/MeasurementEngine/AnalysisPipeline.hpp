@@ -425,14 +425,14 @@ public:
 
         CQT cqt;
         CQT::Params params;
-        params.minFreq = 30.0f;
+        params.minFreq = 120.0f;
         params.maxFreq = std::min(18000.0f, sampleRate * 0.45f);
         params.binsPerOctave = 12;
         params.sampleRate = sampleRate;
         cqt.prepare(params);
         const auto spectrum = cqt.process(samples, numSamples);
         const auto& frequencies = cqt.frequencies();
-        constexpr float minHz = 30.0f;
+        constexpr float minHz = 120.0f;
         const float maxHz = std::min(18000.0f, sampleRate * 0.45f);
         const float logRange = std::log(maxHz / minHz);
         double centroidSum = 0.0;
@@ -494,6 +494,7 @@ public:
                         static_cast<float>(-std::log(ratio) / interval),
                         0.0f, 120.0f);
                 }
+                event.bandDecayMeasured = true;
             }
         }
         event.measured = true;
