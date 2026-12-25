@@ -68,6 +68,12 @@ struct KontaktSampleRef {
 
 class KontaktMapper {
 public:
+    // Parse one sample path without scanning a directory. This is also
+    // useful to importers that already have a manifest of audio files.
+    static KontaktSampleRef parseSamplePath(const std::string& path) {
+        return parsePath(path);
+    }
+
     static std::vector<KontaktSampleRef> scanLibrary(const std::string& rootDir) {
         std::vector<KontaktSampleRef> result;
         auto wavs = collectWavsRecursive(rootDir);
