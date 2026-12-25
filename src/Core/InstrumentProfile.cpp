@@ -274,13 +274,21 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
             !readPod(key.keyOffNoiseGain) ||
             !readPod(key.confidence))
             return false;
-        key.velocityTakes.clear();
-        for (auto& mapped : key.velocityTakeMap)
-            mapped.clear();
     }
 
     profile.microphones.clear();
     profile.eventProfiles = {};
+    const auto clearTakeSet = [](KeyVelocityTakes& takeSet) {
+        takeSet.takes.clear();
+        for (auto& mapped : takeSet.midiVelocityMap)
+            mapped.clear();
+    };
+    for (auto& takeSet : profile.keyVelocityTakes)
+        clearTakeSet(takeSet);
+    for (auto& micTakes : profile.micKeyVelocityTakes) {
+        for (auto& takeSet : micTakes)
+            clearTakeSet(takeSet);
+    }
     if (version >= 2) {
         if (!readPod(profile.hasMicProfiles) ||
             !readPod(profile.defaultMicBlend))
