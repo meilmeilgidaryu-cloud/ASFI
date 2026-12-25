@@ -343,7 +343,8 @@ struct SampleEventProfile {
     MicSlot microphone = MicSlot::Close;
     bool hasMicrophoneMapping = false;
     std::string sourcePath;
-    NoiseStatistics audioFeatures;
+    AcousticEventProfile audioFeatures;
+    bool hasAudioFeatures = false;
     bool hasTonalFeatures = false;
     KeyProfile tonalFeatures;
 };
