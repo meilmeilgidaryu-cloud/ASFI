@@ -29,6 +29,8 @@ struct WavData {
 };
 
 WavData loadFlacAudio(const std::string& path);
+bool initializeMediaFoundation() noexcept;
+void shutdownMediaFoundation() noexcept;
 WavData loadMediaFoundationAudio(const std::string& path);
 
 class WavLoader {
