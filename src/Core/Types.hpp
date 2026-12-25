@@ -155,6 +155,7 @@ struct VelocityTakeProfile {
     uint16_t roundRobinIndex = 0;
     uint32_t groupId = 0;
     MicSlot microphone = MicSlot::Close;
+    bool hasMicrophoneMapping = false;
     std::string sourcePath;
     KeyProfile parameters;
 };
@@ -174,6 +175,7 @@ struct SampleEventProfile {
     uint16_t roundRobinIndex = 0;
     uint32_t groupId = 0;
     MicSlot microphone = MicSlot::Close;
+    bool hasMicrophoneMapping = false;
     std::string sourcePath;
     NoiseStatistics audioFeatures;
     bool hasTonalFeatures = false;
