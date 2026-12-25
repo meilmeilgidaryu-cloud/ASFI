@@ -661,6 +661,31 @@ int main() {
     }
     assert(highRightEnergy > highLeftEnergy * 4.0f);
 
+    // Full 384-slot allocation/voice-start/render stress path. Repeated notes
+    // exercise fixed per-voice storage without requiring external sample data.
+    manager.setMaxVoices(kMaxPolyphony);
+    assert(manager.maxVoices() == kMaxPolyphony);
+    NoteOnEvent stressOn;
+    stressOn.midiNote = 60;
+    stressOn.velocity = 0.65f;
+    for (size_t voice = 0; voice < kMaxPolyphony; ++voice)
+        manager.noteOn(stressOn);
+    assert(manager.activeVoices() == kMaxPolyphony);
+    std::array<float, VoiceManager::kMaxBlock> stressLeft{}, stressRight{};
+    manager.processBlock(stressLeft.data(), stressRight.data(),
+                         stressLeft.size());
+    bool stressSignal = false;
+    for (size_t frame = 0; frame < stressLeft.size(); ++frame) {
+        assert(std::isfinite(stressLeft[frame]));
+        assert(std::isfinite(stressRight[frame]));
+        stressSignal = stressSignal ||
+            std::abs(stressLeft[frame]) > 1e-8f ||
+            std::abs(stressRight[frame]) > 1e-8f;
+    }
+    assert(stressSignal);
+    manager.allNotesOff();
+    assert(manager.activeVoices() == 0);
+
     // Host-independent VST engine adapter: variable and oversized host blocks,
     // mono downmix, parameter updates, note dispatch and serialized state.
     PluginProcessor coldPluginEngine;
