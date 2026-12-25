@@ -326,7 +326,6 @@ int main() {
         reportTestStage("passed: synthetic resonance assertions");
     }
     reportTestStage("begin: WAV loader fixtures");
-    }
 
     // WAV reader: chunk padding, stereo downmix, recursive discovery, and
     // strict detection of truncated RIFF payloads.
