@@ -47,13 +47,34 @@ jobs:
         & $validator.FullName $bundle.FullName
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-    - name: Upload artifacts
+    - name: Stage distributable package
+      shell: pwsh
+      run: |
+        $stage = Join-Path $env:GITHUB_WORKSPACE "artifacts"
+        $licenses = Join-Path $stage "licenses"
+        $docs = Join-Path $stage "docs"
+        New-Item -ItemType Directory -Force -Path $stage, $licenses, $docs | Out-Null
+
+        $standalone = Get-ChildItem -Path build -File -Filter "SampleFreeSynth_Standalone.exe" -Recurse | Select-Object -First 1
+        if (-not $standalone) { throw "Standalone executable was not produced" }
+        Copy-Item -LiteralPath $standalone.FullName -Destination $stage
+
+        $bundle = Get-ChildItem -Path build -Directory -Filter "SampleFreeSynth.vst3" -Recurse | Select-Object -First 1
+        if (-not $bundle) { throw "VST3 bundle was not produced" }
+        Copy-Item -LiteralPath $bundle.FullName -Destination $stage -Recurse
+
+        Copy-Item -LiteralPath README.md, LICENSE -Destination $stage
+        Copy-Item -LiteralPath docs/BUILD.md, docs/VST3_NOTES.md, docs/DEVELOPMENT.md -Destination $docs
+        New-Item -ItemType Directory -Force -Path (Join-Path $stage "third_party") | Out-Null
+        Copy-Item -LiteralPath third_party/README.md -Destination (Join-Path $stage "third_party")
+        Copy-Item -LiteralPath third_party/dr_flac.h -Destination (Join-Path $licenses "dr_flac.h")
+        Copy-Item -LiteralPath third_party/STEINBERG-VST3-SDK-LICENSE.txt -Destination $licenses
+        "Commit: $env:GITHUB_SHA" | Set-Content -Path (Join-Path $stage "BUILD_INFO.txt")
+        "Configuration: ${{ matrix.config }}" | Add-Content -Path (Join-Path $stage "BUILD_INFO.txt")
+
+    - name: Upload distributable package
       uses: actions/upload-artifact@v4
       with:
-        name: SampleFreeSynth-${{ matrix.config }}
-        path: |
-          build/**/bin/**
-          build/**/lib/**
-          build/**/*.vst3/**
-          build/**/VST3/**
-        if-no-files-found: ignore
+        name: SampleFreeSynth-Windows-${{ matrix.config }}
+        path: artifacts/**
+        if-no-files-found: error
