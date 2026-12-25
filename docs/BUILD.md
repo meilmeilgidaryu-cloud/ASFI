@@ -3,22 +3,24 @@
 ## Requirements
 - Windows 10/11 x64
 - Visual Studio 2022 (MSVC)
-- CMake 3.24+
+- CMake 3.25+
 
 ## Configure & Build
 ```bash
 cmake --preset windows-msvc-release
-cmake --build --preset windows-msvc-release
+cmake --build --preset windows-msvc-release --config Release
 ```
 
 ## Output
 - `build/windows-msvc-release/bin/SampleFreeSynth_Standalone.exe`
+- `SampleFreeSynth_VST3.vst3` in the generated VST3 bundle output directory
 
 ## Notes on Dependencies
 - Core engines are self-contained (no external DSP libraries).
 - The standalone includes a native Win32 window, WinMM MIDI input, and an
   event-driven WASAPI shared-mode output backend. Physical device behavior must
   still be tested on the target Windows system.
-- The VST3 processor/controller and plugin packaging are not complete. A
-  host-loadable VST3 target will require a real plugin wrapper and the VST3 SDK
-  (or a framework such as JUCE).
+- The host-loadable VST3 processor/controller is built with the Steinberg VST3 SDK 3.8.1.
+  The SDK is fetched recursively at a pinned upstream commit (or can be supplied locally
+  with `-DSFS_VST3_SDK_ROOT=/path/to/vst3sdk`). The SDK is MIT-licensed; retain its license
+  and copyright notices when redistributing SDK code.
