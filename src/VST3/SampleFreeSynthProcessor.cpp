@@ -258,7 +258,7 @@ Steinberg::tresult PLUGIN_API SampleFreeSynthProcessor::process(
 Steinberg::tresult PLUGIN_API SampleFreeSynthProcessor::setState(
     Steinberg::IBStream* state) {
     if (!state) return Steinberg::kInvalidArgument;
-    Steinberg::IBStreamer streamer(state, Steinberg::kLittleEndian);
+    Steinberg::IBStreamer streamer(state, kLittleEndian);
     std::array<float, PluginProcessor::kNumParams> values{};
     for (float& value : values) {
         if (!streamer.readFloat(value))
