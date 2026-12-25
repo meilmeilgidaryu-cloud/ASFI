@@ -244,7 +244,7 @@ int main() {
     assert(profileV1Loaded->lowestMidiNote == 60);
     assert(std::abs(profileV1Loaded->sampleRateUsed - 44100.0f) < 1.0e-6f);
     assert(std::abs(profileV1Loaded->keys[0].fundamentalHz -
-                    legacyKey.fundamentalHz) < 1.0e-6f);
+                    p.keys[39].fundamentalHz) < 1.0e-6f);
     assert(!profileV1Loaded->hasMicProfiles);
     assert(profileV1Loaded->velocityTakes[0].empty());
     assert(profileV1Loaded->eventProfiles.empty());
