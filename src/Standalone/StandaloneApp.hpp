@@ -11,6 +11,7 @@
 #include "Core/Types.hpp"
 #include <thread>
 #include <chrono>
+#include <memory>
 
 #ifdef _WIN32
 #include "GUI/Win32Window.hpp"
@@ -19,11 +20,24 @@
 namespace sfs {
 
 class StandaloneApp {
-public:
-    bool initialize(bool createGui = true) {
-        profile_ = createDefaultPianoProfile();
+private:
+    struct MeasurementUiMessage {
+        float progress = 0.0f;
+        int keysCompleted = 0;
+        bool complete = false;
+        std::string status;
+    };
 
-        gui_.setCurrentProfileName(profile_.name);
+public:
+    ~StandaloneApp() { shutdown(); }
+
+    bool initialize(bool createGui = true) {
+        profileOwner_ = std::make_shared<InstrumentProfile>(createDefaultPianoProfile());
+        profileHistory_.push_back(profileOwner_);
+        publishedProfile_.store(profileOwner_.get(), std::memory_order_release);
+
+        gui_.setCurrentProfileName(profileOwner_->name);
+        lastUiProfile_ = profileOwner_.get();
         gui_.statusText = "Initialized";
         gui_.polyphonySetting = 128;
 
@@ -53,6 +67,7 @@ public:
         });
 
         auto cb = [this](float* left, float* right, size_t n) {
+            applyPendingProfile_();
             float peakL = 0.0f;
             float peakR = 0.0f;
 
@@ -92,7 +107,7 @@ public:
                     // before the audio callback thread is started.
                     const float rate = static_cast<float>(sampleRate);
                     voiceManager_.prepare(rate, 128);
-                    voiceManager_.setProfile(&profile_);
+                    voiceManager_.setProfile(profileOwner_.get());
                     voiceManager_.setMasterGain(0.35f);
                     reverb_.prepare(rate);
                     reverb_.setMix(0.18f);
@@ -144,14 +159,17 @@ public:
         auto adevs = audio_.enumerateDevices();
         if (!adevs.empty()) gui_.audioDeviceName = adevs[0].name;
 
-        measurement_.setProgressCallback([this](float prog, const std::string& status, int keys) {
-            gui_.measurement().progress = prog;
-            gui_.measurement().statusMessage = status;
-            gui_.measurement().keysCompleted = keys;
-            if (prog >= 1.0f) gui_.measurement().phase = MeasurementStudioState::Phase::Done;
-            else gui_.measurement().phase = MeasurementStudioState::Phase::Analyzing;
-            gui_.measurement().addLog(status);
-        });
+        measurement_.setProgressCallback(
+            [this](float progress, const std::string& status, int keys) {
+                MeasurementUiMessage message;
+                message.progress = progress;
+                message.keysCompleted = keys;
+                message.complete = progress >= 1.0f;
+                message.status = status;
+                // Measurement runs on one worker thread; the UI thread owns
+                // all MainComponent state and drains this queue.
+                measurementUiQueue_.tryPush(std::move(message));
+            });
 
 #ifdef _WIN32
         if (createGui) {
@@ -181,23 +199,54 @@ public:
     }
 
     void startMeasurementAsync(const std::string& path) {
-        if (measuring_) return;
-        measuring_ = true;
+        if (measuring_.exchange(true, std::memory_order_acq_rel))
+            return;
+        if (measurementThread_.joinable())
+            measurementThread_.join();
+
         gui_.measurement().libraryPath = path;
         gui_.measurement().phase = MeasurementStudioState::Phase::SelectingLibrary;
         gui_.measurement().statusMessage = "Starting measurement...";
         gui_.statusText = "Measuring...";
 
-        std::thread([this, path]() {
-            auto newProfile = measurement_.measureLibrary(path, "Measured – " + path);
-            profile_ = std::move(newProfile);
-            voiceManager_.setProfile(&profile_);
-            gui_.setCurrentProfileName(profile_.name);
-            gui_.statusText = "Measurement done – confidence " +
-                std::to_string(profile_.overallConfidence).substr(0, 4);
-            gui_.measurement().phase = MeasurementStudioState::Phase::Done;
-            measuring_ = false;
-        }).detach();
+        measurementThread_ = std::thread([this, path]() {
+            try {
+                auto measured = measurement_.measureLibrary(path, "Measured – " + path);
+                auto newProfile =
+                    std::make_shared<InstrumentProfile>(std::move(measured));
+                const std::string completedStatus =
+                    "Measurement done – confidence " +
+                    std::to_string(newProfile->overallConfidence).substr(0, 4);
+
+                // Keep every published profile alive: active voices and public
+                // profile() readers may still refer to an older generation.
+                profileHistory_.push_back(newProfile);
+                while (!profileQueue_.tryPush(std::move(newProfile)))
+                    std::this_thread::yield();
+
+                MeasurementUiMessage message;
+                message.progress = 1.0f;
+                message.keysCompleted = kNumKeys;
+                message.complete = true;
+                message.status = completedStatus;
+                while (!measurementUiQueue_.tryPush(std::move(message)))
+                    std::this_thread::yield();
+            } catch (const std::exception& error) {
+                MeasurementUiMessage message;
+                message.status = std::string("Measurement failed: ") + error.what();
+                message.complete = true;
+                message.progress = 0.0f;
+                while (!measurementUiQueue_.tryPush(std::move(message)))
+                    std::this_thread::yield();
+            } catch (...) {
+                MeasurementUiMessage message;
+                message.status = "Measurement failed with an unknown error.";
+                message.complete = true;
+                while (!measurementUiQueue_.tryPush(std::move(message)))
+                    std::this_thread::yield();
+            }
+            measuring_.store(false, std::memory_order_release);
+        });
     }
 
     void shutdown() {
@@ -206,6 +255,8 @@ public:
 #endif
         audio_.shutdown();
         midi_.shutdown();
+        if (measurementThread_.joinable())
+            measurementThread_.join();
     }
 
     int run() {
@@ -229,7 +280,12 @@ public:
     MidiHandler& midi() noexcept { return midi_; }
     WasapiDevice& audio() noexcept { return audio_; }
     MainComponent& gui() noexcept { return gui_; }
-    const InstrumentProfile& profile() const noexcept { return profile_; }
+    const InstrumentProfile& profile() const noexcept {
+        const auto* current = publishedProfile_.load(std::memory_order_acquire);
+        if (current) return *current;
+        static const InstrumentProfile emptyProfile{};
+        return emptyProfile;
+    }
 
     void processOfflineBlock(float* left, float* right, size_t n) {
         audio_.processOffline(left, right, n);
@@ -277,7 +333,22 @@ private:
         return 0;
     }
 
-    InstrumentProfile profile_;
+    std::shared_ptr<InstrumentProfile> profileOwner_; // audio-thread owned after start
+    std::vector<std::shared_ptr<InstrumentProfile>> profileHistory_; // pins all published profiles
+    std::atomic<const InstrumentProfile*> publishedProfile_{nullptr};
+    const InstrumentProfile* lastUiProfile_ = nullptr;
+    SpscQueue<std::shared_ptr<InstrumentProfile>, 4> profileQueue_;
+    SpscQueue<MeasurementUiMessage, 64> measurementUiQueue_;
+    std::thread measurementThread_;
+
+    void applyPendingProfile_() {
+        std::shared_ptr<InstrumentProfile> nextProfile;
+        while (profileQueue_.tryPop(nextProfile)) {
+            profileOwner_ = std::move(nextProfile);
+            voiceManager_.setProfile(profileOwner_.get());
+            publishedProfile_.store(profileOwner_.get(), std::memory_order_release);
+        }
+    }
 
     void applyRtMessage_(const RtMessage& msg) {
         switch (msg.type) {
@@ -341,6 +412,32 @@ private:
     }
 
     void updateGuiFromAudio_() {
+        // When no hardware stream is active, the UI thread is the sole
+        // consumer of profile handoff messages (the audio callback is absent).
+        if (!audio_.isHardwareActive())
+            applyPendingProfile_();
+
+        const auto* published = publishedProfile_.load(std::memory_order_acquire);
+        if (published && published != lastUiProfile_) {
+            gui_.setCurrentProfileName(published->name);
+            lastUiProfile_ = published;
+        }
+
+        MeasurementUiMessage measurementMessage;
+        while (measurementUiQueue_.tryPop(measurementMessage)) {
+            gui_.measurement().progress = measurementMessage.progress;
+            gui_.measurement().keysCompleted = measurementMessage.keysCompleted;
+            gui_.measurement().statusMessage = measurementMessage.status;
+            gui_.measurement().phase = measurementMessage.complete
+                ? (measurementMessage.progress >= 1.0f
+                    ? MeasurementStudioState::Phase::Done
+                    : MeasurementStudioState::Phase::Error)
+                : MeasurementStudioState::Phase::Analyzing;
+            gui_.measurement().addLog(measurementMessage.status);
+            if (measurementMessage.complete)
+                gui_.statusText = measurementMessage.status;
+        }
+
         gui_.updateOutputMeter(outputPeakLeft_.load(std::memory_order_relaxed),
                                outputPeakRight_.load(std::memory_order_relaxed));
         gui_.activeVoices = activeVoiceCount_.load(std::memory_order_relaxed);
