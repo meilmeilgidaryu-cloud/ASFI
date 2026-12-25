@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Core/Types.hpp"
+#include "Core/Math.hpp"
 #include "Core/InstrumentProfile.hpp"
 #include "Core/Simd.hpp"
 #include "Core/SimdAdvanced.hpp"
