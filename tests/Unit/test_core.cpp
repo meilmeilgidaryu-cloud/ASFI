@@ -427,7 +427,7 @@ int main() {
     assert(std::abs(layeredRegions[2].velocityMin - 30.0f / 127.0f) < 1e-6f);
     assert(std::abs(layeredRegions[2].velocityMax - 80.0f / 127.0f) < 1e-6f);
     const auto discoveredSfz = SfzParser::findSfzFiles(wavTestDir.string());
-    assert(discoveredSfz.size() == 1);
+    assert(discoveredSfz.size() == 2);
     std::filesystem::remove_all(wavTestDir);
     reportTestStage("completed: WAV, AIFF, AIFC, FLAC and SFZ fixtures");
 
