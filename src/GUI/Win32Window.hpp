@@ -9,6 +9,7 @@
 #include <windowsx.h>
 #include <objbase.h>
 #include <shlobj.h>
+#include <array>
 #include <string>
 #include <functional>
 #include <vector>
@@ -99,7 +100,16 @@ private:
         case WM_LBUTTONDOWN: if (self) self->onMouseDown(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)); return 0;
         case WM_LBUTTONUP: if (self) self->onMouseUp(); return 0;
         case WM_MOUSEMOVE: if (self) self->onMouseMove(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)); return 0;
-        case WM_DESTROY: PostQuitMessage(0); return 0;
+        case WM_KILLFOCUS:
+            if (self) self->releaseAllInputNotes_();
+            return 0;
+        case WM_ACTIVATEAPP:
+            if (self && !wParam) self->releaseAllInputNotes_();
+            return 0;
+        case WM_DESTROY:
+            if (self) self->releaseAllInputNotes_();
+            PostQuitMessage(0);
+            return 0;
         case WM_SIZE:
             if (self) { self->width_ = LOWORD(lParam); self->height_ = HIWORD(lParam); }
             return 0;
@@ -238,6 +248,12 @@ private:
         if (!component_) return;
         int note = keyToNote(vk);
         if (note >= 0) {
+            const size_t noteIndex = static_cast<size_t>(note);
+            // Windows sends repeated WM_KEYDOWN messages while a key is held.
+            // A musical key should emit one Note On until its matching Note Up.
+            if (keyboardHeldNotes_[noteIndex])
+                return;
+            keyboardHeldNotes_[noteIndex] = true;
             component_->noteOnVisual(note, 0.85f);
             if (noteOnCb_) noteOnCb_(note, 0.85f);
             requestRedraw();
@@ -275,10 +291,35 @@ private:
     void onKeyUp(int vk) {
         int note = keyToNote(vk);
         if (note >= 0) {
+            const size_t noteIndex = static_cast<size_t>(note);
+            if (!keyboardHeldNotes_[noteIndex])
+                return;
+            keyboardHeldNotes_[noteIndex] = false;
             component_->noteOffVisual(note);
             if (noteOffCb_) noteOffCb_(note);
             requestRedraw();
         }
+    }
+
+    void releaseAllInputNotes_() noexcept {
+        for (size_t note = 0; note < keyboardHeldNotes_.size(); ++note) {
+            if (!keyboardHeldNotes_[note])
+                continue;
+            keyboardHeldNotes_[note] = false;
+            if (component_)
+                component_->noteOffVisual(static_cast<int>(note));
+            if (noteOffCb_)
+                noteOffCb_(static_cast<int>(note));
+        }
+
+        if (pressedKey_ >= 0) {
+            if (component_)
+                component_->noteOffVisual(pressedKey_);
+            if (noteOffCb_)
+                noteOffCb_(pressedKey_);
+            pressedKey_ = -1;
+        }
+        requestRedraw();
     }
 
     void onMouseDown(int x, int y) {
@@ -442,6 +483,7 @@ private:
     RECT measureBtn_{}, openFolderBtn_{};
     int draggingParam_ = -1;
     int pressedKey_ = -1;
+    std::array<bool, 128> keyboardHeldNotes_{};
 };
 
 } // namespace sfs
