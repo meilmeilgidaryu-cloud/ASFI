@@ -61,10 +61,11 @@ public:
                 peakL = std::max(peakL, std::abs(left[i]));
                 peakR = std::max(peakR, std::abs(right[i]));
             }
-            gui_.updateOutputMeter(peakL, peakR);
-            gui_.activeVoices = static_cast<int>(voiceManager_.activeVoices());
-            gui_.cpuUsage = audio_.getCpuLoad();
-            gui_.updateCpuMeter(gui_.cpuUsage);
+            outputPeakLeft_.store(peakL, std::memory_order_relaxed);
+            outputPeakRight_.store(peakR, std::memory_order_relaxed);
+            activeVoiceCount_.store(static_cast<int>(voiceManager_.activeVoices()),
+                                     std::memory_order_relaxed);
+            audioCpuLoad_.store(audio_.getCpuLoad(), std::memory_order_relaxed);
         };
 
         AudioSettings settings;
@@ -192,7 +193,9 @@ public:
         if (hasGui_) {
             gui_.statusText = "Running – play keys / drag sliders / M to measure";
             while (window_.processMessages()) {
-                // Keep UI alive; real audio is on WASAPI thread
+                // Keep all GUI model writes on the UI thread. The audio thread
+                // publishes meters and note events through atomics/one SPSC queue.
+                updateGuiFromAudio_();
                 window_.requestRedraw();
                 Sleep(16);
             }
@@ -260,11 +263,11 @@ private:
         switch (msg.type) {
         case RtMessageType::NoteOn:
             voiceManager_.noteOn({msg.note, msg.value, 0.0f, 0});
-            gui_.noteOnVisual(msg.note, msg.value);
+            visualQueue_.tryPush(msg);
             break;
         case RtMessageType::NoteOff:
             voiceManager_.noteOff({msg.note, msg.value, 0});
-            gui_.noteOffVisual(msg.note);
+            visualQueue_.tryPush(msg);
             break;
         case RtMessageType::Sustain:
             voiceManager_.setSustainPedal(msg.value);
@@ -297,9 +300,30 @@ private:
         return uiQueue_.tryPush(msg);
     }
 
+    void updateGuiFromAudio_() {
+        gui_.updateOutputMeter(outputPeakLeft_.load(std::memory_order_relaxed),
+                               outputPeakRight_.load(std::memory_order_relaxed));
+        gui_.activeVoices = activeVoiceCount_.load(std::memory_order_relaxed);
+        gui_.cpuUsage = audioCpuLoad_.load(std::memory_order_relaxed);
+        gui_.updateCpuMeter(gui_.cpuUsage);
+
+        RtMessage visual;
+        while (visualQueue_.tryPop(visual)) {
+            if (visual.type == RtMessageType::NoteOn)
+                gui_.noteOnVisual(visual.note, visual.value);
+            else if (visual.type == RtMessageType::NoteOff)
+                gui_.noteOffVisual(visual.note);
+        }
+    }
+
     VoiceManager voiceManager_;
-    MidiSpscQueue midiQueue_;
-    MidiSpscQueue uiQueue_;
+    MidiSpscQueue midiQueue_;   // WinMM callback thread -> audio thread
+    MidiSpscQueue uiQueue_;     // UI/headless producer -> audio thread
+    MidiSpscQueue visualQueue_; // audio thread -> UI thread
+    std::atomic<float> outputPeakLeft_{0.0f};
+    std::atomic<float> outputPeakRight_{0.0f};
+    std::atomic<float> audioCpuLoad_{0.0f};
+    std::atomic<int> activeVoiceCount_{0};
     WasapiDevice audio_;
     MidiHandler midi_;
     FDNReverb reverb_;
