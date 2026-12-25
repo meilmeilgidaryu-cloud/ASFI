@@ -38,6 +38,7 @@ struct KontaktSampleRef {
     int midiNote = -1;
     float velocityMin = 0.0f;
     float velocityMax = 1.0f;
+    bool hasVelocityMapping = false;
     int roundRobin = 0;
     int groupId = 0;
     KontaktArticulation articulation = KontaktArticulation::Sustain;
@@ -241,12 +242,14 @@ private:
     static void detectVelocity(const std::string& lowerName, KontaktSampleRef& ref) {
         ref.velocityMin = 0.0f;
         ref.velocityMax = 1.0f;
+        ref.hasVelocityMapping = false;
 
         // vel / velocity / v + number
         {
             std::regex re(R"((?:velocity|velo|vel|v)[_\-]?(\d{1,3}))");
             std::smatch m;
             if (std::regex_search(lowerName, m, re)) {
+                ref.hasVelocityMapping = true;
                 int v = std::stoi(m[1].str());
                 if (v <= 16) {
                     // layer index
@@ -278,6 +281,7 @@ private:
         };
         for (const auto& d : dyns) {
             if (lowerName.find(d.tag) != std::string::npos) {
+                ref.hasVelocityMapping = true;
                 ref.velocityMin = d.lo;
                 ref.velocityMax = d.hi;
                 return;
@@ -289,6 +293,7 @@ private:
             std::regex re(R"(layer[_\-]?(\d{1,2}))");
             std::smatch m;
             if (std::regex_search(lowerName, m, re)) {
+                ref.hasVelocityMapping = true;
                 int v = std::stoi(m[1].str());
                 float step = 1.0f / 8.0f;
                 ref.velocityMin = (v - 1) * step;
