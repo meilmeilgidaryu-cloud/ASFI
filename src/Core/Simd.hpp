@@ -370,7 +370,13 @@ struct ResonatorSoA {
         ratio = std::max(0.1f, std::min(10.0f, ratio));
         const float invSampleRate = 1.0f / std::max(sampleRate_, 1.0f);
         for (size_t i = 0; i < count; ++i) {
-            const float w = kTwoPi * baseFreqHz[i] * ratio * invSampleRate;
+            const float frequency = baseFreqHz[i] * ratio;
+            if (frequency < 20.0f || frequency >= sampleRate_ * 0.49f) {
+                cosW[i] = 0.0f;
+                sinW[i] = 0.0f;
+                continue;
+            }
+            const float w = kTwoPi * frequency * invSampleRate;
             const float radius = std::exp(-decayRatePerSecond[i] * invSampleRate);
             cosW[i] = radius * std::cos(w);
             sinW[i] = radius * std::sin(w);
