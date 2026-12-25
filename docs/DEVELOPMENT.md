@@ -20,7 +20,7 @@
 
 1. **Physical Windows hardware validation:** test the WASAPI stream on real endpoints, including device removal/recovery, sample formats, underruns, shutdown, latency, and selected-device switching.
 2. **MIDI behavior:** verify pitch-bend range, multiple channels and controllers on real hardware, handle input-device disconnects, and add hardware-independent raw-message decoder tests.
-3. **Measurement correctness:** add WAV/AIFF test fixtures, parser/measurement edge cases, deterministic profile round-trips, and numerical reference tests.
+3. **Measurement correctness:** broaden WAV/AIFF/AIFC/FLAC fixture coverage, SFZ/Kontakt mapping edge cases, deterministic profile round-trips, and numerical reference tests.
 4. **Realtime safety:** audit allocations, locks, and unbounded operations in the audio callback. Current voice selection, mic blending, sympathetic-resonance updates, and parallel rendering still need a measured RT-safety pass.
 5. **Instrument UI and plugin host:** complete the standalone interaction layer, add a custom VST3 editor, and validate the processor/controller in Steinberg's VST3 validator and real DAWs.
 6. **Perceptual validation:** compare measured profiles and synthesized output across register, velocity, pedal, release, and microphone blends.
