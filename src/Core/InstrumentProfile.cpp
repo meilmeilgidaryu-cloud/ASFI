@@ -296,6 +296,7 @@ bool writeExtension(std::ostream& out, const InstrumentProfile& profile) {
                 !writePod(out, take.velocityMax) ||
                 !writePod(out, take.measuredVelocity) ||
                 !writePod(out, take.hasExplicitVelocityMapping) ||
+                !writePod(out, take.hasVelocityHint) ||
                 !writePod(out, take.takeIndex) ||
                 !writePod(out, take.roundRobinIndex) ||
                 !writePod(out, take.groupId) ||
@@ -320,9 +321,11 @@ bool writeExtension(std::ostream& out, const InstrumentProfile& profile) {
             !writePod(out, event.velocityMax) ||
             !writePod(out, event.measuredVelocity) ||
             !writePod(out, event.hasExplicitVelocityMapping) ||
+            !writePod(out, event.hasVelocityHint) ||
             !writePod(out, event.takeIndex) ||
             !writePod(out, event.roundRobinIndex) ||
             !writePod(out, event.groupId) ||
+            !writePod(out, static_cast<uint8_t>(event.microphone)) ||
             !writeString(out, event.sourcePath) ||
             !writeNoise(out, event.audioFeatures) ||
             !writePod(out, event.hasTonalFeatures))
@@ -395,6 +398,7 @@ bool readExtension(std::istream& in, InstrumentProfile& profile) {
                 !readPod(in, take.velocityMax) ||
                 !readPod(in, take.measuredVelocity) ||
                 !readPod(in, take.hasExplicitVelocityMapping) ||
+                !readPod(in, take.hasVelocityHint) ||
                 !readPod(in, take.takeIndex) ||
                 !readPod(in, take.roundRobinIndex) ||
                 !readPod(in, take.groupId) ||
@@ -417,6 +421,7 @@ bool readExtension(std::istream& in, InstrumentProfile& profile) {
     profile.eventProfiles.resize(eventCount);
     for (auto& event : profile.eventProfiles) {
         uint8_t type = 0;
+        uint8_t mic = 0;
         if (!readPod(in, type) ||
             type > static_cast<uint8_t>(SampleEventType::Unknown) ||
             !readPod(in, event.midiNote) ||
@@ -424,9 +429,11 @@ bool readExtension(std::istream& in, InstrumentProfile& profile) {
             !readPod(in, event.velocityMax) ||
             !readPod(in, event.measuredVelocity) ||
             !readPod(in, event.hasExplicitVelocityMapping) ||
+            !readPod(in, event.hasVelocityHint) ||
             !readPod(in, event.takeIndex) ||
             !readPod(in, event.roundRobinIndex) ||
             !readPod(in, event.groupId) ||
+            !readPod(in, mic) || mic >= kMaxMicSlots ||
             !readString(in, event.sourcePath) ||
             !readNoise(in, event.audioFeatures) ||
             !readPod(in, event.hasTonalFeatures))
@@ -434,6 +441,14 @@ bool readExtension(std::istream& in, InstrumentProfile& profile) {
         if (event.hasTonalFeatures &&
             !readKeyProfile(in, event.tonalFeatures))
             return false;
+        if (event.midiNote < -1 || event.midiNote > 127 ||
+            event.velocityMin > event.velocityMax ||
+            event.velocityMax > 127 ||
+            (event.hasExplicitVelocityMapping &&
+             (event.velocityMin < 1 || event.measuredVelocity < 1 ||
+              event.measuredVelocity > 127)))
+            return false;
+        event.microphone = static_cast<MicSlot>(mic);
         event.eventType = static_cast<SampleEventType>(type);
     }
 
