@@ -450,6 +450,26 @@ private:
 
     void drainMidiQueue() {
         RtMessage msg;
+        const bool midiOverflow =
+            midiQueueOverflowed_.exchange(false, std::memory_order_acq_rel);
+        const bool uiOverflow =
+            uiQueueOverflowed_.exchange(false, std::memory_order_acq_rel);
+
+        if (midiOverflow || uiOverflow) {
+            // A lost Note Off or sustain transition makes the held-note state
+            // unknowable. Drop pending commands and enter a safe all-sounds-off
+            // state instead of leaving a note hanging indefinitely.
+            while (midiQueue_.tryPop(msg)) {}
+            while (uiQueue_.tryPop(msg)) {}
+            voiceManager_.allNotesOff();
+            voiceManager_.setSustainPedal(0.0f);
+
+            RtMessage visualReset;
+            visualReset.type = RtMessageType::AllNotesOff;
+            visualQueue_.tryPush(visualReset);
+            return;
+        }
+
         while (midiQueue_.tryPop(msg))
             applyRtMessage_(msg);
         while (uiQueue_.tryPop(msg))
@@ -457,11 +477,17 @@ private:
     }
 
     bool pushMidi(const RtMessage& msg) noexcept {
-        return midiQueue_.tryPush(msg);
+        if (midiQueue_.tryPush(msg))
+            return true;
+        midiQueueOverflowed_.store(true, std::memory_order_release);
+        return false;
     }
 
     bool pushUiMessage(const RtMessage& msg) noexcept {
-        return uiQueue_.tryPush(msg);
+        if (uiQueue_.tryPush(msg))
+            return true;
+        uiQueueOverflowed_.store(true, std::memory_order_release);
+        return false;
     }
 
     void updateGuiFromAudio_() {
@@ -503,6 +529,8 @@ private:
                 gui_.noteOnVisual(visual.note, visual.value);
             else if (visual.type == RtMessageType::NoteOff)
                 gui_.noteOffVisual(visual.note);
+            else if (visual.type == RtMessageType::AllNotesOff)
+                gui_.allNotesOffVisual();
         }
     }
 
@@ -510,6 +538,8 @@ private:
     MidiSpscQueue midiQueue_;   // WinMM callback thread -> audio thread
     MidiSpscQueue uiQueue_;     // UI/headless producer -> audio thread
     MidiSpscQueue visualQueue_; // audio thread -> UI thread
+    std::atomic<bool> midiQueueOverflowed_{false};
+    std::atomic<bool> uiQueueOverflowed_{false};
     std::atomic<float> outputPeakLeft_{0.0f};
     std::atomic<float> outputPeakRight_{0.0f};
     std::atomic<float> audioCpuLoad_{0.0f};
