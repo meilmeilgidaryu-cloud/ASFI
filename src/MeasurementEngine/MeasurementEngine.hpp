@@ -424,7 +424,9 @@ public:
                     j.groupId = ref.groupId;
                     j.takeId = !ref.takeId.empty() ? ref.takeId : ref.rawName;
                     j.micName = !ref.micName.empty()
-                        ? ref.micName : micSlotName(slot);
+                        ? ref.micName
+                        : (!ref.micType.empty() ? ref.micType
+                                                : micSlotName(slot));
                     j.explicitMicDelayMs = ref.explicitMicDelayMs;
                     j.velocityCenter = 0.5f *
                         static_cast<float>(j.midiVelocityMin + j.midiVelocityMax) /
@@ -677,8 +679,10 @@ public:
                         ++responseGroupCount;
                     }
                 } else if (targetSample.slot ==
-                           static_cast<int>(MicSlot::Close)) {
-                    // The reference channel is defined as 0 dB relative.
+                               static_cast<int>(MicSlot::Close) &&
+                           group.size() > 1) {
+                    // The reference channel is defined as 0 dB relative only
+                    // when another microphone from the same take exists.
                     ++responseGroupCount;
                 }
             }
