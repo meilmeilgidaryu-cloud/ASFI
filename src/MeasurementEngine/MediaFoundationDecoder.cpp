@@ -110,7 +110,7 @@ WavData loadMediaFoundationAudio(const std::string& path) {
         audio.error = "Media Foundation fallback is not initialized by the host application";
         return audio;
     }
-    const ComApartment apartment();
+    const ComApartment apartment;
     if (!apartment.usable()) {
         audio.error = hresultText("COM initialization", apartment.result());
         return audio;
