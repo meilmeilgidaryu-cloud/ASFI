@@ -70,8 +70,11 @@ public:
     void setMaxVoices(size_t n) noexcept {
         const size_t requested = std::max<size_t>(1, std::min(n, kMaxPolyphony));
         if (requested < maxVoices_ && voices_) {
-            for (size_t i = requested; i < maxVoices_; ++i)
+            for (size_t i = requested; i < maxVoices_; ++i) {
                 voices_[i].forceOff();
+                sustainHeldVoices_[i] = false;
+                sustainReleaseVelocity_[i] = 0.5f;
+            }
         }
         // All slots were prepared during prepare(), so this is allocation-free.
         maxVoices_ = requested;
@@ -88,17 +91,14 @@ public:
         // pedal crosses the release threshold. Do not release a key that has
         // since been physically pressed again.
         if (wasDown && sustainPedal_ < 0.1f) {
-            for (size_t note = 0; note < sustainedNotes_.size(); ++note) {
-                if (!sustainedNotes_[note])
+            // Track sustain per voice rather than per MIDI note. This keeps
+            // overlapping/re-triggered notes of the same pitch independent.
+            for (size_t voice = 0; voice < maxVoices_; ++voice) {
+                if (!sustainHeldVoices_[voice])
                     continue;
-                if (!heldNotes_[note]) {
-                    for (size_t voice = 0; voice < maxVoices_; ++voice) {
-                        if (voices_[voice].isActive() &&
-                            voices_[voice].midiNote() == static_cast<int>(note))
-                            voices_[voice].noteOff();
-                    }
-                }
-                sustainedNotes_[note] = false;
+                if (voices_[voice].isActive())
+                    voices_[voice].noteOff(sustainReleaseVelocity_[voice]);
+                sustainHeldVoices_[voice] = false;
             }
         }
 
@@ -156,6 +156,8 @@ public:
         if (idx == size_t(-1)) return;
 
         blendedKeyInto_(ev.midiNote, voiceKeys_[idx]);
+        sustainHeldVoices_[idx] = false;
+        sustainReleaseVelocity_[idx] = 0.5f;
         voices_[idx].setPitchBend(pitchBendSemitones_);
         voices_[idx].setBrightness(brightness_);
         voices_[idx].noteOn(ev, voiceKeys_[idx], profile_->soundboardModes, masterGain_);
@@ -169,14 +171,16 @@ public:
         if (ev.midiNote >= 0 && ev.midiNote < static_cast<int>(heldNotes_.size()))
             heldNotes_[static_cast<size_t>(ev.midiNote)] = false;
         const bool sustainActive = sustainPedal_ >= 0.1f;
-        if (sustainActive && ev.midiNote >= 0 &&
-            ev.midiNote < static_cast<int>(sustainedNotes_.size()))
-            sustainedNotes_[static_cast<size_t>(ev.midiNote)] = true;
-
         for (size_t i = 0; i < maxVoices_; ++i) {
-            if (voices_[i].isActive() && voices_[i].midiNote() == ev.midiNote &&
-                !sustainActive)
+            if (!voices_[i].isActive() || voices_[i].midiNote() != ev.midiNote)
+                continue;
+            if (sustainActive) {
+                sustainHeldVoices_[i] = true;
+                sustainReleaseVelocity_[i] = clamp(ev.releaseVelocity, 0.0f, 1.0f);
+            } else {
+                sustainHeldVoices_[i] = false;
                 voices_[i].noteOff(ev.releaseVelocity);
+            }
         }
         updateSympatheticFromProfile();
     }
@@ -185,7 +189,8 @@ public:
         for (size_t i = 0; i < maxVoices_; ++i)
             if (voices_[i].isActive()) voices_[i].forceOff();
         heldNotes_.fill(false);
-        sustainedNotes_.fill(false);
+        sustainHeldVoices_.fill(false);
+        sustainReleaseVelocity_.fill(0.5f);
         activeCount_ = 0;
         sympathetic_.reset();
     }
@@ -410,7 +415,8 @@ private:
     const InstrumentProfile* profile_ = nullptr;
     MicBlendSettings micBlend_{};
     std::array<bool, 128> heldNotes_{};
-    std::array<bool, 128> sustainedNotes_{};
+    std::array<bool, kMaxPolyphony> sustainHeldVoices_{};
+    std::array<float, kMaxPolyphony> sustainReleaseVelocity_{};
     std::vector<float> sympatheticFrequencies_;
     float sampleRate_ = 48000.0f;
     size_t maxVoices_ = kDefaultPolyphony;
