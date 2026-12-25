@@ -33,12 +33,18 @@ struct ParallelRenderConfig {
     size_t maxWorkers = 0;              // 0 = hardware_concurrency - 1
     bool   usePrefetchMix = true;
     bool   useParallelReduce = true;    // tree-reduce worker buffers
+    bool   useParallel = true;          // false keeps only the allocation-free serial path
 };
 
 class ParallelVoiceRenderer {
 public:
     explicit ParallelVoiceRenderer(ParallelRenderConfig cfg = {})
         : cfg_(cfg) {
+        // Some realtime clients intentionally use only the serial renderer.
+        // Do not create idle worker threads for those instances.
+        if (!cfg_.useParallel)
+            return;
+
         size_t n = cfg_.maxWorkers;
         if (n == 0) {
             n = std::thread::hardware_concurrency();
