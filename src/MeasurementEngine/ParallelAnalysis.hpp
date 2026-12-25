@@ -77,7 +77,8 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
                             KeyProfile key;
                             key.fundamentalHz = analysis.fundamentalHz;
                             key.inharmonicityB = analysis.inharmonicityB;
-                            key.partials = std::move(analysis.partials);
+                            key.partials = analysis.partials;
+                            key.bodyModes = analysis.bodyModes;
                             key.decay = analysis.decay;
                             key.residual = analysis.residual;
                             key.attackTime = analysis.attackTime;
@@ -121,6 +122,7 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
                             take.bandDecayRates = analysis.bandDecayRates;
                             take.spectralBandEnergy = analysis.spectralBandEnergy;
                             take.partials = result.key.partials;
+                            take.bodyModes = analysis.bodyModes;
                             take.decay = analysis.decay;
                             take.residual = analysis.residual;
                             take.confidence = analysis.confidence;
