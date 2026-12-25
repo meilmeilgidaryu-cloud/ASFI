@@ -437,7 +437,9 @@ public:
         const float logRange = std::log(maxHz / minHz);
         double centroidSum = 0.0;
         double magnitudeSum = 0.0;
-        for (const auto& frame : spectrum) {
+        std::vector<std::array<double, 8>> frameBandEnergy(spectrum.size());
+        for (size_t frameIndex = 0; frameIndex < spectrum.size(); ++frameIndex) {
+            const auto& frame = spectrum[frameIndex];
             for (size_t bin = 0; bin < std::min(frame.size(), frequencies.size()); ++bin) {
                 const float hz = frequencies[bin];
                 const float magnitude = frame[bin];
@@ -446,13 +448,54 @@ public:
                 const float normalized = std::log(hz / minHz) / logRange;
                 const size_t band = std::min<size_t>(
                     7, static_cast<size_t>(std::max(0.0f, normalized) * 8.0f));
-                event.bandEnergy[band] += magnitude * magnitude;
+                const double energy = static_cast<double>(magnitude) * magnitude;
+                event.bandEnergy[band] += static_cast<float>(energy);
+                frameBandEnergy[frameIndex][band] += energy;
                 centroidSum += hz * magnitude;
                 magnitudeSum += magnitude;
             }
         }
+        if (!spectrum.empty()) {
+            const float inverseFrames = 1.0f /
+                static_cast<float>(spectrum.size());
+            for (float& energy : event.bandEnergy)
+                energy *= inverseFrames;
+        }
         event.spectralCentroidHz = magnitudeSum > 1.0e-12
             ? static_cast<float>(centroidSum / magnitudeSum) : 0.0f;
+
+        // Event-specific frequency-dependent tails complement the broadband
+        // envelope slope above. Short recordings retain valid energy estimates
+        // but leave per-band decay unmeasured.
+        if (spectrum.size() >= 4) {
+            const size_t earlyEnd = std::clamp(
+                spectrum.size() / 4, size_t{1}, spectrum.size() - 2);
+            const size_t lateStart = std::clamp(
+                spectrum.size() * 3 / 4, earlyEnd + 1, spectrum.size() - 1);
+            const double interval = static_cast<double>(
+                lateStart - earlyEnd) * std::max<size_t>(1, cqt.frameHop()) /
+                sampleRate;
+            if (interval > 1.0e-5) {
+                for (size_t band = 0; band < event.bandDecayRates.size(); ++band) {
+                    double earlyEnergy = 0.0;
+                    double lateEnergy = 0.0;
+                    for (size_t frame = 0; frame < earlyEnd; ++frame)
+                        earlyEnergy += frameBandEnergy[frame][band];
+                    for (size_t frame = lateStart; frame < spectrum.size(); ++frame)
+                        lateEnergy += frameBandEnergy[frame][band];
+                    const double earlyRms = std::sqrt(
+                        earlyEnergy / std::max<size_t>(1, earlyEnd));
+                    const size_t lateFrames = spectrum.size() - lateStart;
+                    const double lateRms = std::sqrt(
+                        lateEnergy / std::max<size_t>(1, lateFrames));
+                    const double ratio = std::max(1.0e-8, lateRms) /
+                                         std::max(1.0e-8, earlyRms);
+                    event.bandDecayRates[band] = clamp(
+                        static_cast<float>(-std::log(ratio) / interval),
+                        0.0f, 120.0f);
+                }
+            }
+        }
         event.measured = true;
         return event;
     }
