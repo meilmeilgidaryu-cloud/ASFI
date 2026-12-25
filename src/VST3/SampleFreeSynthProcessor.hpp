@@ -1,0 +1,53 @@
+#pragma once
+
+#include "PluginCIDs.hpp"
+#include "PluginProcessor.hpp"
+#include "public.sdk/source/vst/vstaudioeffect.h"
+#include "pluginterfaces/vst/ivstparameterchanges.h"
+#include "pluginterfaces/vst/ivstevents.h"
+
+namespace sfs::vst3 {
+
+class SampleFreeSynthProcessor final : public Steinberg::Vst::AudioEffect {
+public:
+    SampleFreeSynthProcessor();
+    ~SampleFreeSynthProcessor() SMTG_OVERRIDE = default;
+
+    static Steinberg::FUnknown* createInstance(void*) {
+        return static_cast<Steinberg::Vst::IAudioProcessor*>(
+            new SampleFreeSynthProcessor());
+    }
+
+    Steinberg::tresult PLUGIN_API initialize(Steinberg::FUnknown* context) SMTG_OVERRIDE;
+    Steinberg::tresult PLUGIN_API terminate() SMTG_OVERRIDE;
+    Steinberg::tresult PLUGIN_API setActive(Steinberg::TBool state) SMTG_OVERRIDE;
+    Steinberg::tresult PLUGIN_API setupProcessing(
+        Steinberg::Vst::ProcessSetup& setup) SMTG_OVERRIDE;
+    Steinberg::tresult PLUGIN_API canProcessSampleSize(
+        Steinberg::int32 symbolicSampleSize) SMTG_OVERRIDE;
+    Steinberg::tresult PLUGIN_API process(
+        Steinberg::Vst::ProcessData& data) SMTG_OVERRIDE;
+    Steinberg::tresult PLUGIN_API setState(Steinberg::IBStream* state) SMTG_OVERRIDE;
+    Steinberg::tresult PLUGIN_API getState(Steinberg::IBStream* state) SMTG_OVERRIDE;
+
+private:
+    struct ParameterCursor {
+        Steinberg::Vst::IParamValueQueue* queue = nullptr;
+        Steinberg::int32 pointCount = 0;
+        Steinberg::int32 pointIndex = 0;
+        Steinberg::int32 sampleOffset = 0;
+        Steinberg::Vst::ParamValue value = 0.0;
+        bool valid = false;
+    };
+
+    static bool advanceParameter(ParameterCursor& cursor) noexcept;
+    static void applyEvent(SampleFreeSynthProcessor& self,
+                           const Steinberg::Vst::Event& event) noexcept;
+    void renderRange(Steinberg::Vst::ProcessData& data,
+                     Steinberg::int32 start,
+                     Steinberg::int32 frames) noexcept;
+
+    PluginProcessor engine_;
+};
+
+} // namespace sfs::vst3
