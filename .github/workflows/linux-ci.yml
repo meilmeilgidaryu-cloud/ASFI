@@ -1,5 +1,9 @@
 name: Linux CI
 
+concurrency:
+  group: asfi-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   push:
     branches: [ main, master, develop ]
