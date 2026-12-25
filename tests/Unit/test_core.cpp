@@ -78,6 +78,33 @@ int main() {
     assert(receivedCc == 1);
     assert(std::abs(receivedBend - 1.25f) < 1e-6f);
 
+    // A not-yet-prepared engine accepts control messages without touching
+    // unallocated voice state and produces deterministic silence.
+    VoiceManager coldManager;
+    coldManager.setSustainPedal(1.0f);
+    coldManager.setSustainPedal(0.0f);
+    coldManager.setPitchBend(1.0f);
+    coldManager.setBrightness(0.7f);
+    coldManager.setResonanceScale(0.8f);
+    coldManager.setHammerNoiseGain(0.9f);
+    coldManager.setMechanicalNoiseGain(0.6f);
+    coldManager.setStereoWidth(0.5f);
+    coldManager.setAttackScale(1.5f);
+    coldManager.noteOff(NoteOffEvent{});
+    coldManager.allNotesOff();
+    std::array<float, 16> coldLeft, coldRight;
+    coldLeft.fill(1.0f);
+    coldRight.fill(-1.0f);
+    coldManager.processBlock(coldLeft.data(), coldRight.data(), coldLeft.size());
+    for (float sample : coldLeft) assert(sample == 0.0f);
+    for (float sample : coldRight) assert(sample == 0.0f);
+
+    // A serial-only renderer must not create an unused background thread pool.
+    ParallelRenderConfig serialConfig;
+    serialConfig.useParallel = false;
+    ParallelVoiceRenderer serialRenderer(serialConfig);
+    assert(serialRenderer.workerCount() == 0);
+
     // SPSC queue FIFO, full, and empty conditions.
     SpscQueue<RtMessage, 4> queue;
     for (int i = 0; i < 3; ++i) {
