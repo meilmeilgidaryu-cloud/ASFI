@@ -25,8 +25,22 @@ public:
         stop_ = false;
         remaining_ = 0;
         workers_.reserve(numWorkers);
-        for (size_t i = 0; i < numWorkers; ++i) {
-            workers_.emplace_back([this] { workerLoop(); });
+        try {
+            for (size_t i = 0; i < numWorkers; ++i)
+                workers_.emplace_back([this] { workerLoop(); });
+        } catch (...) {
+            // A partially constructed std::thread vector cannot be destroyed
+            // while it still contains joinable threads. Stop and join every
+            // worker already created before propagating the creation failure.
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                stop_.store(true, std::memory_order_release);
+            }
+            cv_.notify_all();
+            for (auto& worker : workers_)
+                if (worker.joinable())
+                    worker.join();
+            throw;
         }
     }
 
