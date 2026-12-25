@@ -363,63 +363,96 @@ private:
         ref.velocityRangeKnown = false;
         ref.velocityMin = 0.0f;
         ref.velocityMax = 1.0f;
+        ref.midiVelocityMin = 1;
+        ref.midiVelocityMax = 127;
 
-        // vel / velocity / v + number
+        // An explicit SFZ-like filename range is authoritative:
+        // vel_1-32, velocity01_032, or velo-40-72.
         {
-            std::regex re(R"((?:velocity|velo|vel|v)[_\-]?(\d{1,3}))");
-            std::smatch m;
-            if (std::regex_search(lowerName, m, re)) {
-                int v = std::stoi(m[1].str());
-                if (v > 0 && v <= 127)
+            static const std::regex rangeRegex(
+                R"((?:velocity|velo|vel)[_\-]?(\d{1,3})[_\-](\d{1,3}))");
+            std::smatch match;
+            if (std::regex_search(lowerName, match, rangeRegex)) {
+                const int low = std::stoi(match[1].str());
+                const int high = std::stoi(match[2].str());
+                if (low >= 1 && high >= low && high <= 127) {
+                    ref.midiVelocityMin = low;
+                    ref.midiVelocityMax = high;
+                    ref.velocityMin = low / 127.0f;
+                    ref.velocityMax = high / 127.0f;
                     ref.velocityRangeKnown = true;
-                if (v <= 16) {
-                    // layer index
-                    int layers = 8;
-                    float step = 1.0f / layers;
-                    int layer = std::min(v, layers);
+                    return;
+                }
+            }
+        }
+
+        // A numbered vel/velocity tag is an exact recorded MIDI velocity.
+        // Keep it as one bucket; do not widen it to a guessed neighboring range.
+        {
+            static const std::regex exactRegex(
+                R"((?:velocity|velo|vel)[_\-]?(\d{1,3})(?:[^0-9]|$))");
+            std::smatch match;
+            if (std::regex_search(lowerName, match, exactRegex)) {
+                const int velocity = std::stoi(match[1].str());
+                if (velocity >= 1 && velocity <= 127) {
+                    ref.midiVelocityMin = velocity;
+                    ref.midiVelocityMax = velocity;
+                    ref.velocityMin = velocity / 127.0f;
+                    ref.velocityMax = ref.velocityMin;
+                    ref.velocityRangeKnown = true;
+                    return;
+                }
+            }
+        }
+
+        // Legacy vNN and layer_NN labels are retained as descriptive sample
+        // hints only. Their actual MIDI bounds depend on the library mapping,
+        // so they must not be advertised as measured 1..127 coverage.
+        {
+            static const std::regex layerRegex(
+                R"((?:^|[^a-z])v[_\-]?(\d{1,2})(?:[^0-9]|$))");
+            std::smatch match;
+            if (std::regex_search(lowerName, match, layerRegex)) {
+                const int layer = std::stoi(match[1].str());
+                if (layer >= 1 && layer <= 16) {
+                    constexpr int layerCount = 8;
+                    const float step = 1.0f / layerCount;
+                    const int bounded = std::min(layer, layerCount);
+                    ref.velocityMin = (bounded - 1) * step;
+                    ref.velocityMax = bounded * step;
+                }
+            }
+        }
+
+        struct DynamicRange { const char* tag; float low; float high; };
+        static constexpr DynamicRange dynamics[] = {
+            {"pppp", 0.00f, 0.10f}, {"ppp", 0.00f, 0.18f},
+            {"pp", 0.08f, 0.28f}, {"mp", 0.30f, 0.55f},
+            {"mf", 0.45f, 0.70f}, {"fff", 0.85f, 1.00f},
+            {"ff", 0.75f, 0.95f}, {"f", 0.60f, 0.85f},
+            {"p", 0.15f, 0.40f}, {"softest", 0.00f, 0.12f},
+            {"soft", 0.00f, 0.30f}, {"medium", 0.35f, 0.65f},
+            {"med", 0.35f, 0.65f}, {"hard", 0.70f, 1.00f},
+            {"loud", 0.70f, 1.00f}
+        };
+        for (const auto& dynamic : dynamics) {
+            if (lowerName.find(dynamic.tag) != std::string::npos) {
+                ref.velocityMin = dynamic.low;
+                ref.velocityMax = dynamic.high;
+                return;
+            }
+        }
+
+        {
+            static const std::regex layerRegex(R"(layer[_\-]?(\d{1,2}))");
+            std::smatch match;
+            if (std::regex_search(lowerName, match, layerRegex)) {
+                const int layer = std::stoi(match[1].str());
+                constexpr float step = 1.0f / 8.0f;
+                if (layer >= 1 && layer <= 8) {
                     ref.velocityMin = (layer - 1) * step;
                     ref.velocityMax = layer * step;
-                } else {
-                    float n = clamp(v / 127.0f, 0.0f, 1.0f);
-                    ref.velocityMin = std::max(0.0f, n - 0.07f);
-                    ref.velocityMax = std::min(1.0f, n + 0.07f);
                 }
-                return;
-            }
-        }
-
-        // Dynamic text (order matters – longer first)
-        struct Dyn { const char* tag; float lo; float hi; };
-        static const Dyn dyns[] = {
-            {"pppp", 0.00f, 0.10f}, {"pppp", 0.00f, 0.10f},
-            {"ppp",  0.00f, 0.18f}, {"pp",   0.08f, 0.28f},
-            {"p",    0.15f, 0.40f}, {"mp",   0.30f, 0.55f},
-            {"mf",   0.45f, 0.70f}, {"f",    0.60f, 0.85f},
-            {"ff",   0.75f, 0.95f}, {"fff",  0.85f, 1.00f},
-            {"softest", 0.00f, 0.12f}, {"soft", 0.00f, 0.30f},
-            {"med",  0.35f, 0.65f}, {"medium", 0.35f, 0.65f},
-            {"hard", 0.70f, 1.00f}, {"loud", 0.70f, 1.00f},
-        };
-        for (const auto& d : dyns) {
-            if (lowerName.find(d.tag) != std::string::npos) {
-                ref.velocityRangeKnown = true;
-                ref.velocityMin = d.lo;
-                ref.velocityMax = d.hi;
-                return;
-            }
-        }
-
-        // layer_01 style
-        {
-            std::regex re(R"(layer[_\-]?(\d{1,2}))");
-            std::smatch m;
-            if (std::regex_search(lowerName, m, re)) {
-                int v = std::stoi(m[1].str());
-                if (v > 0 && v <= 127)
-                    ref.velocityRangeKnown = true;
-                float step = 1.0f / 8.0f;
-                ref.velocityMin = (v - 1) * step;
-                ref.velocityMax = v * step;
             }
         }
     }
