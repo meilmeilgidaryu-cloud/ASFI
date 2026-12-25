@@ -134,9 +134,9 @@ public:
         const auto pathKey = [](const std::string& value) {
             std::error_code error;
             auto normalized = std::filesystem::weakly_canonical(
-                std::filesystem::path(value), error);
+                std::filesystem::u8path(value), error);
             if (error)
-                normalized = std::filesystem::path(value).lexically_normal();
+                normalized = std::filesystem::u8path(value).lexically_normal();
             std::string key = normalized.generic_string();
             for (char& ch : key) {
                 if (ch == '\\')
