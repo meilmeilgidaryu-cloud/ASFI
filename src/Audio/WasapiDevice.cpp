@@ -351,6 +351,12 @@ void WasapiDevice::audioThreadFunc() {
     std::vector<float> left(capacity, 0.0f);
     std::vector<float> right(capacity, 0.0f);
     HANDLE events[2] = {stopEvent_, bufferEvent_};
+    const auto markDeviceUnavailable = [this]() noexcept {
+        hardwareActive_.store(false, std::memory_order_release);
+        running_.store(false, std::memory_order_release);
+        if (stopEvent_)
+            SetEvent(stopEvent_);
+    };
 
     while (running_.load(std::memory_order_acquire)) {
         const DWORD waitResult = WaitForMultipleObjects(2, events, FALSE, INFINITE);
@@ -366,13 +372,19 @@ void WasapiDevice::audioThreadFunc() {
             continue;
         }
 
-        if (!client_ || !renderClient_ || !mixFormat_)
+        if (!client_ || !renderClient_ || !mixFormat_) {
+            markDeviceUnavailable();
             break;
+        }
 
         UINT32 padding = 0;
         HRESULT hr = client_->GetCurrentPadding(&padding);
-        if (FAILED(hr) || padding > bufferFrameCount_)
-            continue;
+        if (FAILED(hr) || padding > bufferFrameCount_) {
+            // Device invalidation/service shutdown must switch the app into
+            // offline mode instead of silently spinning forever.
+            markDeviceUnavailable();
+            break;
+        }
 
         const UINT32 framesAvailable = bufferFrameCount_ - padding;
         if (framesAvailable == 0 || framesAvailable > capacity)
@@ -380,8 +392,10 @@ void WasapiDevice::audioThreadFunc() {
 
         BYTE* data = nullptr;
         hr = renderClient_->GetBuffer(framesAvailable, &data);
-        if (FAILED(hr) || !data)
-            continue;
+        if (FAILED(hr) || !data) {
+            markDeviceUnavailable();
+            break;
+        }
 
         const auto begin = std::chrono::steady_clock::now();
         std::fill_n(left.data(), framesAvailable, 0.0f);
@@ -469,7 +483,11 @@ void WasapiDevice::audioThreadFunc() {
                         static_cast<size_t>(framesAvailable) * format->nBlockAlign);
         }
 
-        renderClient_->ReleaseBuffer(framesAvailable, 0);
+        hr = renderClient_->ReleaseBuffer(framesAvailable, 0);
+        if (FAILED(hr)) {
+            markDeviceUnavailable();
+            break;
+        }
     }
 
     if (mmcssHandle)
