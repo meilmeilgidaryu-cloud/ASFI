@@ -378,6 +378,22 @@ int main() {
     for (const auto& job : rejectedJobs)
         assert(!job.ok);
 
+    // A progress callback is advisory: if client/UI notification throws,
+    // analysis must still finish, join every worker, and return its results.
+    ThreadPool throwingProgressPool(2);
+    bool throwingProgressCallbackCalled = false;
+    const auto resultsAfterProgressFailure = runParallelAnalysis(
+        progressJobs, throwingProgressPool, nullptr,
+        [&](float, const std::string&) {
+            throwingProgressCallbackCalled = true;
+            throw std::runtime_error("simulated UI progress failure");
+        });
+    assert(throwingProgressCallbackCalled);
+    assert(resultsAfterProgressFailure.size() == progressJobs.size());
+    assert(throwingProgressPool.failedJobs() == 0);
+    for (const auto& job : resultsAfterProgressFailure)
+        assert(!job.ok);
+
     std::array<float, 2048> silentSamples{};
     const auto silentAnalysis =
         AnalysisPipeline::analyze(silentSamples.data(), silentSamples.size(),

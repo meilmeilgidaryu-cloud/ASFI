@@ -112,7 +112,9 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
     const auto notifyProgress = [&](size_t completed) noexcept {
         if (!progress) return;
         try {
-            notifyProgress(completed);
+            progress(static_cast<float>(completed) / static_cast<float>(total),
+                     "Parallel analyze " + std::to_string(completed) +
+                         "/" + std::to_string(total));
         } catch (...) {
             // Progress is advisory; analysis results remain authoritative.
         }
@@ -124,9 +126,7 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
         const auto now = std::chrono::steady_clock::now();
         if (progress && completed > lastReported &&
             now - lastReportTime >= std::chrono::milliseconds(100)) {
-            progress(static_cast<float>(completed) / static_cast<float>(total),
-                     "Parallel analyze " + std::to_string(completed) +
-                         "/" + std::to_string(total));
+            notifyProgress(completed);
             lastReported = completed;
             lastReportTime = now;
         }
