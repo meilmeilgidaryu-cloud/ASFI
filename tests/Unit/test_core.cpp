@@ -101,6 +101,8 @@ int main() {
     on.velocity = 0.8f;
     manager.noteOn(on);
     assert(manager.activeVoices() == 1);
+    manager.setPitchBend(-1.0f); // active voice retunes in place
+    manager.setPitchBend(0.0f);
 
     std::array<float, VoiceManager::kMaxBlock> left{};
     std::array<float, VoiceManager::kMaxBlock> right{};
