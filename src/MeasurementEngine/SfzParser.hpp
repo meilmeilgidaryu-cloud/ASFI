@@ -97,6 +97,10 @@ public:
 
             if (key == "default_path") {
                 defaultPath = val;
+                if (defaultPath.size() >= 2 &&
+                    ((defaultPath.front() == '"' && defaultPath.back() == '"') ||
+                     (defaultPath.front() == '\'' && defaultPath.back() == '\''))
+                    defaultPath = defaultPath.substr(1, defaultPath.size() - 2);
                 for (char& ch : defaultPath)
                     if (ch == '\\') ch = '/';
             } else if (key == "sample") {
