@@ -145,23 +145,8 @@ void SampleFreeSynthEditorView::removedFromParent() {
     destroyChildWindow();
 }
 
-ATOM SampleFreeSynthEditorView::registerWindowClass() {
-    static ATOM registered = []() -> ATOM {
-        WNDCLASSEXW wc{};
-        wc.cbSize = sizeof(wc);
-        wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
-        wc.lpfnWndProc = WndProc;
-        wc.hInstance = GetModuleHandleW(nullptr);
-        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-        wc.hbrBackground = nullptr;
-        wc.lpszClassName = L"ASFI_VST3_Native_Editor";
-        return RegisterClassExW(&wc);
-    }();
-    return registered;
-}
-
 void SampleFreeSynthEditorView::createChildWindow() {
-    if (hwnd_ || !systemWindow || !registerWindowClass())
+    if (hwnd_ || !systemWindow)
         return;
 
     HWND parent = static_cast<HWND>(systemWindow);
@@ -170,12 +155,26 @@ void SampleFreeSynthEditorView::createChildWindow() {
     const int width = std::max(900, static_cast<int>(client.right));
     const int height = std::max(620, static_cast<int>(client.bottom));
 
+    // Subclass a standard child window instead of registering a process-wide
+    // class whose window procedure would outlive this plug-in module.
     hwnd_ = CreateWindowExW(
-        0, L"ASFI_VST3_Native_Editor", L"",
-        WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN | WS_TABSTOP,
-        0, 0, width, height, parent, nullptr, GetModuleHandleW(nullptr), this);
+        0, L"STATIC", L"",
+        WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN |
+            WS_TABSTOP | SS_NOTIFY,
+        0, 0, width, height, parent, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!hwnd_)
         return;
+
+    SetWindowLongPtrW(hwnd_, GWLP_USERDATA,
+                      reinterpret_cast<LONG_PTR>(this));
+    previousWndProc_ = reinterpret_cast<WNDPROC>(
+        SetWindowLongPtrW(hwnd_, GWLP_WNDPROC,
+                          reinterpret_cast<LONG_PTR>(WndProc)));
+    if (!previousWndProc_) {
+        DestroyWindow(hwnd_);
+        hwnd_ = nullptr;
+        return;
+    }
 
     SetTimer(hwnd_, 1, 33, nullptr);
     SetFocus(hwnd_);
@@ -248,8 +247,20 @@ LRESULT CALLBACK SampleFreeSynthEditorView::WndProc(
         KillTimer(hwnd, 1);
         self->releaseAllNotes();
         return 0;
+    case WM_NCDESTROY: {
+        const auto previous = self->previousWndProc_;
+        const LRESULT result = previous
+            ? CallWindowProcW(previous, hwnd, message, wParam, lParam)
+            : DefWindowProcW(hwnd, message, wParam, lParam);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        self->previousWndProc_ = nullptr;
+        self->hwnd_ = nullptr;
+        return result;
+    }
     default:
-        return DefWindowProcW(hwnd, message, wParam, lParam);
+        return self->previousWndProc_
+            ? CallWindowProcW(self->previousWndProc_, hwnd, message, wParam, lParam)
+            : DefWindowProcW(hwnd, message, wParam, lParam);
     }
 }
 
