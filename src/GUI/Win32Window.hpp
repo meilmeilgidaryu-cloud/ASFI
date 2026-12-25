@@ -7,6 +7,7 @@
 #endif
 #include <windows.h>
 #include <windowsx.h>
+#include <shlobj.h>
 #include <string>
 #include <functional>
 #include <vector>
@@ -186,7 +187,7 @@ private:
         measureBtn_ = {14, y, 160, y + 28};
         openFolderBtn_ = {170, y, 320, y + 28};
         drawButton(hdc, measureBtn_, measurementActive ? L"Cancel Measure" : L"Measure Folder");
-        drawButton(hdc, openFolderBtn_, L"Set Path (M key)");
+        drawButton(hdc, openFolderBtn_, L"Choose Library Folder");
         y += 36;
 
         // Piano keys
@@ -298,6 +299,38 @@ private:
                 return;
             }
         }
+        // Choose the source sample library folder.
+        if (x >= openFolderBtn_.left && x <= openFolderBtn_.right &&
+            y >= openFolderBtn_.top && y <= openFolderBtn_.bottom) {
+            BROWSEINFOW browseInfo{};
+            browseInfo.hwndOwner = hwnd_;
+            browseInfo.lpszTitle = L"Select a sample library folder";
+            browseInfo.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE |
+                                 BIF_EDITBOX | BIF_VALIDATE;
+            PIDLIST_ABSOLUTE selected = SHBrowseForFolderW(&browseInfo);
+            if (selected) {
+                wchar_t selectedPath[MAX_PATH]{};
+                if (SHGetPathFromIDListW(selected, selectedPath)) {
+                    const int required = WideCharToMultiByte(
+                        CP_UTF8, WC_ERR_INVALID_CHARS, selectedPath, -1,
+                        nullptr, 0, nullptr, nullptr);
+                    if (required > 1) {
+                        std::string utf8Path(static_cast<size_t>(required - 1), '\\0');
+                        WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS,
+                            selectedPath, -1, utf8Path.data(), required,
+                            nullptr, nullptr);
+                        component_->measurement().libraryPath = std::move(utf8Path);
+                        component_->measurement().statusMessage =
+                            "Selected library folder.";
+                        component_->statusText = "Library folder selected.";
+                    }
+                }
+                CoTaskMemFree(selected);
+            }
+            requestRedraw();
+            return;
+        }
+
         // Measure / cancel button
         if (x >= measureBtn_.left && x <= measureBtn_.right &&
             y >= measureBtn_.top && y <= measureBtn_.bottom) {
