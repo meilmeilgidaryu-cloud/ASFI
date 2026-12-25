@@ -133,9 +133,11 @@ profile remains available as a compatibility summary for the current voice
 renderer.
 
 Velocity provenance is explicit. SFZ `lovel`/`hivel` ranges are retained as
-source-defined MIDI velocity bounds. Filename tags such as `vel64`, `layer_3`,
-or dynamic markings such as `mf` are stored as inferred hints, not represented
-as exact physical velocity measurements. When no mapping is present, the take
+source-defined MIDI velocity bounds. When a mapped SFZ region omits velocity
+bounds or microphone position, matching physical filenames can supply those
+missing hints. Filename tags such as `vel64`, `layer_3`, or dynamic markings
+such as `mf` are stored as inferred hints, not represented as exact physical
+velocity measurements. When no mapping is present, the take
 is marked unmapped, its measured-velocity field remains zero (unmeasured), and
 its analysis interval retains the full 1–127 fallback range; the software does
 not claim that the sample was recorded at every velocity in that range.
