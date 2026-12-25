@@ -163,14 +163,18 @@ bool WasapiDevice::initialize(const AudioSettings& settings,
 
     if (stopEvent_ && bufferEvent_ && startSharedMode(settings)) {
         running_.store(true, std::memory_order_release);
-        hardwareActive_.store(true, std::memory_order_release);
         if (formatCallback)
             formatCallback(actualSampleRate_, actualBufferSize_);
 
-        audioThreadHandle_ = CreateThread(nullptr, 0, audioThreadProc,
-                                          this, 0, nullptr);
-        if (audioThreadHandle_)
-            return true;
+        // Start the endpoint only after the client's DSP graph has been
+        // configured for the endpoint's actual mix sample rate.
+        if (SUCCEEDED(client_->Start())) {
+            hardwareActive_.store(true, std::memory_order_release);
+            audioThreadHandle_ = CreateThread(nullptr, 0, audioThreadProc,
+                                              this, 0, nullptr);
+            if (audioThreadHandle_)
+                return true;
+        }
 
         shutdown();
     } else {
@@ -310,8 +314,9 @@ bool WasapiDevice::startSharedMode(const AudioSettings& settings) {
     if (FAILED(hr) || !renderClient_)
         return false;
 
-    hr = client_->Start();
-    return SUCCEEDED(hr);
+    // The caller prepares the DSP using actualSampleRate_ before starting
+    // the client and its render thread.
+    return true;
 }
 
 DWORD WINAPI WasapiDevice::audioThreadProc(LPVOID param) {
