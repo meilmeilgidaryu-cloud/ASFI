@@ -83,15 +83,17 @@ bool MidiHandler::open(const std::string& deviceId) {
         return false;
     }
 
+    // Enable dispatch before starting the device so its first immediate
+    // Note On cannot race the open-state transition.
+    open_.store(true, std::memory_order_release);
     const MMRESULT startResult = midiInStart(midiIn_);
     if (startResult != MMSYSERR_NOERROR) {
+        open_.store(false, std::memory_order_release);
         midiInReset(midiIn_);
         midiInClose(midiIn_);
         midiIn_ = nullptr;
         return false;
     }
-
-    open_.store(true, std::memory_order_release);
     return true;
 #else
     (void)deviceId;
