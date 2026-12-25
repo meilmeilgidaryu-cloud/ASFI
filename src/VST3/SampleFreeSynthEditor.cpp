@@ -113,8 +113,10 @@ SampleFreeSynthEditorView::canResize() {
 Steinberg::tresult PLUGIN_API
 SampleFreeSynthEditorView::checkSizeConstraint(Steinberg::ViewRect* viewRect) {
     if (!viewRect) return Steinberg::kInvalidArgument;
-    int width = std::max(900, viewRect->right - viewRect->left);
-    int height = std::max(620, viewRect->bottom - viewRect->top);
+    int width = std::max(
+        900, static_cast<int>(viewRect->right - viewRect->left));
+    int height = std::max(
+        620, static_cast<int>(viewRect->bottom - viewRect->top));
     width = std::min(width, 1800);
     height = std::min(height, 1200);
     viewRect->right = viewRect->left + width;
