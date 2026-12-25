@@ -56,6 +56,14 @@ struct CpuFeatures {
 #endif
         return f;
     }
+
+    // Resolve runtime instruction support exactly once. Call cached() from
+    // device/voice prepare so the one-time CPU probe and its C++ static guard
+    // never run on the real-time audio callback.
+    static const CpuFeatures& cached() noexcept {
+        static const CpuFeatures features = detect();
+        return features;
+    }
 };
 
 // ---------------------------------------------------------------------------
@@ -283,7 +291,7 @@ inline void clear_aligned_avx2(float* dst, size_t n) noexcept {
 struct Simd {
     static void scaleAdd(float* dst, const float* src, float gain, size_t n) noexcept {
 #if SFS_HAS_AVX2
-        static const bool use = CpuFeatures::detect().avx2;
+        const bool use = CpuFeatures::cached().avx2;
         if (use) {
             if (isAligned32(dst) && isAligned32(src))
                 scaleAdd_aligned_avx2(dst, src, gain, n);
@@ -410,7 +418,7 @@ private:
     void stepAll_() noexcept {
         size_t i = 0;
 #if defined(__AVX512F__)
-        static const bool use512 = CpuFeatures::detect().avx512;
+        const bool use512 = CpuFeatures::cached().avx512;
         if (use512) {
             for (; i + 16 <= count; i += 16) {
                 __m512 r = _mm512_load_ps(re + i);
@@ -425,7 +433,7 @@ private:
         }
 #endif
 #if SFS_HAS_AVX2
-        static const bool useAvx = CpuFeatures::detect().avx2;
+        const bool useAvx = CpuFeatures::cached().avx2;
         if (useAvx) {
             // 16-wide dual-issue AVX2 for higher ILP, then 8-wide, then scalar
             for (; i + 16 <= count; i += 16) {
@@ -463,7 +471,7 @@ private:
         float sum = 0.0f;
         size_t i = 0;
 #if SFS_HAS_AVX2
-        if (CpuFeatures::detect().avx2) {
+        if (CpuFeatures::cached().avx2) {
             // Dual accumulators → break FMA dependency chain (higher ILP)
             __m256 acc0 = _mm256_setzero_ps();
             __m256 acc1 = _mm256_setzero_ps();
