@@ -240,7 +240,12 @@ public:
                     ref.articulation = KontaktArticulation::Sustain;
                 }
 
-                if (ref.midiNote >= 21 && ref.midiNote <= 108)
+                const bool hasPitchedNote =
+                    ref.midiNote >= 21 && ref.midiNote <= 108;
+                const bool hasStandaloneEvent =
+                    ref.articulation != KontaktArticulation::Unknown &&
+                    ref.articulation != KontaktArticulation::Sustain;
+                if (hasPitchedNote || hasStandaloneEvent)
                     result.push_back(std::move(ref));
             }
 
