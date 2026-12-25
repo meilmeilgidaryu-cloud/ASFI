@@ -156,6 +156,9 @@ if(SFS_BUILD_VST3)
         src/VST3/SampleFreeSynthController.hpp
         src/VST3/SampleFreeSynthController.cpp
         src/VST3/SampleFreeSynthEntry.cpp
+        src/VST3/Vst3EditorEvent.hpp
+        src/VST3/SampleFreeSynthEditor.hpp
+        src/VST3/SampleFreeSynthEditor.cpp
     )
     target_include_directories(SampleFreeSynth PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src)
