@@ -80,7 +80,7 @@ public:
             pushUiMessage(msg);
         });
 
-        auto cb = [this](float* left, float* right, size_t n) {
+        audioCallback_ = [this](float* left, float* right, size_t n) {
             applyPendingProfile_();
             float peakL = 0.0f;
             float peakR = 0.0f;
@@ -111,22 +111,24 @@ public:
             audioCpuLoad_.store(audio_.getCpuLoad(), std::memory_order_relaxed);
         };
 
-        AudioSettings settings;
-        settings.sampleRate = 48000;
-        settings.bufferSize = 256;
-        if (!audio_.initialize(settings, cb,
-                [this](int sampleRate, int /*bufferFrames*/) {
-                    // WASAPI shared mode normally follows the endpoint mix
-                    // format. Prepare every DSP block at that exact rate
-                    // before the audio callback thread is started.
-                    const float rate = static_cast<float>(sampleRate);
-                    voiceManager_.prepare(rate, 128);
-                    voiceManager_.setProfile(profileOwner_.get());
-                    voiceManager_.setMasterGain(0.35f);
-                    reverb_.prepare(rate);
-                    reverb_.setMix(0.18f);
-                    reverb_.setDecay(2.2f);
-                })) return false;
+        audioSettings_.sampleRate = 48000;
+        audioSettings_.bufferSize = 256;
+        audioFormatCallback_ = [this](int sampleRate, int /*bufferFrames*/) {
+            // Prepare every possible voice before starting the callback. The
+            // selected polyphony is then restored without realtime allocation.
+            const float rate = static_cast<float>(sampleRate);
+            voiceManager_.prepare(rate, kMaxPolyphony);
+            voiceManager_.setMaxVoices(static_cast<size_t>(
+                clamp(gui_.polyphonySetting, 1, static_cast<int>(kMaxPolyphony))));
+            voiceManager_.setProfile(profileOwner_.get());
+            voiceManager_.setMasterGain(0.35f);
+            reverb_.prepare(rate);
+            reverb_.setMix(0.18f);
+            reverb_.setDecay(2.2f);
+        };
+        if (!audio_.initialize(audioSettings_, audioCallback_,
+                               audioFormatCallback_))
+            return false;
 
         // WinMM invokes these callbacks on its own thread. Keep that thread
         // away from the DSP graph: it only writes compact events to the SPSC
@@ -163,24 +165,44 @@ public:
             pushMidi(msg);
         });
 
-        auto mdevs = midi_.enumerateDevices();
-        if (!mdevs.empty()) {
-            const bool midiOpened = midi_.open(mdevs[0].id);
-            gui_.midiDeviceName = midiOpened
-                ? mdevs[0].name
-                : (mdevs[0].name + " (unavailable)");
-        }
+        // Populate the Standalone Settings page with real Windows endpoints.
         auto adevs = audio_.enumerateDevices();
+        gui_.audioDeviceChoices.clear();
+        gui_.audioDeviceChoices.push_back(
+            {"default", "Windows Default Output", true});
+        for (const auto& device : adevs) {
+            if (device.id.empty()) continue;
+            gui_.audioDeviceChoices.push_back(
+                {device.id, device.name, device.isDefault});
+        }
+        gui_.selectedAudioDeviceId = audioSettings_.deviceId;
         if (audio_.isHardwareActive()) {
             const auto defaultDevice = std::find_if(
                 adevs.begin(), adevs.end(),
                 [](const AudioDeviceInfo& device) { return device.isDefault; });
             gui_.audioDeviceName = defaultDevice != adevs.end()
-                ? defaultDevice->name
-                : (adevs.empty() ? "WASAPI output active" : adevs.front().name);
+                ? defaultDevice->name : "WASAPI output active";
         } else {
             gui_.audioDeviceName = "Offline render (no active WASAPI output)";
-            gui_.statusText = "Initialized – no active audio output device";
+            gui_.statusText = "Initialized - no active audio output device";
+        }
+
+        auto mdevs = midi_.enumerateDevices();
+        gui_.midiDeviceChoices.clear();
+        gui_.midiDeviceChoices.push_back(
+            {"none", "No MIDI Input", false});
+        for (const auto& device : mdevs) {
+            gui_.midiDeviceChoices.push_back(
+                {device.id, device.name, false});
+        }
+        if (!mdevs.empty()) {
+            const bool midiOpened = midi_.open(mdevs.front().id);
+            gui_.selectedMidiDeviceId = midiOpened ? mdevs.front().id : "none";
+            gui_.midiDeviceName = midiOpened
+                ? mdevs.front().name : (mdevs.front().name + " (unavailable)");
+        } else {
+            gui_.selectedMidiDeviceId = "none";
+            gui_.midiDeviceName = "No MIDI Input";
         }
 
         measurement_.setProgressCallback(
@@ -197,7 +219,7 @@ public:
 
 #ifdef _WIN32
         if (createGui) {
-            if (window_.create("ASFI", 1240, 860, &gui_)) {
+            if (window_.create("ASFI", 1120, 780, &gui_)) {
                 window_.setNoteOnCallback([this](int note, float vel) {
                     RtMessage msg;
                     msg.type = RtMessageType::NoteOn;
@@ -223,6 +245,12 @@ public:
                 });
                 window_.setCancelMeasureCallback([this]() {
                     cancelMeasurement();
+                });
+                window_.setAudioDeviceCallback([this](const std::string& id) {
+                    selectAudioOutputDevice_(id);
+                });
+                window_.setMidiDeviceCallback([this](const std::string& id) {
+                    selectMidiInputDevice_(id);
                 });
                 hasGui_ = true;
             }
@@ -361,6 +389,70 @@ public:
     }
 
 private:
+    std::string deviceName_(const std::vector<GuiDeviceOption>& options,
+                            const std::string& id,
+                            const std::string& fallback) const {
+        const auto found = std::find_if(options.begin(), options.end(),
+            [&id](const GuiDeviceOption& item) { return item.id == id; });
+        return found != options.end() ? found->name : fallback;
+    }
+
+    void selectAudioOutputDevice_(const std::string& deviceId) {
+        if (deviceId.empty() || deviceId == audioSettings_.deviceId)
+            return;
+
+        gui_.statusText = "Switching audio output...";
+        gui_.selectedAudioDeviceId = deviceId;
+        gui_.allNotesOffVisual();
+
+        // Stop and join the WASAPI render thread before touching VoiceManager.
+        // This makes the format re-prepare below exclusive to the UI thread.
+        audio_.shutdown();
+        voiceManager_.allNotesOff();
+        voiceManager_.setSustainPedal(0.0f);
+
+        audioSettings_.deviceId = deviceId;
+        const bool initialized = audio_.initialize(
+            audioSettings_, audioCallback_, audioFormatCallback_);
+        if (audio_.isHardwareActive()) {
+            gui_.audioDeviceName = deviceName_(
+                gui_.audioDeviceChoices, deviceId, "WASAPI output active");
+            gui_.statusText = "Audio output changed";
+        } else {
+            gui_.audioDeviceName = "Offline render (output unavailable)";
+            gui_.statusText = initialized
+                ? "Selected output unavailable - offline mode"
+                : "Audio output initialization failed";
+        }
+    }
+
+    void selectMidiInputDevice_(const std::string& deviceId) {
+        if (deviceId.empty() || deviceId == gui_.selectedMidiDeviceId)
+            return;
+
+        // A MIDI device change must not leave notes held by the previous port.
+        RtMessage panic;
+        panic.type = RtMessageType::AllNotesOff;
+        pushUiMessage(panic);
+
+        bool opened = true;
+        if (deviceId == "none") {
+            midi_.close();
+            gui_.midiDeviceName = "No MIDI Input";
+        } else {
+            opened = midi_.open(deviceId);
+            gui_.midiDeviceName = deviceName_(
+                gui_.midiDeviceChoices, deviceId,
+                opened ? "MIDI Input" : "MIDI Input unavailable");
+            if (!opened)
+                gui_.midiDeviceName += " (unavailable)";
+        }
+
+        gui_.selectedMidiDeviceId = opened ? deviceId : "none";
+        gui_.statusText = opened ? "MIDI input changed"
+                                 : "Could not open selected MIDI input";
+    }
+
     int runHeadlessDemo() {
         std::cout << "Headless demo...\n";
         auto queueDemoNoteOn = [this](int note, float velocity) {
@@ -574,6 +666,9 @@ private:
     }
 
     VoiceManager voiceManager_;
+    AudioSettings audioSettings_{};
+    AudioCallback audioCallback_;
+    AudioFormatCallback audioFormatCallback_;
     MidiSpscQueue midiQueue_;   // WinMM callback thread -> audio thread
     MidiSpscQueue uiQueue_;     // UI/headless producer -> audio thread
     MidiSpscQueue visualQueue_; // audio thread -> UI thread
