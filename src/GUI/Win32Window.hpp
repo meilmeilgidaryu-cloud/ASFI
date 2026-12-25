@@ -1310,7 +1310,7 @@ private:
         const int required = MultiByteToWideChar(
             CP_UTF8, MB_ERR_INVALID_CHARS, value.c_str(), -1, nullptr, 0);
         if (required <= 1) return {};
-        std::wstring result(static_cast<size_t>(required), L'\\0');
+        std::wstring result(static_cast<size_t>(required), L'\0');
         const int written = MultiByteToWideChar(
             CP_UTF8, MB_ERR_INVALID_CHARS, value.c_str(), -1,
             result.data(), required);
