@@ -366,6 +366,7 @@ private:
     }
 
     static void detectVelocity(const std::string& lowerName, KontaktSampleRef& ref) {
+        ref.velocityRangeKnown = false;
         ref.velocityMin = 0.0f;
         ref.velocityMax = 1.0f;
 
@@ -375,6 +376,8 @@ private:
             std::smatch m;
             if (std::regex_search(lowerName, m, re)) {
                 int v = std::stoi(m[1].str());
+                if (v > 0 && v <= 127)
+                    ref.velocityRangeKnown = true;
                 if (v <= 16) {
                     // layer index
                     int layers = 8;
@@ -405,6 +408,7 @@ private:
         };
         for (const auto& d : dyns) {
             if (lowerName.find(d.tag) != std::string::npos) {
+                ref.velocityRangeKnown = true;
                 ref.velocityMin = d.lo;
                 ref.velocityMax = d.hi;
                 return;
@@ -417,6 +421,8 @@ private:
             std::smatch m;
             if (std::regex_search(lowerName, m, re)) {
                 int v = std::stoi(m[1].str());
+                if (v > 0 && v <= 127)
+                    ref.velocityRangeKnown = true;
                 float step = 1.0f / 8.0f;
                 ref.velocityMin = (v - 1) * step;
                 ref.velocityMax = v * step;
