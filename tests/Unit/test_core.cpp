@@ -146,7 +146,7 @@ int main() {
 
     // AIFC fl32 is big-endian IEEE float. Its Pascal compression name is
     // included and the odd COMM chunk size must be correctly padded.
-    const auto aifcPath = wavTestDir / "nested" / "float-test.aif";
+    const auto aifcPath = wavTestDir / "nested" / "float-test.aifc";
     {
         std::ofstream out(aifcPath, std::ios::binary);
         assert(out.good());
