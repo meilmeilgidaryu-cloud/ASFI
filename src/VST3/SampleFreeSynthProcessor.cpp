@@ -190,7 +190,7 @@ Steinberg::tresult PLUGIN_API SampleFreeSynthProcessor::notify(
         Steinberg::uint32 payloadSize = 0;
         if (!attributes ||
             attributes->getBinary(kEditorEventAttributeId, payload,
-                                  payloadSize) != Steinberg::kResultOk ||
+                                  payloadSize) != Steinberg::kResultTrue ||
             !payload || payloadSize != sizeof(EditorEvent))
             return Steinberg::kInvalidArgument;
 
