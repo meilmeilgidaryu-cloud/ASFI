@@ -25,6 +25,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <memory>
 #include <thread>
 #include <stdexcept>
 
@@ -37,7 +38,12 @@ int main() {
     reportTestStage("begin: profile and audio fixtures");
 
     // Profile
-    auto p = createDefaultPianoProfile();
+    // InstrumentProfile owns hundreds of vector-bearing key records. Keep
+    // the fixture on the heap so Debug stack instrumentation cannot exhaust
+    // the single test runner's main-thread stack when later engines are created.
+    auto profileStorage =
+        std::make_unique<InstrumentProfile>(createDefaultPianoProfile());
+    auto& p = *profileStorage;
     assert(p.numKeys == 88);
     assert(p.keys[0].fundamentalHz > 20.0f);
     assert(!p.keys[40].partials.empty());
@@ -851,7 +857,8 @@ int main() {
 
     // Equal-power stereo perspective: bass keys are left, treble keys right,
     // and zero width is exactly centred.
-    Voice lowVoice;
+    auto lowVoiceStorage = std::make_unique<Voice>();
+    auto& lowVoice = *lowVoiceStorage;
     lowVoice.prepare(48000.0f);
     lowVoice.setStereoWidth(1.0f);
     NoteOnEvent lowOn;
@@ -867,7 +874,8 @@ int main() {
     }
     assert(lowLeftEnergy > lowRightEnergy * 4.0f);
 
-    Voice highVoice;
+    auto highVoiceStorage = std::make_unique<Voice>();
+    auto& highVoice = *highVoiceStorage;
     highVoice.prepare(48000.0f);
     highVoice.setStereoWidth(1.0f);
     NoteOnEvent highOn;
@@ -912,7 +920,8 @@ int main() {
 
     // Host-independent VST engine adapter: variable and oversized host blocks,
     // mono downmix, parameter updates, note dispatch and serialized state.
-    PluginProcessor coldPluginEngine;
+    auto coldPluginEngineStorage = std::make_unique<PluginProcessor>();
+    auto& coldPluginEngine = *coldPluginEngineStorage;
     coldPluginEngine.setParameter(PluginProcessor::kMasterVolume, 0.55f);
     coldPluginEngine.reset(); // Safe before setupProcessing.
     std::array<float, 33> coldOutput;
@@ -923,7 +932,8 @@ int main() {
     assert(!coldPluginEngine.isPrepared());
 
     reportTestStage("starting: VST engine adapter tests");
-    PluginProcessor pluginEngine;
+    auto pluginEngineStorage = std::make_unique<PluginProcessor>();
+    auto& pluginEngine = *pluginEngineStorage;
     pluginEngine.prepare(44100.0, 1024);
     assert(pluginEngine.isPrepared());
     pluginEngine.setParameter(PluginProcessor::kMasterVolume, 0.6f);
@@ -961,7 +971,8 @@ int main() {
     pluginEngine.getState(pluginState);
     assert(pluginState.size() ==
            sizeof(float) * static_cast<size_t>(PluginProcessor::kNumParams));
-    PluginProcessor restoredEngine;
+    auto restoredEngineStorage = std::make_unique<PluginProcessor>();
+    auto& restoredEngine = *restoredEngineStorage;
     restoredEngine.setState(pluginState.data(), pluginState.size());
     assert(std::abs(restoredEngine.getParameter(PluginProcessor::kMasterVolume) - 0.6f) < 1e-6f);
     assert(std::abs(restoredEngine.getParameter(PluginProcessor::kAttackScale) - 0.6f) < 1e-6f);
@@ -986,7 +997,8 @@ int main() {
     // Sessions serialized by the original four-parameter adapter still load;
     // the expanded DSP controls retain their safe defaults.
     const std::array<float, 4> legacyPluginState{0.25f, 0.65f, 0.1f, 0.2f};
-    PluginProcessor legacyRestoredEngine;
+    auto legacyRestoredEngineStorage = std::make_unique<PluginProcessor>();
+    auto& legacyRestoredEngine = *legacyRestoredEngineStorage;
     legacyRestoredEngine.setParameter(PluginProcessor::kStereoWidth, 0.1f);
     legacyRestoredEngine.setParameter(PluginProcessor::kAttackScale, 0.9f);
     legacyRestoredEngine.setState(

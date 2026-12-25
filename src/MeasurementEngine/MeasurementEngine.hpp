@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 #include <functional>
+#include <memory>
+#include <utility>
 #include <atomic>
 #include <map>
 #include <set>
@@ -131,7 +133,8 @@ public:
     InstrumentProfile measureLibrary(const std::string& directory,
                                      const std::string& profileName = "Measured Multi-Mic") {
         lastReport_.clear();
-        InstrumentProfile p;
+        auto profileStorage = std::make_unique<InstrumentProfile>();
+        InstrumentProfile& p = *profileStorage;
         p.name = profileName;
         p.manufacturer = "Measured (Kontakt multi-mic)";
         p.model = directory;
@@ -383,7 +386,7 @@ public:
         if (cancellationRequested())
             throw std::runtime_error("Measurement cancelled");
         emitProgress_(1.0f, "Done – multi-mic profile", confCount);
-        return p;
+        return std::move(p);
     }
 
 private:
