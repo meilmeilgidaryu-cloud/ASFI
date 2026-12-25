@@ -94,11 +94,83 @@ struct HammerModel {
     float hysteresis    = 0.1f;
 };
 
+enum class AcousticEventKind : uint8_t {
+    KeyPress = 0,
+    KeyRelease,
+    Hammer,
+    Action,
+    Damper,
+    PedalDown,
+    PedalUp,
+    Mechanical,
+    Count
+};
+constexpr size_t kNumAcousticEvents =
+    static_cast<size_t>(AcousticEventKind::Count);
+
+struct AcousticEventProfile {
+    bool measured = false;
+    float onsetDelayMs = 0.0f;
+    float durationMs = 0.0f;
+    float peakLevel = 0.0f;
+    float rmsLevel = 0.0f;
+    float spectralCentroidHz = 0.0f;
+    float decayRate = 0.0f;
+    float transientness = 0.0f;
+    std::array<float, 8> bandEnergy{};
+    std::array<float, 8> bandDecayRates{};
+};
+
+struct MicrophoneProfile {
+    std::string name;
+    std::string microphoneType;
+    std::string position;
+    std::string orientation;
+    float distanceMeters = -1.0f;
+    float relativeDelayMs = 0.0f;
+    float stereoPan = 0.0f;
+    float stereoWidth = 0.0f;
+    float channelCorrelation = 0.0f;
+    std::array<float, 16> frequencyResponseDb{};
+    bool frequencyResponseMeasured = false;
+    bool relativeDelayMeasured = false;
+};
+
 struct PedalModel {
     float sustainLevel      = 1.0f;
     float damperReleaseTime = 0.05f;
     float sympatheticGain   = 0.3f;
     float halfPedalCurve    = 0.5f;
+};
+
+// One independently measured sample take. Velocity bounds are MIDI values
+// (inclusive, 1..127); representativeVelocity is the layer's measured center.
+struct VelocityTakeProfile {
+    int midiVelocity = 64;
+    int velocityMin = 1;
+    int velocityMax = 127;
+    int roundRobinIndex = 0;
+    int groupId = 0;
+    std::string takeId;
+    std::string samplePath;
+    float fundamentalHz = 440.0f;
+    float inharmonicityB = 0.0001f;
+    float attackDelayMs = 0.0f;
+    float attackTime = 0.005f;
+    float releaseTime = 0.1f;
+    float rmsLevel = 0.0f;
+    float spectralCentroidHz = 0.0f;
+    float stereoPan = 0.0f;
+    float stereoWidth = 0.0f;
+    float interChannelDelayMs = 0.0f;
+    float channelCorrelation = 0.0f;
+    std::array<float, 8> bandDecayRates{};
+    std::array<float, 16> spectralBandEnergy{};
+    std::vector<Partial> partials;
+    MultiStageDecay decay;
+    NoiseStatistics residual;
+    float confidence = 0.0f;
+    bool measured = false;
 };
 
 struct KeyProfile {
@@ -113,10 +185,22 @@ struct KeyProfile {
     HammerModel hammer;
     std::vector<ModalResonatorParams> bodyModes;
 
+    // Unique takes are stored once. Map slot N (0..126) lists all take
+    // indices applicable to actual MIDI velocity N+1, including round robins.
+    std::vector<VelocityTakeProfile> velocityTakes;
+    std::array<std::vector<uint16_t>, 127> velocityTakeMap{};
+
     float attackTime = 0.005f;
     float releaseTime = 0.1f;
     float keyOffNoiseGain = 0.05f;
     float confidence = 1.0f;
+
+    const std::vector<uint16_t>& takesForVelocity(int midiVelocity) const noexcept {
+        static const std::vector<uint16_t> empty;
+        if (midiVelocity < 1 || midiVelocity > 127)
+            return empty;
+        return velocityTakeMap[static_cast<size_t>(midiVelocity - 1)];
+    }
 };
 
 // One tonal profile per microphone slot
@@ -169,6 +253,8 @@ struct InstrumentProfile {
     std::array<std::array<KeyProfile, kNumKeys>, kMaxMicSlots> micKeys{};
     bool hasMicProfiles = false;
     MicBlendSettings defaultMicBlend{};
+    std::vector<MicrophoneProfile> microphones;
+    std::array<AcousticEventProfile, kNumAcousticEvents> eventProfiles{};
 
     // Learned mechanical / noise models (from dedicated noise samples)
     NoiseStatistics hammerNoise;
