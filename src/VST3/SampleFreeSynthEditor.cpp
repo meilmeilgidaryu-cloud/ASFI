@@ -386,21 +386,6 @@ void SampleFreeSynthEditorView::drawButton(
              DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 }
 
-void SampleFreeSynthEditorView::drawMeter(
-    HDC dc, RECT area, float amount, COLORREF color) {
-    HBRUSH base = CreateSolidBrush(RGB(39, 51, 70));
-    FillRect(dc, &area, base);
-    DeleteObject(base);
-    const float value = std::clamp(amount, 0.0f, 1.0f);
-    if (value <= 0.001f) return;
-    RECT active = area;
-    active.right = active.left + std::max(
-        3, static_cast<int>((active.right - active.left) * value));
-    HBRUSH fill = CreateSolidBrush(color);
-    FillRect(dc, &active, fill);
-    DeleteObject(fill);
-}
-
 void SampleFreeSynthEditorView::drawInterface(
     HDC dc, const RECT& client) {
     paramHits_.clear();
