@@ -197,7 +197,8 @@ public:
                                    const char* suffix,
                                    float minimum,
                                    float maximum,
-                                   float& output) {
+                                   float& output,
+                                   bool allowNegative = false) {
         for (size_t prefixIndex = 0; prefixIndex < prefixCount; ++prefixIndex) {
             const std::string prefix = prefixes[prefixIndex];
             size_t position = 0;
@@ -206,7 +207,7 @@ public:
                     isTokenSeparator(static_cast<unsigned char>(text[position - 1]));
                 if (leftBoundary &&
                     parseNumberAfter(text, position + prefix.size(), suffix,
-                                     minimum, maximum, output))
+                                     minimum, maximum, output, allowNegative))
                     return true;
                 ++position;
             }
@@ -631,7 +632,7 @@ private:
             if (leftBoundary && parseUnsignedAt(lowerName, position + 1,
                                                 3, velocity, end) &&
                 velocity >= 1 && velocity <= 127) {
-                const size_t digitsStart = position + 1;
+                size_t digitsStart = position + 1;
                 while (digitsStart < lowerName.size() &&
                        (lowerName[digitsStart] == '_' ||
                         lowerName[digitsStart] == '-'))
