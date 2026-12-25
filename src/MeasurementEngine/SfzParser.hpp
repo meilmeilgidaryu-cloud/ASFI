@@ -235,31 +235,37 @@ public:
                                ref.micElevationDegrees);
                 ref.micDirectionMeasured =
                     explicitAzimuth || explicitElevation;
-                int distanceMillimeters = -1;
-                if (parseInteger(get("mic_distance_mm"), distanceMillimeters) &&
-                    distanceMillimeters > 0 && distanceMillimeters <= 100000) {
-                    ref.micDistanceMeters = distanceMillimeters / 1000.0f;
-                } else {
-                    int distanceCentimeters = -1;
-                    if (parseInteger(get("mic_distance_cm"), distanceCentimeters) &&
-                        distanceCentimeters > 0 && distanceCentimeters <= 10000)
-                        ref.micDistanceMeters = distanceCentimeters / 100.0f;
-                    else {
-                        int distanceMeters = -1;
-                        if (parseInteger(get("mic_distance_m"), distanceMeters) &&
-                            distanceMeters > 0 && distanceMeters <= 100)
-                            ref.micDistanceMeters = static_cast<float>(distanceMeters);
+                const auto parseDistance = [&](const char* opcode,
+                                                float unitScale) {
+                    const std::string value = trim(get(opcode));
+                    if (value.empty())
+                        return false;
+                    try {
+                        size_t consumed = 0;
+                        const float distance = std::stof(value, &consumed);
+                        if (consumed != value.size() ||
+                            !std::isfinite(distance) || distance <= 0.0f)
+                            return false;
+                        const float meters = distance * unitScale;
+                        if (!std::isfinite(meters) || meters > 100.0f)
+                            return false;
+                        ref.micDistanceMeters = meters;
+                        return true;
+                    } catch (...) {
+                        return false;
                     }
-                }
+                };
+                if (!parseDistance("mic_distance_mm", 0.001f) &&
+                    !parseDistance("mic_distance_cm", 0.01f))
+                    parseDistance("mic_distance_m", 1.0f);
                 std::string micDelay = get("micdelay");
                 if (micDelay.empty())
                     micDelay = get("mic_delay");
-                if (micDelay.empty()) {
+                if (micDelay.empty())
                     micDelay = get("mic_delay_ms");
-                    if (!micDelay.empty() &&
-                        lower(micDelay).find("ms") == std::string::npos)
-                        micDelay += "ms";
-                }
+                if (!micDelay.empty() &&
+                    lower(micDelay).find("ms") == std::string::npos)
+                    micDelay += "ms";
                 const std::string micContext =
                     get("mic") + " " + get("mic_name") + " " +
                     get("mic_type") + " " + get("mic_position") + " " +
