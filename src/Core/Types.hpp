@@ -215,6 +215,13 @@ struct KeyVelocityTakes {
     void completeMissingVelocities() {
         if (takes.empty())
             return;
+        const bool hasExplicitVelocity = std::any_of(
+            takes.begin(), takes.end(),
+            [](const VelocityTakeProfile& take) {
+                return take.velocityRangeKnown;
+            });
+        if (!hasExplicitVelocity)
+            return;
         if (midiVelocityMap.size() != 127)
             midiVelocityMap.resize(127);
         for (int velocity = 1; velocity <= 127; ++velocity) {
