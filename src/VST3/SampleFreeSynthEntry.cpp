@@ -11,7 +11,7 @@ using namespace Steinberg;
 using namespace Steinberg::Vst;
 
 BEGIN_FACTORY_DEF("ASFI Audio", "https://github.com/meilmeilgidaryu-cloud/ASFI",
-                  "mailto:maintainers@example.invalid")
+                  "")
 
 DEF_CLASS2(INLINE_UID_FROM_FUID(sfs::vst3::kProcessorUid),
            PClassInfo::kManyInstances,
