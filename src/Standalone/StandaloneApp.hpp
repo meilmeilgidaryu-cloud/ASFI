@@ -197,7 +197,7 @@ public:
 
 #ifdef _WIN32
         if (createGui) {
-            if (window_.create("SampleFreeSynth", 760, 780, &gui_)) {
+            if (window_.create("ASFI", 1240, 860, &gui_)) {
                 window_.setNoteOnCallback([this](int note, float vel) {
                     RtMessage msg;
                     msg.type = RtMessageType::NoteOn;
@@ -210,6 +210,12 @@ public:
                     msg.type = RtMessageType::NoteOff;
                     msg.note = note;
                     msg.value = 0.5f;
+                    pushUiMessage(msg);
+                });
+                window_.setSustainCallback([this](float value) {
+                    RtMessage msg;
+                    msg.type = RtMessageType::Sustain;
+                    msg.value = value;
                     pushUiMessage(msg);
                 });
                 window_.setMeasureCallback([this](const std::string& path) {
