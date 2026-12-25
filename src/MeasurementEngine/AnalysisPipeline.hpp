@@ -22,6 +22,7 @@ public:
         MultiStageDecay decay;
         NoiseStatistics residual;
         float attackTime = 0.005f;
+        float onsetDelaySeconds = 0.0f;
         float percussiveEnergy = 0.0f;
         float harmonicEnergy = 0.0f;
     };
@@ -67,11 +68,19 @@ public:
             result.confidence = 0.0f;
             return result;
         }
-        size_t attackIdx = 0;
+        size_t onsetIdx = 0;
         for (size_t i = 0; i < envelope.size(); ++i) {
+            if (envelope[i] >= peak * 0.01f) { onsetIdx = i; break; }
+        }
+        size_t attackIdx = onsetIdx;
+        for (size_t i = onsetIdx; i < envelope.size(); ++i) {
             if (envelope[i] >= peak * 0.9f) { attackIdx = i; break; }
         }
-        result.attackTime = clamp(static_cast<float>(attackIdx * hop) / sampleRate, 0.001f, 0.05f);
+        result.onsetDelaySeconds =
+            static_cast<float>(onsetIdx * hop) / sampleRate;
+        result.attackTime = clamp(
+            static_cast<float>((attackIdx - onsetIdx) * hop) / sampleRate,
+            0.001f, 0.05f);
         result.decay = DecayFitter::fit(envelope, sampleRate / static_cast<float>(hop));
 
         // 2. CQT
