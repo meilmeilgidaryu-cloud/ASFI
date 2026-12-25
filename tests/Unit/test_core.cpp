@@ -283,7 +283,9 @@ int main() {
         constexpr float silenceSeconds = 0.15f;
         const size_t sampleCount =
             static_cast<size_t>(sampleRate * durationSeconds);
+        reportTestStage("before: synthetic resonance fixture allocation");
         std::vector<float> resonanceFixture(sampleCount, 0.0f);
+        reportTestStage("after: synthetic resonance fixture allocation");
         for (size_t i = static_cast<size_t>(sampleRate * silenceSeconds);
              i < sampleCount; ++i) {
             const float time = static_cast<float>(i) / sampleRate -
@@ -296,8 +298,10 @@ int main() {
                 std::exp(-2.0f * time);
             resonanceFixture[i] = stringTone + bodyResonance;
         }
+        reportTestStage("before: synthetic resonance analysis");
         const auto analysis = AnalysisPipeline::analyze(
             resonanceFixture.data(), resonanceFixture.size(), sampleRate, 440.0f);
+        reportTestStage("after: synthetic resonance analysis");
         assert(analysis.confidence > 0.05f);
         assert(analysis.onsetDelaySeconds > 0.10f);
         assert(analysis.onsetDelaySeconds < 0.20f);
