@@ -5,6 +5,7 @@
 #include "MeasurementEngine/InharmonicityEstimator.hpp"
 #include "VoiceManager/VoiceManager.hpp"
 #include "MIDI/MidiHandler.hpp"
+#include "Audio/WasapiDevice.hpp"
 #include "VST3/PluginProcessor.hpp"
 #include <iostream>
 #include <cmath>
@@ -77,6 +78,46 @@ int main() {
     assert(receivedNoteOff == 1);
     assert(receivedCc == 1);
     assert(std::abs(receivedBend - 1.25f) < 1e-6f);
+
+    // WASAPI endpoint failure must still leave a usable offline callback.
+    WasapiDevice offlineAudio;
+    AudioSettings offlineSettings;
+    offlineSettings.deviceId = "missing-endpoint-for-offline-test";
+    offlineSettings.sampleRate = 44100;
+    offlineSettings.bufferSize = 128;
+    int offlineCallbackCount = 0;
+    int offlineFormatCount = 0;
+    int offlineSampleRate = 0;
+    int offlineBufferFrames = 0;
+    assert(offlineAudio.initialize(
+        offlineSettings,
+        [&](float* outLeft, float* outRight, size_t frames) {
+            ++offlineCallbackCount;
+            for (size_t frame = 0; frame < frames; ++frame) {
+                outLeft[frame] = 0.25f;
+                outRight[frame] = -0.25f;
+            }
+        },
+        [&](int sampleRate, int bufferFrames) {
+            ++offlineFormatCount;
+            offlineSampleRate = sampleRate;
+            offlineBufferFrames = bufferFrames;
+        }));
+    assert(offlineAudio.isRunning());
+    assert(!offlineAudio.isHardwareActive());
+    assert(offlineFormatCount == 1);
+    assert(offlineSampleRate == 44100);
+    assert(offlineBufferFrames == 128);
+    std::array<float, 64> offlineLeft{}, offlineRight{};
+    offlineAudio.processOffline(offlineLeft.data(), offlineRight.data(),
+                                offlineLeft.size());
+    assert(offlineCallbackCount == 1);
+    for (size_t frame = 0; frame < offlineLeft.size(); ++frame) {
+        assert(std::abs(offlineLeft[frame] - 0.25f) < 1e-7f);
+        assert(std::abs(offlineRight[frame] + 0.25f) < 1e-7f);
+    }
+    offlineAudio.shutdown();
+    assert(!offlineAudio.isRunning());
 
     // A not-yet-prepared engine accepts control messages without touching
     // unallocated voice state and produces deterministic silence.
