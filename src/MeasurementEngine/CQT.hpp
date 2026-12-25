@@ -38,35 +38,84 @@ public:
     // Returns vector of frames, each frame is vector of magnitudes
     std::vector<std::vector<float>> process(const float* samples, size_t numSamples) {
         std::vector<std::vector<float>> spectrogram;
-        if (numBins_ == 0 || numSamples < 512) return spectrogram;
+        if (!samples || numBins_ == 0 || numSamples < 512)
+            return spectrogram;
 
-        // For each bin we use a different window length (CQT property)
-        // Simplified: process with overlapping frames using Goertzel-like kernels
-        const size_t maxWindow = static_cast<size_t>(params_.sampleRate * Q_ / params_.minFreq);
-        const size_t hop = std::max(size_t(64), maxWindow / 8);
-        lastHopSize_ = hop;
+        const size_t maxWindow = static_cast<size_t>(
+            params_.sampleRate * Q_ / params_.minFreq);
+        lastHopSize_ = std::max(size_t(64), maxWindow / 8);
 
-        for (size_t pos = 0; pos + 512 < numSamples; pos += hop) {
-            std::vector<float> frameMags(numBins_, 0.0f);
+        struct BinKernel {
+            std::vector<float> real;
+            std::vector<float> imag;
+        };
+        std::vector<BinKernel> kernels(static_cast<size_t>(numBins_));
+        std::vector<size_t> windowSizes(static_cast<size_t>(numBins_), 0);
+
+        for (int k = 0; k < numBins_; ++k) {
+            const float freq = freqs_[static_cast<size_t>(k)];
+            size_t windowSize = static_cast<size_t>(
+                params_.sampleRate * Q_ / freq);
+            windowSize = std::min(windowSize, numSamples);
+            windowSize = std::min(windowSize, size_t(8192));
+            if (windowSize < 32)
+                continue;
+
+            windowSizes[static_cast<size_t>(k)] = windowSize;
+            auto& kernel = kernels[static_cast<size_t>(k)];
+            kernel.real.resize(windowSize);
+            kernel.imag.resize(windowSize);
+            const float omega = kTwoPi * freq / params_.sampleRate;
+            const float denominator = static_cast<float>(windowSize - 1);
+            for (size_t n = 0; n < windowSize; ++n) {
+                const float window = 0.5f * (1.0f - std::cos(
+                    kTwoPi * static_cast<float>(n) / denominator));
+                kernel.real[n] = window * std::cos(omega * static_cast<float>(n));
+                kernel.imag[n] = window * std::sin(omega * static_cast<float>(n));
+            }
+        }
+
+        for (size_t pos = 0; pos + 512 < numSamples; pos += lastHopSize_) {
+            std::vector<float> frameMags(static_cast<size_t>(numBins_), 0.0f);
+            const size_t remaining = numSamples - pos;
 
             for (int k = 0; k < numBins_; ++k) {
-                float freq = freqs_[k];
-                // Window length proportional to period * Q
-                size_t N = static_cast<size_t>(params_.sampleRate * Q_ / freq);
-                N = std::min(N, numSamples - pos);
-                N = std::min(N, size_t(8192));
-                if (N < 32) continue;
+                const size_t index = static_cast<size_t>(k);
+                const size_t baseWindowSize = windowSizes[index];
+                if (baseWindowSize < 32)
+                    continue;
 
-                float re = 0.0f, im = 0.0f;
-                float w = kTwoPi * freq / params_.sampleRate;
-                for (size_t n = 0; n < N; ++n) {
-                    float window = 0.5f * (1.0f - std::cos(kTwoPi * n / (N - 1))); // Hann
-                    float s = samples[pos + n] * window;
-                    re += s * std::cos(w * n);
-                    im += s * std::sin(w * n);
+                // Match the original truncated-tail behavior exactly: when
+                // fewer samples remain than the nominal window, its Hann
+                // window must be recomputed for that shorter N.
+                const size_t windowSize = std::min(baseWindowSize, remaining);
+                if (windowSize < 32)
+                    continue;
+
+                float re = 0.0f;
+                float im = 0.0f;
+                if (windowSize == baseWindowSize) {
+                    const auto& kernel = kernels[index];
+                    for (size_t n = 0; n < windowSize; ++n) {
+                        const float sample = samples[pos + n];
+                        re += sample * kernel.real[n];
+                        im += sample * kernel.imag[n];
+                    }
+                } else {
+                    const float freq = freqs_[index];
+                    const float omega = kTwoPi * freq / params_.sampleRate;
+                    const float denominator = static_cast<float>(windowSize - 1);
+                    for (size_t n = 0; n < windowSize; ++n) {
+                        const float window = 0.5f * (1.0f - std::cos(
+                            kTwoPi * static_cast<float>(n) / denominator));
+                        const float sample = samples[pos + n] * window;
+                        re += sample * std::cos(omega * static_cast<float>(n));
+                        im += sample * std::sin(omega * static_cast<float>(n));
+                    }
                 }
-                float norm = 1.0f / static_cast<float>(N);
-                frameMags[k] = std::sqrt(re * re + im * im) * norm;
+
+                const float norm = 1.0f / static_cast<float>(windowSize);
+                frameMags[index] = std::sqrt(re * re + im * im) * norm;
             }
             spectrogram.push_back(std::move(frameMags));
         }
