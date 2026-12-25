@@ -158,8 +158,8 @@ Instrument profile binary format v2 persists the new take/event data and the
 per-microphone key data. The loader continues to accept v1 profiles and
 populates their original single-key representation.
 
-WAV and AIFF decoders preserve front-left/front-right channels alongside the
-mono analysis signal. Per-key stereo position is derived from the left/right
+WAV and AIFF decoders accumulate front-left/front-right energy statistics
+alongside the mono analysis signal without retaining duplicate channel buffers. Per-key stereo position is derived from the left/right
 energy balance; width is derived from the side-to-mid energy ratio. Resonance
 modes are spectral estimates from the available sample recordings, not
 calibrated measurements from a dedicated impulse-response capture. Other
