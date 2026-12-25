@@ -23,6 +23,9 @@ public:
     static constexpr size_t kMaxBlock = 512;
 
     void prepare(float sampleRate, size_t maxVoices = kDefaultPolyphony) {
+        // Perform CPU capability probing before the first callback. Hot SIMD
+        // kernels use this immutable cached result without one-time guards.
+        (void)CpuFeatures::cached();
         sampleRate_ = sampleRate;
         maxVoices_ = std::max<size_t>(1, std::min(maxVoices, kMaxPolyphony));
 
