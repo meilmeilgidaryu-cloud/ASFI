@@ -152,7 +152,7 @@ void SampleFreeSynthController::sendEditorEvent(
     if (attributes &&
         attributes->setBinary(kEditorEventAttributeId, &event,
                               static_cast<Steinberg::uint32>(sizeof(event))) ==
-            Steinberg::kResultTrue) {
+            Steinberg::kResultOk) {
         sendMessage(message);
     }
     message->release();
