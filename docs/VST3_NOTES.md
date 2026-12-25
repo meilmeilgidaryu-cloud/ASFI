@@ -11,7 +11,7 @@ Configure with:
 
 ```bash
 cmake -S . -B build -DSFS_BUILD_VST3=ON -DSFS_ENABLE_AVX2=OFF
-cmake --build build --target SampleFreeSynth_VST3 --parallel
+cmake --build build --target SampleFreeSynth --parallel
 ```
 
 The VST3 bundle contains a native `IAudioProcessor` and `IEditController`.
