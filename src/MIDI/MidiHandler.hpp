@@ -73,7 +73,7 @@ public:
     }
 
     void injectPitchBend(float semitones) {
-        if (pbCb_) pbCb_(clamp(semitones, -24.0f, 24.0f));
+        if (pbCb_) pbCb_(clamp(semitones, -2.0f, 2.0f));
     }
 
     void shutdown() { close(); }
