@@ -687,7 +687,10 @@ public:
                 }
                 const auto& targetSample = target->second;
                 const auto& referenceSample = reference->second;
-                if (targetSample.onsetCount == 0 ||
+                // A relative offset/response cannot be calibrated from a
+                // lone microphone. Leave its measurement flags false.
+                if (group.size() < 2 ||
+                    targetSample.onsetCount == 0 ||
                     referenceSample.onsetCount == 0)
                     continue;
 
