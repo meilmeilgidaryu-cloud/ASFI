@@ -722,6 +722,21 @@ int main() {
     restoredEngine.process(restoredOutputs, 1, static_cast<int>(restoredSilence.size()));
     for (float sample : restoredSilence) assert(sample == 0.0f);
     restoredEngine.reset();
+
+    // Sessions serialized by the original four-parameter adapter still load;
+    // the expanded DSP controls retain their safe defaults.
+    const std::array<float, 4> legacyPluginState{0.25f, 0.65f, 0.1f, 0.2f};
+    PluginProcessor legacyRestoredEngine;
+    legacyRestoredEngine.setState(
+        reinterpret_cast<const uint8_t*>(legacyPluginState.data()),
+        sizeof(legacyPluginState));
+    assert(std::abs(legacyRestoredEngine.getParameter(
+        PluginProcessor::kMasterVolume) - 0.25f) < 1e-6f);
+    assert(std::abs(legacyRestoredEngine.getParameter(
+        PluginProcessor::kAttackScale) - 0.5f) < 1e-6f);
+    assert(std::abs(legacyRestoredEngine.getParameter(
+        PluginProcessor::kDetune) - 0.575f) < 1e-6f);
+
     pluginEngine.handleNoteOff(60, 0.4f);
     pluginEngine.reset();
 
