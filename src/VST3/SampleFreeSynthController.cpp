@@ -71,15 +71,15 @@ Steinberg::tresult PLUGIN_API SampleFreeSynthController::initialize(
                             flags, kReverbId);
     parameters.addParameter(STR16("Sympathetic Resonance"), STR16("%"), 0, 0.35,
                             flags, kSympatheticId);
-    parameters.addParameter(STR16("Attack Time"), STR16("s"), 0, 0.04040404,
+    parameters.addParameter(STR16("Attack Time"), STR16("%"), 0, 0.04040404,
                             flags, kAttackScaleId);
-    parameters.addParameter(STR16("Decay Time"), STR16("s"), 0, 0.19191919,
+    parameters.addParameter(STR16("Decay Time"), STR16("%"), 0, 0.19191919,
                             flags, kDecayScaleId);
-    parameters.addParameter(STR16("Release Time"), STR16("s"), 0, 0.05527638,
+    parameters.addParameter(STR16("Release Time"), STR16("%"), 0, 0.05527638,
                             flags, kReleaseScaleId);
     parameters.addParameter(STR16("Inharmonicity"), STR16("%"), 0, 0.5,
                             flags, kInharmonicityId);
-    parameters.addParameter(STR16("Tuning Offset"), STR16("cents"), 0, 0.575,
+    parameters.addParameter(STR16("Tuning Offset"), STR16("%"), 0, 0.575,
                             flags, kDetuneId);
     parameters.addParameter(STR16("Resonance"), STR16("%"), 0, 0.35,
                             flags, kResonanceId);
