@@ -490,12 +490,12 @@ public:
                     key.decay = tonal.decay;
                     key.residual = tonal.residual;
                     key.attackTime = tonal.attackTime;
-                    key.attackDelaySeconds = tonal.onsetDelayMs / 1000.0f;
-                    key.frequencyBandDecayRates = tonal.bandDecayRates;
-                    key.stereoPosition = tonal.stereoPan;
-                    key.stereoWidth = tonal.stereoWidth;
-                    key.hasStereoMeasurement = tonal.stereoMeasured;
                     key.releaseTime = tonal.releaseTime;
+                    event.stereoPan = tonal.stereoPan;
+                    event.stereoWidth = tonal.stereoWidth;
+                    event.interChannelDelayMs = tonal.interChannelDelayMs;
+                    event.channelCorrelation = tonal.channelCorrelation;
+                    event.hasStereoFeatures = tonal.stereoMeasured;
                     key.keyOffNoiseGain = 0.03f + 0.02f * tonal.percussiveEnergy;
                     key.confidence = tonal.confidence;
                     key.numStrings = event.midiNote < 30 ? 1
