@@ -61,7 +61,17 @@ public:
                 msg.paramId = 7;
                 gui_.polyphonySetting = static_cast<int>(clamp(v, 1.0f,
                     static_cast<float>(kMaxPolyphony)));
-            } else {
+            } else if (id == "attack") msg.paramId = 8;
+            else if (id == "decay") msg.paramId = 9;
+            else if (id == "release") msg.paramId = 10;
+            else if (id == "inharmonicity") msg.paramId = 11;
+            else if (id == "detune") msg.paramId = 12;
+            else if (id == "resonance") msg.paramId = 13;
+            else if (id == "sympathetic") msg.paramId = 14;
+            else if (id == "hammer_noise") msg.paramId = 15;
+            else if (id == "mech_noise") msg.paramId = 16;
+            else if (id == "stereo_width") msg.paramId = 17;
+            else {
                 return;
             }
 
@@ -411,6 +421,26 @@ private:
                 const size_t voices = static_cast<size_t>(clamp(
                     msg.value, 1.0f, static_cast<float>(kMaxPolyphony)));
                 voiceManager_.setMaxVoices(voices);
+            } else if (msg.paramId == 8) {
+                voiceManager_.setAttackScale(msg.value / 0.005f);
+            } else if (msg.paramId == 9) {
+                voiceManager_.setDecayTimeScale(msg.value / 2.0f);
+            } else if (msg.paramId == 10) {
+                voiceManager_.setReleaseScale(msg.value / 0.12f);
+            } else if (msg.paramId == 11) {
+                voiceManager_.setInharmonicityScale(msg.value);
+            } else if (msg.paramId == 12) {
+                voiceManager_.setDetuneCents(msg.value);
+            } else if (msg.paramId == 13) {
+                voiceManager_.setResonanceScale(msg.value / 0.35f);
+            } else if (msg.paramId == 14) {
+                voiceManager_.setSympatheticGain(msg.value / 0.35f);
+            } else if (msg.paramId == 15) {
+                voiceManager_.setHammerNoiseGain(msg.value / 0.4f);
+            } else if (msg.paramId == 16) {
+                voiceManager_.setMechanicalNoiseGain(msg.value / 0.3f);
+            } else if (msg.paramId == 17) {
+                voiceManager_.setStereoWidth(msg.value);
             }
             break;
         default:
