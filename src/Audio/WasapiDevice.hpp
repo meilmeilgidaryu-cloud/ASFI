@@ -52,6 +52,7 @@ public:
     void shutdown();
 
     bool isRunning() const noexcept { return running_.load(); }
+    bool isHardwareActive() const noexcept { return hardwareActive_.load(); }
     float getCpuLoad() const noexcept { return cpuLoad_.load(); }
     int getActualSampleRate() const noexcept { return actualSampleRate_; }
     int getActualBufferSize() const noexcept { return actualBufferSize_; }
@@ -80,6 +81,7 @@ private:
 
     AudioCallback callback_;
     std::atomic<bool> running_{false};
+    std::atomic<bool> hardwareActive_{false};
     std::atomic<float> cpuLoad_{0.0f};
     int actualSampleRate_ = 48000;
     int actualBufferSize_ = 256;
