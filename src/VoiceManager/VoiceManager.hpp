@@ -37,7 +37,7 @@ public:
         }
         activeIdx_.reserve(kMaxPolyphony);
         sympatheticFrequencies_.reserve(SympatheticResonance::kMaxSympathetic);
-        heldNoteCounts_.fill(0);
+        heldNotes_.fill(false);
         pitchBendSemitones_ = 0.0f;
         sympathetic_.prepare(sampleRate);
         activeCount_ = 0;
@@ -137,20 +137,15 @@ public:
         voices_[idx].setPitchBend(pitchBendSemitones_);
         voices_[idx].setBrightness(brightness_);
         voices_[idx].noteOn(ev, voiceKeys_[idx], profile_->soundboardModes, masterGain_);
-        if (ev.midiNote >= 0 && ev.midiNote < static_cast<int>(heldNoteCounts_.size()) &&
-            heldNoteCounts_[static_cast<size_t>(ev.midiNote)] <
-                std::numeric_limits<uint16_t>::max()) {
-            ++heldNoteCounts_[static_cast<size_t>(ev.midiNote)];
-        }
+        if (ev.midiNote >= 0 && ev.midiNote < static_cast<int>(heldNotes_.size()))
+            heldNotes_[static_cast<size_t>(ev.midiNote)] = true;
         ++activeCount_;
         updateSympatheticFromProfile();
     }
 
     void noteOff(const NoteOffEvent& ev) {
-        if (ev.midiNote >= 0 && ev.midiNote < static_cast<int>(heldNoteCounts_.size())) {
-            auto& count = heldNoteCounts_[static_cast<size_t>(ev.midiNote)];
-            if (count > 0) --count;
-        }
+        if (ev.midiNote >= 0 && ev.midiNote < static_cast<int>(heldNotes_.size()))
+            heldNotes_[static_cast<size_t>(ev.midiNote)] = false;
         for (size_t i = 0; i < maxVoices_; ++i) {
             if (voices_[i].isActive() && voices_[i].midiNote() == ev.midiNote) {
                 if (sustainPedal_ < 0.1f)
@@ -163,7 +158,7 @@ public:
     void allNotesOff() {
         for (size_t i = 0; i < maxVoices_; ++i)
             if (voices_[i].isActive()) voices_[i].forceOff();
-        heldNoteCounts_.fill(0);
+        heldNotes_.fill(false);
         activeCount_ = 0;
         sympathetic_.reset();
     }
@@ -361,10 +356,10 @@ private:
         if (!profile_) return;
         sympatheticFrequencies_.clear();
         for (size_t note = 0;
-             note < heldNoteCounts_.size() &&
+             note < heldNotes_.size() &&
              sympatheticFrequencies_.size() < SympatheticResonance::kMaxSympathetic;
              ++note) {
-            if (heldNoteCounts_[note] == 0) continue;
+            if (!heldNotes_[note]) continue;
             sympatheticFrequencies_.push_back(
                 profile_->getKey(static_cast<int>(note)).fundamentalHz);
         }
@@ -378,7 +373,7 @@ private:
     SympatheticResonance sympathetic_;
     const InstrumentProfile* profile_ = nullptr;
     MicBlendSettings micBlend_{};
-    std::array<uint16_t, 128> heldNoteCounts_{};
+    std::array<bool, 128> heldNotes_{};
     std::vector<float> sympatheticFrequencies_;
     float sampleRate_ = 48000.0f;
     size_t maxVoices_ = kDefaultPolyphony;
