@@ -40,7 +40,7 @@ public:
         OpcodeMap group;
         OpcodeMap region;
         enum class Scope { None, Control, Global, Group, Region };
-        Scope scope = Scope::None;
+        Scope scope = Scope::Control;
         bool inRegion = false;
 
         const auto parseInteger = [](const std::string& text, int& value) noexcept {
