@@ -344,10 +344,16 @@ struct ResonatorSoA {
     alignas(32) float cosW[kMax]{};
     alignas(32) float sinW[kMax]{};
     alignas(32) float gain[kMax]{};
+    alignas(32) float baseFreqHz[kMax]{};
+    alignas(32) float decayRatePerSecond[kMax]{};
     size_t count = 0;
+    float sampleRate_ = 48000.0f;
 
     void setup(size_t index, float freqHz, float decayRate, float g, float sampleRate) noexcept {
         if (index >= kMax) return;
+        sampleRate_ = sampleRate;
+        baseFreqHz[index] = freqHz;
+        decayRatePerSecond[index] = decayRate;
         const float w = kTwoPi * freqHz / sampleRate;
         const float r = std::exp(-decayRate / sampleRate);
         cosW[index] = r * std::cos(w);
@@ -356,6 +362,19 @@ struct ResonatorSoA {
         re[index] = 0.0f;
         im[index] = 0.0f;
         if (index + 1 > count) count = index + 1;
+    }
+
+    // Retune the active resonators without resetting their phase state.
+    // baseFreqHz stores the unbent partial frequency for each lane.
+    void setFrequencyRatio(float ratio) noexcept {
+        ratio = std::max(0.1f, std::min(10.0f, ratio));
+        const float invSampleRate = 1.0f / std::max(sampleRate_, 1.0f);
+        for (size_t i = 0; i < count; ++i) {
+            const float w = kTwoPi * baseFreqHz[i] * ratio * invSampleRate;
+            const float radius = std::exp(-decayRatePerSecond[i] * invSampleRate);
+            cosW[i] = radius * std::cos(w);
+            sinW[i] = radius * std::sin(w);
+        }
     }
 
     void excite(float impulse) noexcept {
