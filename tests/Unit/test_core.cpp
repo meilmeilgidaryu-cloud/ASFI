@@ -363,10 +363,85 @@ int main() {
     assert(std::abs(rifxAudio.samples[0] - 0.5f) < 1e-7f);
     assert(std::abs(rifxAudio.samples[1] + 0.5f) < 1e-7f);
 
+    // RIFX float32 payloads require endian-aware bit reconstruction too.
+    const auto rifxFloatPath = wavTestDir / "big-endian-float.WAVE";
+    {
+        std::ofstream out(rifxFloatPath, std::ios::binary);
+        assert(out.good());
+        out.write("RIFX", 4);
+        writeBEU32(out, 44); // WAVE(4) + fmt(24) + data(16)
+        out.write("WAVE", 4);
+        out.write("fmt ", 4);
+        writeBEU32(out, 16);
+        writeBEU16(out, 3);  // IEEE float
+        writeBEU16(out, 1);  // mono
+        writeBEU32(out, 48000);
+        writeBEU32(out, 48000 * 4);
+        writeBEU16(out, 4);
+        writeBEU16(out, 32);
+        out.write("data", 4);
+        writeBEU32(out, 8);
+        const uint8_t float32Samples[8] = {
+            0x3F, 0x00, 0x00, 0x00, // +0.5f
+            0xBF, 0x00, 0x00, 0x00  // -0.5f
+        };
+        out.write(reinterpret_cast<const char*>(float32Samples),
+                  sizeof(float32Samples));
+        assert(out.good());
+    }
+    const WavData rifxFloatAudio = WavLoader::load(rifxFloatPath.string());
+    assert(rifxFloatAudio.valid);
+    assert(rifxFloatAudio.bitsPerSample == 32);
+    assert(std::abs(rifxFloatAudio.samples[0] - 0.5f) < 1e-7f);
+    assert(std::abs(rifxFloatAudio.samples[1] + 0.5f) < 1e-7f);
+
+    // WAVE_FORMAT_EXTENSIBLE's 5.1 speaker mask is honored during fold-down.
+    // An isolated LFE signal must not leak into the tonal measurement signal.
+    const auto surroundPath = wavTestDir / "surround-lfe.wav";
+    {
+        std::ofstream out(surroundPath, std::ios::binary);
+        assert(out.good());
+        out.write("RIFF", 4);
+        writeU32Le(out, 72); // WAVE(4) + fmt(48) + data(20)
+        out.write("WAVE", 4);
+        out.write("fmt ", 4);
+        writeU32Le(out, 40);
+        writeU16Le(out, 0xFFFE);
+        writeU16Le(out, 6);
+        writeU32Le(out, 48000);
+        writeU32Le(out, 48000 * 12);
+        writeU16Le(out, 12);
+        writeU16Le(out, 16);
+        writeU16Le(out, 22);
+        writeU16Le(out, 16);
+        writeU32Le(out, 0x3F); // FL, FR, FC, LFE, BL, BR
+        writeU32Le(out, 1);
+        writeU16Le(out, 0);
+        writeU16Le(out, 0x0010);
+        const uint8_t guidTail[8] = {
+            0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71
+        };
+        out.write(reinterpret_cast<const char*>(guidTail), sizeof(guidTail));
+        out.write("data", 4);
+        writeU32Le(out, 12);
+        writeU16Le(out, 0);
+        writeU16Le(out, 0);
+        writeU16Le(out, 0);
+        writeU16Le(out, 32767); // LFE only
+        writeU16Le(out, 0);
+        writeU16Le(out, 0);
+        assert(out.good());
+    }
+    const WavData surroundAudio = WavLoader::load(surroundPath.string());
+    assert(surroundAudio.valid);
+    assert(surroundAudio.numChannels == 6);
+    assert(surroundAudio.numFrames == 1);
+    assert(std::abs(surroundAudio.samples[0]) < 1e-7f);
+
     // All six supported audio fixtures now exist: WAV, AIFF, AIFC, FLAC,
     // truncated WAV, and WAVE_FORMAT_EXTENSIBLE WAV.
     const auto discoveredAudio = WavLoader::findAudioFiles(wavTestDir.string());
-    assert(discoveredAudio.size() == 8);
+    assert(discoveredAudio.size() == 10);
 
     // SFZ path normalization works on both Windows and POSIX and malformed
     // integer opcodes are ignored rather than throwing out of measurement.
