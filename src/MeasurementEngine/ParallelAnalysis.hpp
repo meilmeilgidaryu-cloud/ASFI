@@ -20,12 +20,25 @@ struct ParallelNoteJob {
     MicSlot mic = MicSlot::Close;
     std::string path;
     float velocityCenter = 0.75f;
+    uint8_t velocityMin = 1;
+    uint8_t velocityMax = 127;
+    uint8_t measuredVelocity = 64;
+    uint16_t takeIndex = 0;
+    uint16_t roundRobinIndex = 0;
+    uint32_t groupId = 0;
 };
 
 struct ParallelNoteResult {
     int midiNote = 60;
     MicSlot mic = MicSlot::Close;
     KeyProfile key;
+    uint8_t velocityMin = 1;
+    uint8_t velocityMax = 127;
+    uint8_t measuredVelocity = 64;
+    uint16_t takeIndex = 0;
+    uint16_t roundRobinIndex = 0;
+    uint32_t groupId = 0;
+    std::string sourcePath;
     float score = 0.0f;
     bool ok = false;
 };
@@ -47,6 +60,13 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
                 ParallelNoteResult result;
                 result.midiNote = jobs[i].midiNote;
                 result.mic = jobs[i].mic;
+                result.velocityMin = jobs[i].velocityMin;
+                result.velocityMax = jobs[i].velocityMax;
+                result.measuredVelocity = jobs[i].measuredVelocity;
+                result.takeIndex = jobs[i].takeIndex;
+                result.roundRobinIndex = jobs[i].roundRobinIndex;
+                result.groupId = jobs[i].groupId;
+                result.sourcePath = jobs[i].path;
 
                 // Every job increments the completion counter, including jobs
                 // skipped due to cancellation or failed decoding. This keeps the
@@ -67,6 +87,7 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
                             key.decay = analysis.decay;
                             key.residual = analysis.residual;
                             key.attackTime = analysis.attackTime;
+                            key.attackDelaySeconds = analysis.onsetDelaySeconds;
                             key.confidence = analysis.confidence;
                             key.releaseTime = 0.08f + 0.05f *
                                 (1.0f - static_cast<float>(jobs[i].midiNote - 21) / 87.0f);
