@@ -51,12 +51,35 @@ Steinberg::tresult PLUGIN_API SampleFreeSynthController::setComponentState(
 
 Steinberg::tresult PLUGIN_API SampleFreeSynthController::setState(
     Steinberg::IBStream* state) {
-    return state ? Steinberg::kResultOk : Steinberg::kInvalidArgument;
+    if (!state) return Steinberg::kInvalidArgument;
+
+    Steinberg::IBStreamer streamer(state, kLittleEndian);
+    const Steinberg::Vst::ParamID ids[] = {
+        kMasterVolumeId, kBrightnessId, kReverbId, kSympatheticId
+    };
+    for (const auto id : ids) {
+        float value = 0.0f;
+        if (!streamer.readFloat(value) || !std::isfinite(value))
+            return Steinberg::kResultFalse;
+        setParamNormalized(id, std::clamp(value, 0.0f, 1.0f));
+    }
+    return Steinberg::kResultOk;
 }
 
 Steinberg::tresult PLUGIN_API SampleFreeSynthController::getState(
     Steinberg::IBStream* state) {
-    return state ? Steinberg::kResultOk : Steinberg::kInvalidArgument;
+    if (!state) return Steinberg::kInvalidArgument;
+
+    Steinberg::IBStreamer streamer(state, kLittleEndian);
+    const Steinberg::Vst::ParamID ids[] = {
+        kMasterVolumeId, kBrightnessId, kReverbId, kSympatheticId
+    };
+    for (const auto id : ids) {
+        const float value = static_cast<float>(getParamNormalized(id));
+        if (!streamer.writeFloat(value))
+            return Steinberg::kResultFalse;
+    }
+    return Steinberg::kResultOk;
 }
 
 Steinberg::IPlugView* PLUGIN_API SampleFreeSynthController::createView(
