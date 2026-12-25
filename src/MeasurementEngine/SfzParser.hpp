@@ -251,10 +251,19 @@ public:
                             ref.micDistanceMeters = static_cast<float>(distanceMeters);
                     }
                 }
+                std::string micDelay = get("micdelay");
+                if (micDelay.empty())
+                    micDelay = get("mic_delay");
+                if (micDelay.empty()) {
+                    micDelay = get("mic_delay_ms");
+                    if (!micDelay.empty() &&
+                        lower(micDelay).find("ms") == std::string::npos)
+                        micDelay += "ms";
+                }
                 const std::string micContext =
                     get("mic") + " " + get("mic_name") + " " +
                     get("mic_type") + " " + get("mic_position") + " " +
-                    get("mic_orientation") + " micdelay=" + get("mic_delay") +
+                    get("mic_orientation") + " micdelay=" + micDelay +
                     " azimuth=" + get("mic_azimuth_deg") + "deg elevation=" +
                     get("mic_elevation_deg") + "deg " + sampleName;
                 KontaktMapper::inferMicMetadata(ref, micContext);
