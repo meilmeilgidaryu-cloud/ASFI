@@ -288,13 +288,11 @@ bool WasapiDevice::startSharedMode(const AudioSettings& settings) {
         mixFormat_->nChannels == 0)
         return false;
 
-    const REFERENCE_TIME requestedDuration = static_cast<REFERENCE_TIME>(
-        10000000.0 * static_cast<double>(settings.bufferSize) /
-        static_cast<double>(settings.sampleRate) * 3.0);
-
+    // For shared-mode event-driven streams Windows chooses the engine's
+    // periodicity and buffer size. Both duration parameters must be zero.
     hr = client_->Initialize(AUDCLNT_SHAREMODE_SHARED,
                              AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-                             requestedDuration, 0, mixFormat_, nullptr);
+                             0, 0, mixFormat_, nullptr);
     if (FAILED(hr))
         return false;
 
