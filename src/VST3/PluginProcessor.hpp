@@ -9,6 +9,7 @@
 #include <atomic>
 #include <algorithm>
 #include <cstring>
+#include <cmath>
 
 namespace sfs {
 
@@ -37,6 +38,15 @@ public:
         voiceManager_.setBrightness(brightness_);
         voiceManager_.setPitchBend(0.0f);
         voiceManager_.setSympatheticGain(sympathetic_);
+        voiceManager_.setAttackScale(0.2f + 1.6f * attackScale_);
+        voiceManager_.setDecayTimeScale(0.1f + 1.8f * decayScale_);
+        voiceManager_.setReleaseScale(0.1f + 1.8f * releaseScale_);
+        voiceManager_.setInharmonicityScale(inharmonicity_ * 2.0f);
+        voiceManager_.setDetuneCents(detune_ * 40.0f - 20.0f);
+        voiceManager_.setResonanceScale(resonance_ * 3.0f);
+        voiceManager_.setHammerNoiseGain(hammerNoise_ * 3.0f);
+        voiceManager_.setMechanicalNoiseGain(mechanicalNoise_ * 3.0f);
+        voiceManager_.setStereoWidth(stereoWidth_);
         reverb_.prepare(static_cast<float>(sampleRate));
         reverb_.setMix(reverbMix_);
         prepared_ = true;
@@ -133,15 +143,33 @@ public:
         kBrightness,
         kReverb,
         kSympathetic,
+        kAttackScale,
+        kDecayScale,
+        kReleaseScale,
+        kInharmonicity,
+        kDetune,
+        kResonance,
+        kHammerNoise,
+        kMechanicalNoise,
+        kStereoWidth,
         kNumParams
     };
 
     float getParameter(int index) const {
         switch (index) {
             case kMasterVolume: return masterVolume_;
-            case kBrightness:   return brightness_;
-            case kReverb:       return reverbMix_;
-            case kSympathetic:  return sympathetic_;
+            case kBrightness: return brightness_;
+            case kReverb: return reverbMix_;
+            case kSympathetic: return sympathetic_;
+            case kAttackScale: return attackScale_;
+            case kDecayScale: return decayScale_;
+            case kReleaseScale: return releaseScale_;
+            case kInharmonicity: return inharmonicity_;
+            case kDetune: return detune_;
+            case kResonance: return resonance_;
+            case kHammerNoise: return hammerNoise_;
+            case kMechanicalNoise: return mechanicalNoise_;
+            case kStereoWidth: return stereoWidth_;
             default: return 0.0f;
         }
     }
@@ -167,6 +195,42 @@ public:
                 sympathetic_ = value;
                 if (prepared_) voiceManager_.setSympatheticGain(value);
                 break;
+            case kAttackScale:
+                attackScale_ = value;
+                if (prepared_) voiceManager_.setAttackScale(0.2f + 1.6f * value);
+                break;
+            case kDecayScale:
+                decayScale_ = value;
+                if (prepared_) voiceManager_.setDecayTimeScale(0.1f + 1.8f * value);
+                break;
+            case kReleaseScale:
+                releaseScale_ = value;
+                if (prepared_) voiceManager_.setReleaseScale(0.1f + 1.8f * value);
+                break;
+            case kInharmonicity:
+                inharmonicity_ = value;
+                if (prepared_) voiceManager_.setInharmonicityScale(value * 2.0f);
+                break;
+            case kDetune:
+                detune_ = value;
+                if (prepared_) voiceManager_.setDetuneCents(value * 40.0f - 20.0f);
+                break;
+            case kResonance:
+                resonance_ = value;
+                if (prepared_) voiceManager_.setResonanceScale(value * 3.0f);
+                break;
+            case kHammerNoise:
+                hammerNoise_ = value;
+                if (prepared_) voiceManager_.setHammerNoiseGain(value * 3.0f);
+                break;
+            case kMechanicalNoise:
+                mechanicalNoise_ = value;
+                if (prepared_) voiceManager_.setMechanicalNoiseGain(value * 3.0f);
+                break;
+            case kStereoWidth:
+                stereoWidth_ = value;
+                if (prepared_) voiceManager_.setStereoWidth(value);
+                break;
         }
     }
 
@@ -176,32 +240,54 @@ public:
             case kMasterVolume: return "Master Volume";
             case kBrightness:   return "Brightness";
             case kReverb:       return "Reverb";
-            case kSympathetic:  return "Sympathetic";
+            case kSympathetic: return "Sympathetic";
+            case kAttackScale: return "Attack Time Scale";
+            case kDecayScale: return "Decay Time Scale";
+            case kReleaseScale: return "Release Time Scale";
+            case kInharmonicity: return "Inharmonicity";
+            case kDetune: return "String Detune";
+            case kResonance: return "Resonance";
+            case kHammerNoise: return "Hammer Noise";
+            case kMechanicalNoise: return "Mechanical Noise";
+            case kStereoWidth: return "Stereo Width";
             default: return "Param";
         }
     }
 
     // State save/restore (simple)
     void getState(std::vector<uint8_t>& data) const {
-        data.clear();
-        // Minimal: just the four parameters
-        float params[4] = {masterVolume_, brightness_, reverbMix_, sympathetic_};
+        std::array<float, kNumParams> params{};
+        for (int index = 0; index < kNumParams; ++index)
+            params[static_cast<size_t>(index)] = getParameter(index);
         data.resize(sizeof(params));
-        std::memcpy(data.data(), params, sizeof(params));
+        std::memcpy(data.data(), params.data(), sizeof(params));
     }
 
     void setState(const uint8_t* data, size_t size) {
-        if (data && size >= sizeof(float) * 4) {
-            float params[4]{};
-            std::memcpy(params, data, sizeof(params));
+        if (!data || size < sizeof(float) * 4)
+            return;
+
+        if (size >= sizeof(float) * kNumParams) {
+            std::array<float, kNumParams> params{};
+            std::memcpy(params.data(), data, sizeof(params));
             for (float value : params)
                 if (!std::isfinite(value))
                     return;
-            setParameter(kMasterVolume, params[0]);
-            setParameter(kBrightness, params[1]);
-            setParameter(kReverb, params[2]);
-            setParameter(kSympathetic, params[3]);
+            for (int index = 0; index < kNumParams; ++index)
+                setParameter(index, params[static_cast<size_t>(index)]);
+            return;
         }
+
+        // Backward compatibility with the original four-parameter state.
+        std::array<float, 4> legacy{};
+        std::memcpy(legacy.data(), data, sizeof(legacy));
+        for (float value : legacy)
+            if (!std::isfinite(value))
+                return;
+        setParameter(kMasterVolume, legacy[0]);
+        setParameter(kBrightness, legacy[1]);
+        setParameter(kReverb, legacy[2]);
+        setParameter(kSympathetic, legacy[3]);
     }
 
     void setMaxVoices(size_t n) {
@@ -227,6 +313,15 @@ private:
     float brightness_ = 0.5f;
     float reverbMix_ = 0.15f;
     float sympathetic_ = 0.35f;
+    float attackScale_ = 0.5f;
+    float decayScale_ = 0.5f;
+    float releaseScale_ = 0.5f;
+    float inharmonicity_ = 0.5f;
+    float detune_ = 0.575f;
+    float resonance_ = 1.0f / 3.0f;
+    float hammerNoise_ = 1.0f / 3.0f;
+    float mechanicalNoise_ = 1.0f / 3.0f;
+    float stereoWidth_ = 0.75f;
 };
 
 } // namespace sfs
