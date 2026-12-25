@@ -41,7 +41,7 @@ bool saveInstrumentProfile(const InstrumentProfile& profile,
         !writeString(profile.manufacturer) ||
         !writeString(profile.model) ||
         !writeString(profile.measurementEngineVersion) ||
-        !writeString(profile.formatVersion))
+        !writeString("3.0"))
         return false;
 
     writePod(profile.profileId);
