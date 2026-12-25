@@ -184,6 +184,8 @@ public:
 
                 const std::string trigger = lower(get("trigger"));
                 const std::string label = lower(get("sw_label") + " " + get("label"));
+                ref.hasArticulationMapping =
+                    !trigger.empty() || !label.empty();
                 if (trigger.find("release") != std::string::npos ||
                     label.find("release") != std::string::npos) {
                     ref.articulation = KontaktArticulation::Release;
