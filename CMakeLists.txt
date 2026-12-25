@@ -164,6 +164,9 @@ if(SFS_BUILD_VST3)
         ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(SampleFreeSynth PRIVATE
         sdk sfs_voice sfs_synthesis sfs_dsp sfs_core)
+    if(WIN32)
+        target_link_libraries(SampleFreeSynth PRIVATE user32 gdi32)
+    endif()
     smtg_target_configure_version_file(SampleFreeSynth)
 
     if(WIN32)
