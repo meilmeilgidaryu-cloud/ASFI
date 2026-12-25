@@ -360,7 +360,7 @@ struct Simd {
 
     static void clear(float* dst, size_t n) noexcept {
 #if SFS_HAS_AVX2
-        static const bool use = CpuFeatures::detect().avx2;
+        const bool use = CpuFeatures::cached().avx2;
         if (use) {
             if (isAligned32(dst))
                 clear_aligned_avx2(dst, n);
@@ -374,7 +374,7 @@ struct Simd {
 
     static void mul(float* dst, const float* a, const float* b, size_t n) noexcept {
 #if SFS_HAS_AVX2
-        static const bool use = CpuFeatures::detect().avx2;
+        const bool use = CpuFeatures::cached().avx2;
         if (use) { mul_avx2(dst, a, b, n); return; }
 #endif
         mul_scalar(dst, a, b, n);
@@ -382,7 +382,7 @@ struct Simd {
 
     static float sumSquares(const float* src, size_t n) noexcept {
 #if SFS_HAS_AVX2
-        static const bool use = CpuFeatures::detect().avx2;
+        const bool use = CpuFeatures::cached().avx2;
         if (use) return sumSquares_avx2(src, n);
 #endif
         return sumSquares_scalar(src, n);
@@ -390,7 +390,7 @@ struct Simd {
 
     static void softClip(float* data, size_t n) noexcept {
 #if SFS_HAS_AVX2
-        static const bool use = CpuFeatures::detect().avx2;
+        const bool use = CpuFeatures::cached().avx2;
         if (use) { softClip_avx2(data, n); return; }
 #endif
         softClip_scalar(data, n);
