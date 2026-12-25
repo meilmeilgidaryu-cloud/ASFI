@@ -110,6 +110,15 @@ bool saveInstrumentProfile(const InstrumentProfile& profile,
 
     for (int keyIndex = 0; keyIndex < numKeys; ++keyIndex) {
         const auto& key = profile.keys[static_cast<size_t>(keyIndex)];
+        const uint32_t modeCount = static_cast<uint32_t>(
+            std::min(key.bodyModes.size(), static_cast<size_t>(kMaxModes)));
+        writePod(modeCount);
+        for (uint32_t modeIndex = 0; modeIndex < modeCount; ++modeIndex)
+            writePod(key.bodyModes[modeIndex]);
+    }
+
+    for (int keyIndex = 0; keyIndex < numKeys; ++keyIndex) {
+        const auto& key = profile.keys[static_cast<size_t>(keyIndex)];
         const uint32_t takeCount = static_cast<uint32_t>(
             std::min(key.velocityTakes.size(),
                      static_cast<size_t>(kMaximumVelocityTakesPerKey)));
@@ -151,6 +160,11 @@ bool saveInstrumentProfile(const InstrumentProfile& profile,
             for (uint32_t partialIndex = 0; partialIndex < partialCount;
                  ++partialIndex)
                 writePod(take.partials[partialIndex]);
+            const uint32_t modeCount = static_cast<uint32_t>(
+                std::min(take.bodyModes.size(), static_cast<size_t>(kMaxModes)));
+            writePod(modeCount);
+            for (uint32_t modeIndex = 0; modeIndex < modeCount; ++modeIndex)
+                writePod(take.bodyModes[modeIndex]);
             writePod(take.decay);
             writePod(take.residual);
             writePod(take.confidence);
@@ -289,6 +303,18 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
 
         for (int keyIndex = 0; keyIndex < profile.numKeys; ++keyIndex) {
             auto& key = profile.keys[static_cast<size_t>(keyIndex)];
+            uint32_t modeCount = 0;
+            if (!readPod(modeCount) || modeCount > kMaxModes)
+                return false;
+            key.bodyModes.resize(modeCount);
+            for (auto& mode : key.bodyModes) {
+                if (!readPod(mode))
+                    return false;
+            }
+        }
+
+        for (int keyIndex = 0; keyIndex < profile.numKeys; ++keyIndex) {
+            auto& key = profile.keys[static_cast<size_t>(keyIndex)];
             uint32_t takeCount = 0;
             if (!readPod(takeCount) ||
                 takeCount > kMaximumVelocityTakesPerKey)
@@ -333,6 +359,14 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
                 take.partials.resize(partialCount);
                 for (auto& partial : take.partials) {
                     if (!readPod(partial))
+                        return false;
+                }
+                uint32_t modeCount = 0;
+                if (!readPod(modeCount) || modeCount > kMaxModes)
+                    return false;
+                take.bodyModes.resize(modeCount);
+                for (auto& mode : take.bodyModes) {
+                    if (!readPod(mode))
                         return false;
                 }
                 if (!readPod(take.decay) ||
