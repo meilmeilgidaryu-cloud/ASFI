@@ -185,7 +185,9 @@ public:
                     ref.groupId = parsed;
                 ref.takeId = sampleName + "#group" +
                     std::to_string(ref.groupId) + "#rr" +
-                    std::to_string(ref.roundRobin);
+                    std::to_string(ref.roundRobin) + "#vel" +
+                    std::to_string(ref.midiVelocityMin) + "-" +
+                    std::to_string(ref.midiVelocityMax);
 
                 ref.micName = get("mic_name");
                 ref.micType = get("mic_type");
