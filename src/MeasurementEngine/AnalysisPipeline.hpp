@@ -31,23 +31,42 @@ public:
         AnalysisResult result;
         result.fundamentalHz = expectedF0;
 
-        if (numSamples < 1024 || sampleRate < 8000.0f) {
-            result.confidence = 0.1f;
+        if (!samples || numSamples < 1024 ||
+            !std::isfinite(sampleRate) || sampleRate < 8000.0f ||
+            sampleRate > 384000.0f || !std::isfinite(expectedF0) ||
+            expectedF0 < 10.0f || expectedF0 > sampleRate * 0.45f) {
+            result.confidence = 0.0f;
             return result;
         }
 
-        // 1. Envelope → attack + multi-stage decay
+        // 1. Envelope → attack + multi-stage decay. Reject invalid or silent
+        // source material before it reaches CQT/partial tracking.
         const size_t hop = 256;
         std::vector<float> envelope;
         envelope.reserve(numSamples / hop + 1);
-        for (size_t i = 0; i + hop < numSamples; i += hop) {
-            float sum = 0.0f;
-            for (size_t j = 0; j < hop; ++j)
-                sum += samples[i + j] * samples[i + j];
-            envelope.push_back(std::sqrt(sum / static_cast<float>(hop)));
+        for (size_t i = 0; i + hop <= numSamples; i += hop) {
+            double sum = 0.0;
+            for (size_t j = 0; j < hop; ++j) {
+                const float sample = samples[i + j];
+                if (!std::isfinite(sample)) {
+                    result.confidence = 0.0f;
+                    return result;
+                }
+                sum += static_cast<double>(sample) * sample;
+            }
+            envelope.push_back(static_cast<float>(
+                std::sqrt(sum / static_cast<double>(hop))));
+        }
+        if (envelope.empty()) {
+            result.confidence = 0.0f;
+            return result;
         }
 
-        float peak = *std::max_element(envelope.begin(), envelope.end());
+        const float peak = *std::max_element(envelope.begin(), envelope.end());
+        if (!std::isfinite(peak) || peak < 1.0e-8f) {
+            result.confidence = 0.0f;
+            return result;
+        }
         size_t attackIdx = 0;
         for (size_t i = 0; i < envelope.size(); ++i) {
             if (envelope[i] >= peak * 0.9f) { attackIdx = i; break; }
