@@ -474,18 +474,24 @@ private:
 
         const float originalB = std::max(key.inharmonicityB, 0.0f);
         const float adjustedB = originalB * inharmonicityScale_;
-        for (size_t i = 0; i < key.partials.size(); ++i) {
-            auto& partial = key.partials[i];
+        for (auto& partial : key.partials) {
             partial.decayRate = clamp(partial.decayRate / decayTimeScale_,
                                       0.01f, 2000.0f);
             if (originalB > 1.0e-9f) {
-                const int harmonic = static_cast<int>(i + 1);
-                const float baseRatio = inharmonicPartialFreq(
-                    1.0f, originalB, harmonic);
-                const float adjustedRatio = inharmonicPartialFreq(
-                    1.0f, adjustedB, harmonic);
-                if (baseRatio > 1.0e-9f)
-                    partial.frequencyRatio *= adjustedRatio / baseRatio;
+                // Partial lists can omit harmonics, so their vector index is
+                // not necessarily the harmonic number. Estimate the harmonic
+                // from the measured frequency ratio, then modify only the
+                // inharmonicity factor while preserving the measured spacing.
+                const int harmonic = std::max(
+                    1, static_cast<int>(std::lround(partial.frequencyRatio)));
+                const float harmonicSquared =
+                    static_cast<float>(harmonic * harmonic);
+                const float baseFactor =
+                    std::sqrt(1.0f + originalB * harmonicSquared);
+                const float adjustedFactor =
+                    std::sqrt(1.0f + adjustedB * harmonicSquared);
+                if (baseFactor > 1.0e-9f)
+                    partial.frequencyRatio *= adjustedFactor / baseFactor;
             }
         }
         key.inharmonicityB = adjustedB;
