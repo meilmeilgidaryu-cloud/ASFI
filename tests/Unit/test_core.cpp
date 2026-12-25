@@ -537,6 +537,24 @@ int main() {
     assert(maxAbsInRange(waveguide220Output, 210, 230) > 0.01f);
     assert(maxAbsInRange(waveguide220Output, 100, 120) < 1e-7f);
 
+    // Sympathetic refreshes must preserve resonator energy when pitches are
+    // unchanged and when the held-note list reorders after a key is added.
+    SympatheticResonance sympatheticStateTest;
+    sympatheticStateTest.prepare(48000.0f);
+    sympatheticStateTest.setPedalAmount(1.0f);
+    const std::vector<float> oneOpenString{440.0f};
+    sympatheticStateTest.updateOpenStrings(oneOpenString, 1.0f);
+    sympatheticStateTest.inject(1.0f);
+    sympatheticStateTest.updateOpenStrings(oneOpenString, 1.0f);
+    assert(std::abs(sympatheticStateTest.process()) > 1.0e-8f);
+
+    const std::vector<float> twoOpenStrings{440.0f, 660.0f};
+    const std::vector<float> reorderedOpenStrings{660.0f, 440.0f};
+    sympatheticStateTest.updateOpenStrings(twoOpenStrings, 1.0f);
+    sympatheticStateTest.inject(1.0f);
+    sympatheticStateTest.updateOpenStrings(reorderedOpenStrings, 1.0f);
+    assert(std::abs(sympatheticStateTest.process()) > 1.0e-8f);
+
     // Inharmonicity
     std::vector<std::pair<float, float>> peaks = {
         {440.0f, 1.0f}, {881.5f, 0.7f}, {1324.0f, 0.4f}, {1768.0f, 0.25f}
