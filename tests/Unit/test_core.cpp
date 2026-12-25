@@ -64,6 +64,14 @@ int main() {
     midi.injectNoteOff(60);
     midi.injectCC(64, 0.5f);
     midi.injectPitchBend(1.25f);
+    const auto midiDevices = midi.enumerateDevices();
+    assert(!midiDevices.empty());
+    if (midiDevices.front().id == "virtual") {
+        assert(midi.open("virtual"));
+        assert(midi.isOpen());
+        midi.close();
+        assert(!midi.isOpen());
+    }
     assert(receivedNoteOn == 1);
     assert(receivedNoteOff == 1);
     assert(receivedCc == 1);
@@ -72,6 +80,10 @@ int main() {
     // VoiceManager smoke test: the voice must retain a stable KeyProfile after noteOn.
     VoiceManager manager;
     manager.prepare(48000.0f, 16);
+    manager.setMaxVoices(24);
+    assert(manager.maxVoices() == 24);
+    manager.setMaxVoices(16);
+    assert(manager.maxVoices() == 16);
     manager.setProfile(&p);
     NoteOnEvent on;
     on.midiNote = 60;
