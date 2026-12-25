@@ -510,7 +510,8 @@ int main() {
                "<global> lovel=12 hivel=96\n"
                "<group> group=17 seq_length=3\n"
                "<region> sample=\"Grand Piano/Sample C4.wav\" key=60 seq_position=2 "
-               "mic_type=Neumann mic_position=Close mic_orientation=cardioid "
+               "mic_type=\"Neumann KM184\" mic_position=\"Close ORTF\" "
+               "mic_orientation=cardioid "
                "mic_distance_mm=250 micdelay=0.35ms "
                "mic_azimuth_deg=45 mic_elevation_deg=-10\n"
                "<region> sample=\"Grand Piano/Range D4.wav\" lokey=61 hikey=64 seq_position=3\n"
@@ -532,8 +533,9 @@ int main() {
     assert(layeredRegions[0].velocityRangeKnown);
     assert(layeredRegions[0].midiVelocityMin == 12);
     assert(layeredRegions[0].midiVelocityMax == 96);
-    assert(layeredRegions[0].micType == "neumann");
-    assert(layeredRegions[0].micPositionName == "Close");
+    assert(layeredRegions[0].micType == "Neumann KM184");
+    assert(layeredRegions[0].micPositionName == "Close ORTF");
+    assert(layeredRegions[0].mic == KontaktMicPosition::Close);
     assert(layeredRegions[0].micOrientation == "cardioid");
     assert(std::abs(layeredRegions[0].micDistanceMeters - 0.25f) < 1e-6f);
     assert(std::abs(layeredRegions[0].explicitMicDelayMs - 0.35f) < 1e-5f);
@@ -557,7 +559,7 @@ int main() {
     assert(layeredRegions[4].midiNote == 65);
     assert(layeredRegions[4].articulation == KontaktArticulation::Sustain);
     assert(layeredRegions[5].midiNote == 67);
-    assert(layeredRegions[5].micType == "dpa");
+    assert(layeredRegions[5].micType == "DPA");
     assert(layeredRegions[5].micPositionName == "Room");
     assert(std::abs(layeredRegions[5].micDistanceMeters - 1.25f) < 1e-6f);
     assert(std::abs(layeredRegions[5].explicitMicDelayMs - 1.25f) < 1e-5f);
