@@ -328,8 +328,12 @@ DWORD WINAPI WasapiDevice::audioThreadProc(LPVOID param) {
 void WasapiDevice::audioThreadFunc() {
     const HRESULT comHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     const bool shouldUninitialize = SUCCEEDED(comHr);
-    if (FAILED(comHr) && comHr != RPC_E_CHANGED_MODE)
+    if (FAILED(comHr) && comHr != RPC_E_CHANGED_MODE) {
+        hardwareActive_.store(false, std::memory_order_release);
+        running_.store(false, std::memory_order_release);
+        if (stopEvent_) SetEvent(stopEvent_);
         return;
+    }
 
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
 
@@ -342,8 +346,15 @@ void WasapiDevice::audioThreadFunc() {
         const DWORD waitResult = WaitForMultipleObjects(2, events, FALSE, INFINITE);
         if (waitResult == WAIT_OBJECT_0 || !running_.load(std::memory_order_acquire))
             break;
-        if (waitResult != WAIT_OBJECT_0 + 1)
+        if (waitResult != WAIT_OBJECT_0 + 1) {
+            if (waitResult == WAIT_FAILED) {
+                hardwareActive_.store(false, std::memory_order_release);
+                running_.store(false, std::memory_order_release);
+                if (stopEvent_) SetEvent(stopEvent_);
+                break;
+            }
             continue;
+        }
 
         if (!client_ || !renderClient_ || !mixFormat_)
             break;
