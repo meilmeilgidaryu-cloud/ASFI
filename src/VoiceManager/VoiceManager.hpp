@@ -537,7 +537,21 @@ private:
         return q;
     }
     void updateSympatheticFromProfile() {
-        if (!profile_) return;
+        if (!profile_) {
+            // Never leave a previous profile's resonators sounding after the
+            // profile has been detached.
+            sympathetic_.setPedalAmount(0.0f);
+            sympathetic_.reset();
+            sympatheticFrequencies_.clear();
+            return;
+        }
+
+        // The sympathetic bank is inaudible with the pedal up. Defer its
+        // expensive frequency/coefficients rebuild until the pedal is pressed;
+        // setSustainPedal() calls this again after updating the pedal state.
+        if (sustainPedal_ < 0.01f)
+            return;
+
         sympatheticFrequencies_.clear();
 
         // Sustain-held notes remain acoustically open after the physical key
