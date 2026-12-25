@@ -70,6 +70,7 @@ int main() {
     retainedTake.velocityMax = 45;
     retainedTake.measuredVelocity = 28;
     retainedTake.hasExplicitVelocityMapping = true;
+    retainedTake.hasVelocityHint = false;
     retainedTake.takeIndex = 3;
     retainedTake.roundRobinIndex = 2;
     retainedTake.groupId = 456;
@@ -77,6 +78,15 @@ int main() {
     retainedTake.sourcePath = "Samples\\Piano C4 RR3.wav";
     retainedTake.parameters = profileV2Source->keys[39];
     profileV2Source->velocityTakes[39].push_back(retainedTake);
+    VelocityTakeProfile filenameHintTake = retainedTake;
+    filenameHintTake.velocityMin = 58;
+    filenameHintTake.velocityMax = 72;
+    filenameHintTake.measuredVelocity = 64;
+    filenameHintTake.hasExplicitVelocityMapping = false;
+    filenameHintTake.hasVelocityHint = true;
+    filenameHintTake.takeIndex = 4;
+    filenameHintTake.sourcePath = "Samples\\Piano C4 vel64 take4.wav";
+    profileV2Source->velocityTakes[39].push_back(filenameHintTake);
 
     SampleEventProfile releaseEvent;
     releaseEvent.eventType = SampleEventType::NoteRelease;
@@ -86,6 +96,9 @@ int main() {
     releaseEvent.measuredVelocity = 0;
     releaseEvent.takeIndex = 1;
     releaseEvent.groupId = 789;
+    releaseEvent.microphone = MicSlot::Room;
+    releaseEvent.hasExplicitVelocityMapping = false;
+    releaseEvent.hasVelocityHint = false;
     releaseEvent.sourcePath = "Samples\\Release C4.wav";
     releaseEvent.audioFeatures.energy = 0.125f;
     releaseEvent.hasTonalFeatures = true;
@@ -101,16 +114,22 @@ int main() {
     assert(std::abs(profileV2Loaded->keys[39].attackDelaySeconds - 0.0125f) < 1.0e-6f);
     assert(std::abs(profileV2Loaded->keys[39].frequencyBandDecayRates[3] - 6.75f) < 1.0e-6f);
     assert(profileV2Loaded->hasMicProfiles);
-    assert(profileV2Loaded->velocityTakes[39].size() == 1);
+    assert(profileV2Loaded->velocityTakes[39].size() == 2);
     const auto& loadedTake = profileV2Loaded->velocityTakes[39].front();
     assert(loadedTake.velocityMin == 12 && loadedTake.velocityMax == 45);
     assert(loadedTake.measuredVelocity == 28 && loadedTake.takeIndex == 3);
     assert(loadedTake.roundRobinIndex == 2 && loadedTake.groupId == 456);
     assert(loadedTake.microphone == MicSlot::Player);
     assert(loadedTake.sourcePath == retainedTake.sourcePath);
+    assert(loadedTake.hasExplicitVelocityMapping && !loadedTake.hasVelocityHint);
+    const auto& loadedHintTake = profileV2Loaded->velocityTakes[39][1];
+    assert(!loadedHintTake.hasExplicitVelocityMapping && loadedHintTake.hasVelocityHint);
+    assert(loadedHintTake.measuredVelocity == 64);
+    assert(loadedHintTake.sourcePath == filenameHintTake.sourcePath);
     assert(profileV2Loaded->eventProfiles.size() == 1);
     assert(profileV2Loaded->eventProfiles.front().eventType ==
            SampleEventType::NoteRelease);
+    assert(profileV2Loaded->eventProfiles.front().microphone == MicSlot::Room);
     assert(profileV2Loaded->eventProfiles.front().hasTonalFeatures);
     assert(std::abs(profileV2Loaded->eventProfiles.front().audioFeatures.energy -
                     0.125f) < 1.0e-6f);
