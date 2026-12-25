@@ -7,7 +7,7 @@
 
 A professional virtual instrument that:
 
-- Measures existing sample libraries (WAV/AIFF/FLAC + mapping)
+- Measures existing sample libraries (WAV, AIFF/AIF, selected AIFC PCM/float + SFZ/Kontakt mapping). FLAC decoding is not included yet.
 - Extracts mathematical instrument models (no PCM retained)
 - Synthesizes sound in real-time using pure algorithmic DSP only
 - Never plays back samples, wavetables, grains, or recorded audio
@@ -64,8 +64,10 @@ routed through separate single-producer/single-consumer queues; GUI model update
 back to the UI thread. The synthesis engine is prepared at the endpoint's actual sample rate
 before the audio thread starts.
 
-Linux/GCC and Windows/MSVC Debug/Release CI builds and smoke tests have passed in recent
-repository runs. CI does not provide a dependable physical audio endpoint, so WASAPI playback,
+The portable measurement input now decodes RIFF/WAVE PCM and IEEE float, WAVE_FORMAT_EXTENSIBLE
+PCM/float, AIFF PCM, and common AIFC PCM/float encodings. FLAC is discovered by some third-party
+metadata tools but is not yet decoded by this built-in reader. Linux/GCC and Windows/MSVC
+Debug/Release CI builds and Steinberg VST3 validation are configured for every main-branch change. CI does not provide a dependable physical audio endpoint, so WASAPI playback,
 device changes, MIDI hardware, and latency still require testing on real Windows hardware.
 
 The project now contains a host-loadable VST3 processor/controller target with MIDI note input,
