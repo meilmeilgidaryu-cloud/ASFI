@@ -148,6 +148,7 @@ struct VelocityTakeProfile {
     uint8_t velocityMin = 1;
     uint8_t velocityMax = 127;
     uint8_t measuredVelocity = 64;
+    bool hasExplicitVelocityMapping = false;
     uint16_t takeIndex = 0;
     uint16_t roundRobinIndex = 0;
     uint32_t groupId = 0;
@@ -162,7 +163,10 @@ struct VelocityTakeProfile {
 struct SampleEventProfile {
     SampleEventType eventType = SampleEventType::Unknown;
     int16_t midiNote = -1;
+    uint8_t velocityMin = 0;
+    uint8_t velocityMax = 127;
     uint8_t measuredVelocity = 0;
+    bool hasExplicitVelocityMapping = false;
     uint16_t takeIndex = 0;
     uint16_t roundRobinIndex = 0;
     uint32_t groupId = 0;
