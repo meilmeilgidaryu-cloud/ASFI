@@ -1,0 +1,85 @@
+cmake_minimum_required(VERSION 3.24)
+project(SampleFreeSynth VERSION 0.1.0 LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+option(SFS_BUILD_STANDALONE "Build Standalone" ON)
+option(SFS_ENABLE_AVX2 "AVX2" ON)
+
+if(MSVC)
+    add_compile_options(/W4 /permissive- /Zc:__cplusplus /MP)
+    add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
+    if(SFS_ENABLE_AVX2)
+        add_compile_options(/arch:AVX2)
+    endif()
+endif()
+
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+
+add_library(sfs_core STATIC src/Core/Types.hpp src/Core/Math.hpp src/Core/Simd.hpp
+    src/Core/InstrumentProfile.hpp src/Core/InstrumentProfile.cpp)
+target_include_directories(sfs_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_features(sfs_core PUBLIC cxx_std_20)
+
+add_library(sfs_dsp STATIC
+    src/DSP/Oscillator.hpp src/DSP/Oscillator.cpp
+    src/DSP/Noise.hpp src/DSP/Noise.cpp
+    src/DSP/ComplexResonator.hpp src/DSP/ComplexResonator.cpp
+    src/DSP/DigitalWaveguide.hpp src/DSP/DigitalWaveguide.cpp
+    src/DSP/ModalBank.hpp src/DSP/ModalBank.cpp
+    src/DSP/FDNReverb.hpp src/DSP/FDNReverb.cpp
+    src/DSP/Filter.hpp src/DSP/Filter.cpp)
+target_link_libraries(sfs_dsp PUBLIC sfs_core)
+target_include_directories(sfs_dsp PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+
+add_library(sfs_measurement STATIC
+    src/MeasurementEngine/MeasurementEngine.hpp
+    src/MeasurementEngine/AnalysisPipeline.hpp
+    src/MeasurementEngine/InharmonicityEstimator.hpp
+    src/MeasurementEngine/DecayModel.hpp
+    src/MeasurementEngine/CQT.hpp
+    src/MeasurementEngine/HPSS.hpp
+    src/MeasurementEngine/PartialRefiner.hpp
+    src/MeasurementEngine/WavLoader.hpp
+    src/MeasurementEngine/KontaktMapper.hpp
+    src/MeasurementEngine/SfzParser.hpp)
+target_link_libraries(sfs_measurement PUBLIC sfs_core sfs_dsp)
+target_include_directories(sfs_measurement PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+
+add_library(sfs_synthesis STATIC
+    src/SynthesisEngine/Voice.hpp src/SynthesisEngine/Voice.cpp
+    src/SynthesisEngine/SympatheticResonance.hpp
+    src/SynthesisEngine/MechanicalNoise.hpp)
+target_link_libraries(sfs_synthesis PUBLIC sfs_dsp sfs_core)
+target_include_directories(sfs_synthesis PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+
+add_library(sfs_voice STATIC
+    src/VoiceManager/VoiceManager.hpp src/VoiceManager/VoiceManager.cpp)
+target_link_libraries(sfs_voice PUBLIC sfs_synthesis sfs_core)
+target_include_directories(sfs_voice PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+
+add_library(sfs_audio STATIC
+    src/Audio/WasapiDevice.hpp src/Audio/WasapiDevice.cpp
+    src/MIDI/MidiHandler.hpp src/MIDI/MidiHandler.cpp)
+target_link_libraries(sfs_audio PUBLIC sfs_core)
+target_include_directories(sfs_audio PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(WIN32)
+    target_link_libraries(sfs_audio PUBLIC ole32 winmm)
+endif()
+
+add_library(sfs_gui INTERFACE)
+target_include_directories(sfs_gui INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+
+if(SFS_BUILD_STANDALONE)
+    add_executable(SampleFreeSynth_Standalone
+        src/Standalone/main.cpp
+        src/Standalone/StandaloneApp.hpp
+        src/Standalone/StandaloneApp.cpp)
+    target_link_libraries(SampleFreeSynth_Standalone
+        PRIVATE sfs_audio sfs_voice sfs_synthesis sfs_measurement sfs_dsp sfs_core sfs_gui)
+    if(WIN32)
+        target_link_libraries(SampleFreeSynth_Standalone PRIVATE user32 gdi32)
+    endif()
+endif()
+
+message(STATUS "SampleFreeSynth ${PROJECT_VERSION} – WASAPI stream + Win32 GUI + WAV Measurement")
