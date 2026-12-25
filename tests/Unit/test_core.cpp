@@ -705,11 +705,46 @@ int main() {
     velocityKey.takes.push_back(loudTake);
     velocityKey.midiVelocityMap[48].push_back(1);
     velocityKey.midiVelocityMap[126].push_back(1);
+    for (size_t velocity = 0; velocity < 127; ++velocity)
+        velocityKey.midiVelocityMeasured[velocity] = true;
     assert(velocityKey.takesForVelocity(1).size() == 1);
     assert(velocityKey.takesForVelocity(48).front() == 0);
     assert(velocityKey.takesForVelocity(49).front() == 1);
     assert(velocityKey.takesForVelocity(127).front() == 1);
     assert(velocityKey.takesForVelocity(0).empty());
+    assert(velocityKey.isVelocityMeasured(1));
+    assert(velocityKey.isVelocityMeasured(127));
+
+    // Sparse exact-velocity samples still resolve every MIDI input, but only
+    // the recorded velocity points are labeled as directly measured.
+    KeyVelocityTakes sparseVelocityMap;
+    VelocityTakeProfile exact64;
+    exact64.velocityRangeKnown = true;
+    exact64.midiVelocity = 64;
+    exact64.midiVelocityMin = 64;
+    exact64.midiVelocityMax = 64;
+    sparseVelocityMap.takes.push_back(exact64);
+    sparseVelocityMap.midiVelocityMap[63].push_back(0);
+    sparseVelocityMap.midiVelocityMeasured[63] = true;
+    VelocityTakeProfile exact96 = exact64;
+    exact96.midiVelocity = 96;
+    exact96.midiVelocityMin = 96;
+    exact96.midiVelocityMax = 96;
+    sparseVelocityMap.takes.push_back(exact96);
+    sparseVelocityMap.midiVelocityMap[95].push_back(1);
+    sparseVelocityMap.midiVelocityMeasured[95] = true;
+    sparseVelocityMap.completeMissingVelocities();
+    assert(sparseVelocityMap.takesForVelocity(1).front() == 0);
+    assert(sparseVelocityMap.takesForVelocity(127).front() == 1);
+    assert(sparseVelocityMap.takesForVelocity(80).size() == 2);
+    assert(!sparseVelocityMap.isVelocityMeasured(1));
+    assert(sparseVelocityMap.isVelocityMeasured(64));
+    assert(!sparseVelocityMap.isVelocityMeasured(127));
+
+    KeyVelocityTakes unknownVelocityMap;
+    unknownVelocityMap.takes.push_back(VelocityTakeProfile{});
+    unknownVelocityMap.completeMissingVelocities();
+    assert(unknownVelocityMap.takesForVelocity(64).empty());
 
     // Version-2 profile serialization round-trips Take variations, the exact
     // MIDI velocity map, event envelopes, and microphone geometry/response.
@@ -741,6 +776,8 @@ int main() {
     assert(serializationLoaded->keyVelocityTakes[39].takes.size() == 2);
     assert(serializationLoaded->keyVelocityTakes[39].takesForVelocity(1).front() == 0);
     assert(serializationLoaded->keyVelocityTakes[39].takesForVelocity(127).front() == 1);
+    assert(serializationLoaded->keyVelocityTakes[39].isVelocityMeasured(1));
+    assert(serializationLoaded->keyVelocityTakes[39].isVelocityMeasured(127));
     assert(serializationLoaded->keyVelocityTakes[39].takes[1].takeId == "loud-rr2");
     assert(serializationLoaded->keys[39].bodyModes.size() == 1);
     assert(serializationLoaded->keyVelocityTakes[39].takes[0].bodyModes.size() == 1);
