@@ -179,6 +179,21 @@ struct VelocityTakeProfile {
     bool measured = false;
 };
 
+// Measurement-only data is kept outside KeyProfile so copying a key
+// into the real-time voice graph never copies per-Take vectors or 127 maps.
+struct KeyVelocityTakes {
+    std::vector<VelocityTakeProfile> takes;
+    std::array<std::vector<uint16_t>, 127> midiVelocityMap{};
+
+    const std::vector<uint16_t>& takesForVelocity(
+        int midiVelocity) const noexcept {
+        static const std::vector<uint16_t> empty;
+        if (midiVelocity < 1 || midiVelocity > 127)
+            return empty;
+        return midiVelocityMap[static_cast<size_t>(midiVelocity - 1)];
+    }
+};
+
 struct KeyProfile {
     float fundamentalHz = 440.0f;
     float inharmonicityB = 0.0001f;
@@ -190,11 +205,6 @@ struct KeyProfile {
     NoiseStatistics residual;
     HammerModel hammer;
     std::vector<ModalResonatorParams> bodyModes;
-
-    // Unique takes are stored once. Map slot N (0..126) lists all take
-    // indices applicable to actual MIDI velocity N+1, including round robins.
-    std::vector<VelocityTakeProfile> velocityTakes;
-    std::array<std::vector<uint16_t>, 127> velocityTakeMap{};
 
     float attackTime = 0.005f;
     float releaseTime = 0.1f;
@@ -257,6 +267,11 @@ struct InstrumentProfile {
 
     // Per-mic key data (optional; empty partials = unused)
     std::array<std::array<KeyProfile, kNumKeys>, kMaxMicSlots> micKeys{};
+    // Variable-length Take data is kept beside, not inside, the real-time key
+    // records. This also preserves independent round robins across mic slots.
+    std::array<KeyVelocityTakes, kNumKeys> keyVelocityTakes{};
+    std::array<std::array<KeyVelocityTakes, kNumKeys>, kMaxMicSlots>
+        micKeyVelocityTakes{};
     bool hasMicProfiles = false;
     MicBlendSettings defaultMicBlend{};
     std::vector<MicrophoneProfile> microphones;
