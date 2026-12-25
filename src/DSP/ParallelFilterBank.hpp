@@ -177,7 +177,7 @@ public:
     void processBands(float in, float* bandOut) noexcept {
         size_t i = 0;
 #if SFS_HAS_AVX2
-        static const bool useAvx = CpuFeatures::detect().avx2;
+        const bool useAvx = CpuFeatures::cached().avx2;
         if (useAvx) {
             const __m256 vin = _mm256_set1_ps(in);
             for (; i + 8 <= count_; i += 8) {
