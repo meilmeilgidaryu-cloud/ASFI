@@ -727,6 +727,7 @@ int main() {
     velocityKey.takes.push_back(loudTake);
     velocityKey.midiVelocityMap[48].push_back(1);
     velocityKey.midiVelocityMap[126].push_back(1);
+    velocityKey.midiVelocityMeasured.resize(127, 0);
     for (size_t velocity = 0; velocity < 127; ++velocity)
         velocityKey.midiVelocityMeasured[velocity] = true;
     assert(velocityKey.takesForVelocity(1).size() == 1);
@@ -748,14 +749,15 @@ int main() {
     sparseVelocityMap.takes.push_back(exact64);
     sparseVelocityMap.midiVelocityMap.resize(127);
     sparseVelocityMap.midiVelocityMap[63].push_back(0);
-    sparseVelocityMap.midiVelocityMeasured[63] = true;
+    sparseVelocityMap.midiVelocityMeasured.resize(127, 0);
+    sparseVelocityMap.midiVelocityMeasured[63] = 1;
     VelocityTakeProfile exact96 = exact64;
     exact96.midiVelocity = 96;
     exact96.midiVelocityMin = 96;
     exact96.midiVelocityMax = 96;
     sparseVelocityMap.takes.push_back(exact96);
     sparseVelocityMap.midiVelocityMap[95].push_back(1);
-    sparseVelocityMap.midiVelocityMeasured[95] = true;
+    sparseVelocityMap.midiVelocityMeasured[95] = 1;
     sparseVelocityMap.completeMissingVelocities();
     assert(sparseVelocityMap.takesForVelocity(1).front() == 0);
     assert(sparseVelocityMap.takesForVelocity(127).front() == 1);
