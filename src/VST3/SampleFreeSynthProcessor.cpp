@@ -51,8 +51,10 @@ Steinberg::tresult PLUGIN_API SampleFreeSynthProcessor::terminate() {
 Steinberg::tresult PLUGIN_API SampleFreeSynthProcessor::setActive(
     Steinberg::TBool state) {
     const auto result = AudioEffect::setActive(state);
-    if (result == Steinberg::kResultOk && !state)
+    if (result == Steinberg::kResultOk && !state) {
         engine_.reset();
+        editorEventOverflowed_.store(true, std::memory_order_release);
+    }
     return result;
 }
 
