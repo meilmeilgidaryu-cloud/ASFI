@@ -90,11 +90,15 @@ public:
         voiceManager_.noteOn(ev);
     }
 
-    void handleNoteOff(int note, float /*relVel*/ = 0.5f) {
+    void handleNoteOff(int note, float releaseVelocity = 0.5f) {
         NoteOffEvent ev;
         ev.midiNote = note;
-        ev.releaseVelocity = 0.5f;
+        ev.releaseVelocity = clamp(releaseVelocity, 0.0f, 1.0f);
         voiceManager_.noteOff(ev);
+    }
+
+    void handleAllNotesOff() {
+        voiceManager_.allNotesOff();
     }
 
     void handleSustainPedal(float value) {
