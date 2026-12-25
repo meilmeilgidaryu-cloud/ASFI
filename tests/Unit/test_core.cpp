@@ -588,11 +588,12 @@ int main() {
                "<region> sample=\"Grand Piano/Sample C4.wav\" key=60 seq_position=2\n"
                "<region> sample=\"Grand Piano/Range D4.wav\" lokey=61 hikey=64 seq_position=3\n"
                "<group> group=18 lovel=30 hivel=80 "
-               "<region> sample=E4.wav pitch_keycenter=65 trigger=release // trailing comment\n";
+               "<region> sample=E4.wav pitch_keycenter=65 trigger=release // trailing comment\n"
+               "<region> sample=fx/damper.wav label=\"Damper Action\"\n";
     }
     const auto layeredRegions =
         SfzParser::parse(layeredSfzPath.string(), sfzDir.string());
-    assert(layeredRegions.size() == 3);
+    assert(layeredRegions.size() == 4);
     assert(layeredRegions[0].midiNote == 60);
     assert(layeredRegions[0].groupId == 17);
     assert(layeredRegions[0].roundRobin == 2);
@@ -608,6 +609,9 @@ int main() {
     assert(layeredRegions[2].articulation == KontaktArticulation::Release);
     assert(std::abs(layeredRegions[2].velocityMin - 30.0f / 127.0f) < 1e-6f);
     assert(std::abs(layeredRegions[2].velocityMax - 80.0f / 127.0f) < 1e-6f);
+    assert(layeredRegions[3].midiNote == -1);
+    assert(layeredRegions[3].articulation == KontaktArticulation::Noise);
+    assert(layeredRegions[3].rawName.find("Damper Action") != std::string::npos);
     const auto discoveredSfz = SfzParser::findSfzFiles(wavTestDir.string());
     assert(discoveredSfz.size() == 2);
     std::filesystem::remove_all(wavTestDir);
