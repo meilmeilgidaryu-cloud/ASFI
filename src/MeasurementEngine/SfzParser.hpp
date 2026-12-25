@@ -173,6 +173,7 @@ public:
                 ref.velocityMin = velocityLow / 127.0f;
                 ref.velocityMax = velocityHigh / 127.0f;
                 ref.hasVelocityMapping = hasVelocityLow || hasVelocityHigh;
+                ref.hasExplicitVelocityMapping = ref.hasVelocityMapping;
                 if (ref.velocityMax < ref.velocityMin)
                     std::swap(ref.velocityMin, ref.velocityMax);
 
