@@ -85,6 +85,7 @@ int main() {
     manager.setMaxVoices(16);
     assert(manager.maxVoices() == 16);
     manager.setProfile(&p);
+    manager.setPitchBend(1.0f);
     NoteOnEvent on;
     on.midiNote = 60;
     on.velocity = 0.8f;
