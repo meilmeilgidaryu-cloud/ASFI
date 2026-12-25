@@ -193,9 +193,9 @@ struct KeyVelocityTakes {
     // Allocate the 127 lookup buckets only for keys with mapped Takes. This
     // keeps empty per-key/per-mic maps compact on Windows and off the stack.
     std::vector<std::vector<uint16_t>> midiVelocityMap;
-    // True only for buckets explicitly covered by an SFZ region or an exact
-    // velocity-labelled sample. Nearest-layer fallbacks remain distinguishable.
-    std::array<bool, 127> midiVelocityMeasured{};
+    // Allocated only when explicit velocity coverage exists. This keeps the
+    // hundreds of empty per-mic/per-key Take stores small on the stack.
+    std::vector<uint8_t> midiVelocityMeasured;
 
     const std::vector<uint16_t>& takesForVelocity(
         int midiVelocity) const noexcept {
@@ -207,8 +207,9 @@ struct KeyVelocityTakes {
     }
 
     bool isVelocityMeasured(int midiVelocity) const noexcept {
-        return midiVelocity >= 1 && midiVelocity <= 127
-            ? midiVelocityMeasured[static_cast<size_t>(midiVelocity - 1)]
+        return midiVelocity >= 1 && midiVelocity <= 127 &&
+               midiVelocityMeasured.size() == 127
+            ? midiVelocityMeasured[static_cast<size_t>(midiVelocity - 1)] != 0
             : false;
     }
 
@@ -224,6 +225,8 @@ struct KeyVelocityTakes {
             return;
         if (midiVelocityMap.size() != 127)
             midiVelocityMap.resize(127);
+        if (midiVelocityMeasured.size() != 127)
+            midiVelocityMeasured.assign(127, 0);
         for (int velocity = 1; velocity <= 127; ++velocity) {
             auto& bucket = midiVelocityMap[static_cast<size_t>(velocity - 1)];
             if (!bucket.empty())
