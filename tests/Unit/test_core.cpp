@@ -57,11 +57,14 @@ int main() {
     assert(p.numKeys == 88);
     assert(p.keys[0].fundamentalHz > 20.0f);
     assert(!p.keys[40].partials.empty());
+    reportTestStage("passed: default profile assertions");
 
     // Profile v2 round-trip retains per-velocity takes, take identity,
     // frequency-band decay, and pitch-bearing release events.
+    reportTestStage("before: v2 source profile creation");
     auto profileV2Source = std::make_unique<InstrumentProfile>(
         createDefaultPianoProfile());
+    reportTestStage("after: v2 source profile creation");
     profileV2Source->name = "Velocity take round-trip";
     profileV2Source->hasMicProfiles = true;
     profileV2Source->defaultMicBlend = {0.7f, 0.2f, 0.1f, 0.0f};
@@ -122,12 +125,17 @@ int main() {
     releaseEvent.hasTonalFeatures = true;
     releaseEvent.tonalFeatures = profileV2Source->keys[39];
     profileV2Source->eventProfiles.push_back(releaseEvent);
+    reportTestStage("after: v2 take and event fixture population");
 
     const auto profileV2Path =
         std::filesystem::temp_directory_path() / "ASFI-profile-v2-roundtrip.sfsp";
+    reportTestStage("before: v2 profile save");
     assert(saveInstrumentProfile(*profileV2Source, profileV2Path.string()));
+    reportTestStage("after: v2 profile save");
     auto profileV2Loaded = std::make_unique<InstrumentProfile>();
+    reportTestStage("before: v2 profile load");
     assert(loadInstrumentProfile(*profileV2Loaded, profileV2Path.string()));
+    reportTestStage("after: v2 profile load");
     assert(profileV2Loaded->name == profileV2Source->name);
     assert(std::abs(profileV2Loaded->keys[39].attackDelaySeconds - 0.0125f) < 1.0e-6f);
     assert(std::abs(profileV2Loaded->keys[39].frequencyBandDecayRates[3] - 6.75f) < 1.0e-6f);
@@ -181,6 +189,7 @@ int main() {
     assert(std::abs(profileV2Loaded->eventProfiles.front().audioFeatures.energy -
                     0.125f) < 1.0e-6f);
     std::filesystem::remove(profileV2Path);
+    reportTestStage("passed: v2 profile round-trip assertions");
 
     // The v2 loader must continue to read the original v1 on-disk layout.
     const auto profileV1Path =
