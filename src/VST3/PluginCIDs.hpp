@@ -9,7 +9,16 @@ enum ParameterId : Steinberg::Vst::ParamID {
     kMasterVolumeId = 1001,
     kBrightnessId = 1002,
     kReverbId = 1003,
-    kSympatheticId = 1004
+    kSympatheticId = 1004,
+    kAttackScaleId = 1005,
+    kDecayScaleId = 1006,
+    kReleaseScaleId = 1007,
+    kInharmonicityId = 1008,
+    kDetuneId = 1009,
+    kResonanceId = 1010,
+    kHammerNoiseId = 1011,
+    kMechanicalNoiseId = 1012,
+    kStereoWidthId = 1013
 };
 
 static const Steinberg::FUID kProcessorUid(
@@ -26,6 +35,15 @@ inline int parameterIndex(Steinberg::Vst::ParamID id) noexcept {
     case kBrightnessId: return 1;
     case kReverbId: return 2;
     case kSympatheticId: return 3;
+    case kAttackScaleId: return 4;
+    case kDecayScaleId: return 5;
+    case kReleaseScaleId: return 6;
+    case kInharmonicityId: return 7;
+    case kDetuneId: return 8;
+    case kResonanceId: return 9;
+    case kHammerNoiseId: return 10;
+    case kMechanicalNoiseId: return 11;
+    case kStereoWidthId: return 12;
     default: return -1;
     }
 }
