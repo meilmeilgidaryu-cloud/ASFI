@@ -3,6 +3,7 @@
 #include <fstream>
 #include <random>
 #include <algorithm>
+#include <memory>
 
 namespace sfs {
 
@@ -539,7 +540,11 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
 }
 
 InstrumentProfile createDefaultPianoProfile() {
-    InstrumentProfile p;
+    // Keep the full per-key/per-mic profile object off the Windows stack.
+    // The profile now carries separate measurement Take stores as well as
+    // per-microphone key models, so its inline footprint is intentionally larger.
+    auto storage = std::make_unique<InstrumentProfile>();
+    InstrumentProfile& p = *storage;
     p.name = "Default Acoustic Piano (Procedural)";
     p.manufacturer = "SampleFreeSynth";
     p.model = "Procedural v0.1";
@@ -606,7 +611,7 @@ InstrumentProfile createDefaultPianoProfile() {
     p.stereoWidth = 0.75f;
     p.roomSize = 0.25f;
 
-    return p;
+    return std::move(*storage);
 }
 
 } // namespace sfs
