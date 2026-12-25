@@ -234,9 +234,6 @@ int main() {
     assert(std::abs(flacAudio.samples[4] - (12000.0f / 32768.0f)) < 1e-4f);
     assert(std::abs(flacAudio.samples[12] + (12000.0f / 32768.0f)) < 1e-4f);
 
-    const auto discoveredAudio = WavLoader::findAudioFiles(wavTestDir.string());
-    assert(discoveredAudio.size() == 6);
-
     const auto truncatedPath = wavTestDir / "truncated.wav";
     std::filesystem::copy_file(wavPath, truncatedPath);
     std::filesystem::resize_file(truncatedPath,
@@ -289,6 +286,11 @@ int main() {
     assert(std::abs(extensibleWav.samples[0] + 1.0f) < 1e-7f);
     assert(std::abs(extensibleWav.samples[1]) < 1e-7f);
     assert(extensibleWav.samples[2] > 0.9999f);
+
+    // All six supported audio fixtures now exist: WAV, AIFF, AIFC, FLAC,
+    // truncated WAV, and WAVE_FORMAT_EXTENSIBLE WAV.
+    const auto discoveredAudio = WavLoader::findAudioFiles(wavTestDir.string());
+    assert(discoveredAudio.size() == 6);
 
     // SFZ path normalization works on both Windows and POSIX and malformed
     // integer opcodes are ignored rather than throwing out of measurement.
