@@ -156,11 +156,17 @@ if(SFS_BUILD_VST3)
         src/VST3/SampleFreeSynthController.hpp
         src/VST3/SampleFreeSynthController.cpp
         src/VST3/SampleFreeSynthEntry.cpp
+        src/VST3/Vst3EditorEvent.hpp
+        src/VST3/SampleFreeSynthEditor.hpp
+        src/VST3/SampleFreeSynthEditor.cpp
     )
     target_include_directories(SampleFreeSynth PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(SampleFreeSynth PRIVATE
         sdk sfs_voice sfs_synthesis sfs_dsp sfs_core)
+    if(WIN32)
+        target_link_libraries(SampleFreeSynth PRIVATE user32 gdi32)
+    endif()
     smtg_target_configure_version_file(SampleFreeSynth)
 
     if(WIN32)

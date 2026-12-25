@@ -1,10 +1,14 @@
 #include "SampleFreeSynthProcessor.hpp"
 
 #include "base/source/fstreamer.h"
+#include "Vst3EditorEvent.hpp"
+#include "pluginterfaces/vst/ivstmessage.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
+#include <utility>
 
 namespace sfs::vst3 {
 namespace {
@@ -47,8 +51,10 @@ Steinberg::tresult PLUGIN_API SampleFreeSynthProcessor::terminate() {
 Steinberg::tresult PLUGIN_API SampleFreeSynthProcessor::setActive(
     Steinberg::TBool state) {
     const auto result = AudioEffect::setActive(state);
-    if (result == Steinberg::kResultOk && !state)
+    if (result == Steinberg::kResultOk && !state) {
         engine_.reset();
+        editorEventOverflowed_.store(true, std::memory_order_release);
+    }
     return result;
 }
 
@@ -172,6 +178,45 @@ void SampleFreeSynthProcessor::renderRange(
     }
 }
 
+Steinberg::tresult PLUGIN_API SampleFreeSynthProcessor::notify(
+    Steinberg::Vst::IMessage* message) {
+    if (!message)
+        return Steinberg::kInvalidArgument;
+
+    const auto* messageId = message->getMessageID();
+    if (messageId && std::strcmp(messageId, kEditorEventMessageId) == 0) {
+        auto* attributes = message->getAttributes();
+        const void* payload = nullptr;
+        Steinberg::uint32 payloadSize = 0;
+        if (!attributes ||
+            attributes->getBinary(kEditorEventAttributeId, payload,
+                                  payloadSize) != Steinberg::kResultTrue ||
+            !payload || payloadSize != sizeof(EditorEvent))
+            return Steinberg::kInvalidArgument;
+
+        EditorEvent event{};
+        std::memcpy(&event, payload, sizeof(event));
+        if (event.note < 0 || event.note > 127 ||
+            !std::isfinite(event.value))
+            return Steinberg::kInvalidArgument;
+
+        switch (event.type) {
+        case EditorEventType::NoteOn:
+        case EditorEventType::NoteOff:
+        case EditorEventType::Sustain:
+        case EditorEventType::AllNotesOff:
+            break;
+        default:
+            return Steinberg::kInvalidArgument;
+        }
+
+        if (!editorEventQueue_.tryPush(std::move(event)))
+            editorEventOverflowed_.store(true, std::memory_order_release);
+        return Steinberg::kResultOk;
+    }
+    return AudioEffect::notify(message);
+}
+
 Steinberg::tresult PLUGIN_API SampleFreeSynthProcessor::process(
     Steinberg::Vst::ProcessData& data) {
     using namespace Steinberg;
@@ -183,6 +228,33 @@ Steinberg::tresult PLUGIN_API SampleFreeSynthProcessor::process(
     }
     if (data.numSamples <= 0 || data.numOutputs <= 0 || !data.outputs)
         return kResultOk;
+
+    if (editorEventOverflowed_.exchange(false, std::memory_order_acq_rel)) {
+        EditorEvent discarded{};
+        while (editorEventQueue_.tryPop(discarded)) {}
+        engine_.handleAllNotesOff();
+        engine_.handleSustainPedal(0.0f);
+    } else {
+        EditorEvent editorEvent{};
+        while (editorEventQueue_.tryPop(editorEvent)) {
+            switch (editorEvent.type) {
+            case EditorEventType::NoteOn:
+                engine_.handleNoteOn(editorEvent.note, editorEvent.value);
+                break;
+            case EditorEventType::NoteOff:
+                engine_.handleNoteOff(editorEvent.note, editorEvent.value);
+                break;
+            case EditorEventType::Sustain:
+                engine_.handleSustainPedal(editorEvent.value);
+                break;
+            case EditorEventType::AllNotesOff:
+                engine_.handleAllNotesOff();
+                break;
+            default:
+                break;
+            }
+        }
+    }
 
     std::array<ParameterCursor, PluginProcessor::kNumParams> parameters{};
     if (data.inputParameterChanges) {

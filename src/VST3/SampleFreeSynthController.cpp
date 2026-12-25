@@ -1,4 +1,7 @@
 #include "SampleFreeSynthController.hpp"
+#include "SampleFreeSynthEditor.hpp"
+
+#include "pluginterfaces/vst/ivstmessage.h"
 
 #include "base/source/fstreamer.h"
 #include "pluginterfaces/base/ibstream.h"
@@ -134,8 +137,25 @@ Steinberg::tresult PLUGIN_API SampleFreeSynthController::getState(
 Steinberg::IPlugView* PLUGIN_API SampleFreeSynthController::createView(
     Steinberg::FIDString name) {
     if (Steinberg::FIDStringsEqual(name, Steinberg::Vst::ViewType::kEditor))
-        return nullptr; // Host-provided generic parameter editor is supported.
+        return new SampleFreeSynthEditorView(this);
     return nullptr;
+}
+
+void SampleFreeSynthController::sendEditorEvent(
+    const EditorEvent& event) noexcept {
+    auto* message = allocateMessage();
+    if (!message)
+        return;
+
+    message->setMessageID(kEditorEventMessageId);
+    auto* attributes = message->getAttributes();
+    if (attributes &&
+        attributes->setBinary(kEditorEventAttributeId, &event,
+                              static_cast<Steinberg::uint32>(sizeof(event))) ==
+            Steinberg::kResultTrue) {
+        sendMessage(message);
+    }
+    message->release();
 }
 
 } // namespace sfs::vst3

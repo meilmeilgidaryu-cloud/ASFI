@@ -60,6 +60,10 @@ F1/F2/F3 switch between the three pages. The Sound page organizes the full
 parameter set into envelope, resonance/space, and microphone sections; the
 Measurement page provides folder selection, progress, and recent analysis log.
 
+## VST3 Interface
+
+The VST3 editor contains **Play** and **Sound** workspaces. The Play page provides a three-octave C3-B5 virtual keyboard, click-and-drag note entry, octave navigation, sustain latch, and four quick tone controls. The Sound page exposes all 13 VST3 parameters in grouped controls. Parameter gestures call the VST3 edit-controller automation API; virtual keyboard note and pedal events are sent to the processor with VST3 component messages and consumed at the audio block boundary.
+
 ## Development Status
 
 This repository is based on the `ASFI-v0.1.0-initialized.zip` source baseline. The initial
@@ -82,7 +86,7 @@ device changes, MIDI hardware, and latency still require testing on real Windows
 
 The project now contains a host-loadable VST3 processor/controller target with MIDI note input,
 controller handling, sample-offset parameter automation, mono/stereo rendering, and state save/restore.
-The VST3 editor currently relies on the host's generic parameter view; a custom editor is not included.
+The VST3 plugin now provides a native Windows editor with the same dark performance-oriented visual language, a 36-key virtual piano, computer-keyboard note input, octave shifting, sustain, and a dedicated Sound page. All 13 VST3 controls are host-automatable; editor note and pedal actions are passed to the audio processor through a bounded lock-free queue.
 Physical DAW/host validation, standalone Windows hardware validation, realtime stress testing,
 measurement fixture coverage, and perceptual validation are still required before calling the instrument production-ready.
 

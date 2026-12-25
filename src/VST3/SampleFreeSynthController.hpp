@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PluginCIDs.hpp"
+#include "Vst3EditorEvent.hpp"
 #include "public.sdk/source/vst/vsteditcontroller.h"
 
 namespace sfs::vst3 {
@@ -18,6 +19,8 @@ public:
     Steinberg::tresult PLUGIN_API setState(Steinberg::IBStream* state) SMTG_OVERRIDE;
     Steinberg::tresult PLUGIN_API getState(Steinberg::IBStream* state) SMTG_OVERRIDE;
     Steinberg::IPlugView* PLUGIN_API createView(Steinberg::FIDString name) SMTG_OVERRIDE;
+
+    void sendEditorEvent(const EditorEvent& event) noexcept;
 
     DEFINE_INTERFACES
     END_DEFINE_INTERFACES(EditController)
