@@ -145,6 +145,11 @@ public:
         }
     }
 
+    void allNotesOffVisual() noexcept {
+        keyboard_.noteOn.fill(false);
+        keyboard_.velocity.fill(0.0f);
+    }
+
     // ---- Profile / Status ----
     void setCurrentProfileName(const std::string& name) { profileName_ = name; }
     const std::string& currentProfileName() const { return profileName_; }
