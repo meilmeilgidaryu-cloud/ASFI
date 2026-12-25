@@ -45,8 +45,8 @@ public:
         if (profile_) {
             micBlend_ = profile_->defaultMicBlend;
             micBlend_.normalize();
-            if (profile_->hasLearnedNoise) {
-                for (size_t i = 0; i < maxVoices_; ++i)
+            if (profile_->hasLearnedNoise && voices_) {
+                for (size_t i = 0; i < kMaxPolyphony; ++i)
                     voices_[i].setNoiseStats(profile_->hammerNoise,
                                              profile_->keyOffNoise,
                                              profile_->pedalNoise);
