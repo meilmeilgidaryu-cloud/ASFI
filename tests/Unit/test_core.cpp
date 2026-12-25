@@ -4,6 +4,7 @@
 #include "DSP/ComplexResonator.hpp"
 #include "MeasurementEngine/InharmonicityEstimator.hpp"
 #include "MeasurementEngine/WavLoader.hpp"
+#include "MeasurementEngine/SfzParser.hpp"
 #include "VoiceManager/VoiceManager.hpp"
 #include "MIDI/MidiHandler.hpp"
 #include "Audio/WasapiDevice.hpp"
@@ -93,6 +94,77 @@ int main() {
                                  std::filesystem::file_size(truncatedPath) - 1);
     const WavData truncatedWav = WavLoader::load(truncatedPath.string());
     assert(!truncatedWav.valid);
+
+    // WAVE_FORMAT_EXTENSIBLE PCM24 with validBitsPerSample==0 uses the
+    // container bit depth and sign-extends 24-bit negative samples correctly.
+    const auto extensiblePath = wavTestDir / "extensible-24.wav";
+    {
+        std::ofstream out(extensiblePath, std::ios::binary);
+        assert(out.good());
+        out.write("RIFF", 4);
+        writeU32Le(out, 70); // WAVE(4) + fmt(48) + data(18 incl. pad)
+        out.write("WAVE", 4);
+        out.write("fmt ", 4);
+        writeU32Le(out, 40);
+        writeU16Le(out, 0xFFFE); // WAVE_FORMAT_EXTENSIBLE
+        writeU16Le(out, 1);
+        writeU32Le(out, 48000);
+        writeU32Le(out, 48000 * 3);
+        writeU16Le(out, 3);
+        writeU16Le(out, 24);
+        writeU16Le(out, 22); // extension size
+        writeU16Le(out, 0);  // zero means valid bits == container bits
+        writeU32Le(out, 0);  // channel mask
+        writeU32Le(out, 1);  // PCM subtype GUID Data1
+        writeU16Le(out, 0);
+        writeU16Le(out, 0x0010);
+        const uint8_t guidTail[8] = {
+            0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71
+        };
+        out.write(reinterpret_cast<const char*>(guidTail), sizeof(guidTail));
+        out.write("data", 4);
+        writeU32Le(out, 9);
+        const uint8_t pcm24[9] = {
+            0x00, 0x00, 0x80, // -1.0
+            0x00, 0x00, 0x00, // 0.0
+            0xFF, 0xFF, 0x7F  // near +1.0
+        };
+        out.write(reinterpret_cast<const char*>(pcm24), sizeof(pcm24));
+        out.put('\0'); // RIFF pad for odd data chunk size
+        assert(out.good());
+    }
+    const WavData extensibleWav = WavLoader::load(extensiblePath.string());
+    assert(extensibleWav.valid);
+    assert(extensibleWav.bitsPerSample == 24);
+    assert(extensibleWav.numFrames == 3);
+    assert(std::abs(extensibleWav.samples[0] + 1.0f) < 1e-7f);
+    assert(std::abs(extensibleWav.samples[1]) < 1e-7f);
+    assert(extensibleWav.samples[2] > 0.9999f);
+
+    // SFZ path normalization works on both Windows and POSIX and malformed
+    // integer opcodes are ignored rather than throwing out of measurement.
+    const auto sfzDir = wavTestDir / "mappings";
+    std::filesystem::create_directories(sfzDir);
+    const auto sfzPath = sfzDir / "piano.sfz";
+    {
+        std::ofstream out(sfzPath);
+        out << "<region>\n"
+               "sample=\"samples/C4 close.wav\"\n"
+               "key=60\n"
+               "lovel=20\n"
+               "hivel=120\n"
+               "<region>\n"
+               "sample=samples/bad.wav\n"
+               "key=not-a-number\n";
+    }
+    const auto parsedRegions = SfzParser::parse(sfzPath.string(), sfzDir.string());
+    assert(parsedRegions.size() == 1);
+    assert(parsedRegions[0].midiNote == 60);
+    assert(std::abs(parsedRegions[0].velocityMin - 20.0f / 127.0f) < 1e-6f);
+    assert(std::filesystem::path(parsedRegions[0].path) ==
+           sfzDir / "samples" / "C4 close.wav");
+    const auto discoveredSfz = SfzParser::findSfzFiles(wavTestDir.string());
+    assert(discoveredSfz.size() == 1);
     std::filesystem::remove_all(wavTestDir);
 
     // Resonator stability
