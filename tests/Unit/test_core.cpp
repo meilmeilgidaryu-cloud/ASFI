@@ -3,6 +3,7 @@
 #include "Core/InstrumentProfile.hpp"
 #include "DSP/ComplexResonator.hpp"
 #include "MeasurementEngine/InharmonicityEstimator.hpp"
+#include "MeasurementEngine/MeasurementEngine.hpp"
 #include "MeasurementEngine/WavLoader.hpp"
 #include "MeasurementEngine/SfzParser.hpp"
 #include "VoiceManager/VoiceManager.hpp"
@@ -166,6 +167,32 @@ int main() {
     const auto discoveredSfz = SfzParser::findSfzFiles(wavTestDir.string());
     assert(discoveredSfz.size() == 1);
     std::filesystem::remove_all(wavTestDir);
+
+    // An empty library and silent audio must never be reported as a successful
+    // measurement or manufacture a default profile with a false success state.
+    const auto emptyLibraryDir =
+        std::filesystem::temp_directory_path() / "ASFI-Empty-Library-Smoke";
+    std::filesystem::remove_all(emptyLibraryDir);
+    std::filesystem::create_directories(emptyLibraryDir);
+    MeasurementEngine emptyLibraryEngine;
+    bool emptyLibraryRejected = false;
+    try {
+        (void)emptyLibraryEngine.measureLibrary(emptyLibraryDir.string());
+    } catch (const std::runtime_error&) {
+        emptyLibraryRejected = true;
+    }
+    assert(emptyLibraryRejected);
+
+    std::array<float, 2048> silentSamples{};
+    const auto silentAnalysis =
+        AnalysisPipeline::analyze(silentSamples.data(), silentSamples.size(),
+                                  44100.0f, 440.0f);
+    assert(silentAnalysis.confidence == 0.0f);
+    assert(silentAnalysis.partials.empty());
+    const auto invalidAnalysis =
+        AnalysisPipeline::analyze(nullptr, 2048, 44100.0f, 440.0f);
+    assert(invalidAnalysis.confidence == 0.0f);
+    std::filesystem::remove_all(emptyLibraryDir);
 
     // Resonator stability
     ComplexResonator r;
