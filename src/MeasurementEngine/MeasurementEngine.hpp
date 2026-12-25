@@ -262,7 +262,7 @@ public:
                 std::lround(clamp(normalized, 0.0f, 1.0f) * 127.0f));
             return static_cast<uint8_t>(std::clamp(value, 1, 127));
         };
-        std::map<std::tuple<int, int, int>, uint16_t> eventTakeCounters;
+        std::map<std::tuple<int, int, int, int>, uint16_t> eventTakeCounters;
         for (const auto& sample : allSamples) {
             if (cancellationRequested())
                 throw std::runtime_error("Measurement cancelled");
@@ -289,7 +289,8 @@ public:
             event.hasMicrophoneMapping = sample.mic != KontaktMicPosition::Unknown;
             const auto eventKey = std::make_tuple(
                 static_cast<int>(eventType), sample.midiNote,
-                static_cast<int>(event.measuredVelocity));
+                static_cast<int>(event.measuredVelocity),
+                static_cast<int>(kontaktMicToSlot(sample.mic)));
             event.takeIndex = eventTakeCounters[eventKey]++;
             event.roundRobinIndex = static_cast<uint16_t>(
                 std::clamp(sample.roundRobin, 0, 65535));
