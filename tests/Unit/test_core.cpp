@@ -714,6 +714,8 @@ int main() {
     auto serializationSource =
         std::make_unique<InstrumentProfile>(createDefaultPianoProfile());
     serializationSource->keyVelocityTakes[39] = velocityKey;
+    serializationSource->micKeyVelocityTakes[
+        static_cast<size_t>(MicSlot::Close)][39] = velocityKey;
     serializationSource->keys[39].bodyModes =
         {{1500.0f, 0.3f, 22.0f, 4.0f}};
     MicrophoneProfile serializedMic;
@@ -738,6 +740,8 @@ int main() {
     assert(serializationLoaded->keyVelocityTakes[39].takes[1].takeId == "loud-rr2");
     assert(serializationLoaded->keys[39].bodyModes.size() == 1);
     assert(serializationLoaded->keyVelocityTakes[39].takes[0].bodyModes.size() == 1);
+    assert(serializationLoaded->micKeyVelocityTakes[
+        static_cast<size_t>(MicSlot::Close)][39].takes.size() == 2);
     assert(serializationLoaded->microphones.size() == 1);
     assert(serializationLoaded->microphones[0].microphoneType == "neumann");
     assert(std::abs(serializationLoaded->microphones[0].distanceMeters - 0.25f) < 1e-6f);
