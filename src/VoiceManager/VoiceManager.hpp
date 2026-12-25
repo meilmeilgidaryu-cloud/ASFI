@@ -334,6 +334,10 @@ private:
         ParallelRenderConfig config;
         const size_t hardware = std::max<size_t>(1, std::thread::hardware_concurrency());
         config.maxWorkers = std::min<size_t>(8, hardware > 1 ? hardware - 1 : 1);
+        // The current ThreadPool dispatch uses a mutex and std::function jobs.
+        // Keep it out of the real-time callback until a bounded lock-free
+        // worker handoff is implemented and measured.
+        config.minVoicesForParallel = kMaxPolyphony + 1;
         renderer_ = std::make_unique<ParallelVoiceRenderer>(config);
     }
 
