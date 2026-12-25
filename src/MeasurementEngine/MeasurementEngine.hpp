@@ -530,6 +530,8 @@ public:
                     cur.attackTime = 0.5f * (cur.attackTime + r.key.attackTime);
                     if (r.key.partials.size() > cur.partials.size())
                         cur.partials = r.key.partials;
+                    if (r.key.bodyModes.size() > cur.bodyModes.size())
+                        cur.bodyModes = r.key.bodyModes;
                     cur.confidence = std::max(cur.confidence, r.key.confidence);
                 } else {
                     cur = r.key;
@@ -571,6 +573,8 @@ public:
                         / (blendWeightSum + w);
                     if (best.partials.size() > blended.partials.size())
                         blended.partials = best.partials;
+                    if (best.bodyModes.size() > blended.bodyModes.size())
+                        blended.bodyModes = best.bodyModes;
                     else {
                         for (auto& pr : blended.partials)
                             pr.amplitude = pr.amplitude * 0.85f + 0.15f * w;
