@@ -462,8 +462,45 @@ public:
         std::map<int, std::map<MicSlot, float>> scorePer;
         std::map<int, std::map<MicSlot, int>> layerCount;
 
+        struct MicAccum {
+            std::array<double, 16> spectralEnergy{};
+            double onsetDelayMs = 0.0;
+            double explicitDelayMs = 0.0;
+            size_t onsetCount = 0;
+            size_t explicitDelayCount = 0;
+            double stereoPan = 0.0;
+            double stereoWidth = 0.0;
+            double channelCorrelation = 0.0;
+            size_t stereoCount = 0;
+            int slot = 0;
+        };
+        std::map<std::string, MicAccum> micAccum;
+
         for (auto& r : results) {
             if (!r.ok) continue;
+            const std::string micIdentity = !r.take.micName.empty()
+                ? r.take.micName : micSlotName(r.mic);
+            auto& descriptor = microphoneDescriptors[micIdentity];
+            if (descriptor.name.empty()) {
+                descriptor.name = micIdentity;
+                descriptor.position = micSlotName(r.mic);
+            }
+            auto& mic = micAccum[micIdentity];
+            mic.slot = static_cast<int>(r.mic);
+            mic.onsetDelayMs += r.take.attackDelayMs;
+            ++mic.onsetCount;
+            if (std::abs(r.take.explicitMicDelayMs) > 1.0e-6f) {
+                mic.explicitDelayMs += r.take.explicitMicDelayMs;
+                ++mic.explicitDelayCount;
+            }
+            if (!r.take.spectralBandEnergy.empty()) {
+                for (size_t band = 0; band < mic.spectralEnergy.size(); ++band)
+                    mic.spectralEnergy[band] += r.take.spectralBandEnergy[band];
+            }
+            mic.stereoPan += r.take.stereoPan;
+            mic.stereoWidth += r.take.stereoWidth;
+            mic.channelCorrelation += r.take.channelCorrelation;
+            ++mic.stereoCount;
             auto& cur = bestPerNoteMic[r.midiNote][r.mic];
             auto& sc = scorePer[r.midiNote][r.mic];
             auto& lc = layerCount[r.midiNote][r.mic];
@@ -487,6 +524,17 @@ public:
             ++lc;
             if (p.hasLearnedNoise)
                 cur.keyOffNoiseGain = std::max(cur.keyOffNoiseGain, p.keyOffNoise.energy * 0.5f);
+        }
+
+        // Preserve each independent sample take and build a complete
+        // 1..127 lookup map only where the source library actually declares
+        // its MIDI velocity region. Round robins remain separate indices.
+        for (const auto& result : results) {
+            if (!result.ok)
+                continue;
+            appendVelocityTake(p.getMicKey(result.mic, result.midiNote),
+                               result.take);
+            appendVelocityTake(p.getKey(result.midiNote), result.take);
         }
 
         float confSum = 0;
@@ -531,6 +579,72 @@ public:
                     ++confCount;
                 }
             }
+        }
+
+        // Publish per-microphone geometry and response metadata. The
+        // explicit delay opcode wins; otherwise report the measured onset
+        // offset relative to the close mic (or first available mic).
+        double referenceOnset = 0.0;
+        bool haveReferenceOnset = false;
+        for (const auto& [name, mic] : micAccum) {
+            if (mic.slot == static_cast<int>(MicSlot::Close) &&
+                mic.onsetCount > 0) {
+                referenceOnset = mic.onsetDelayMs / mic.onsetCount;
+                haveReferenceOnset = true;
+                break;
+            }
+        }
+        if (!haveReferenceOnset && !micAccum.empty()) {
+            const auto& mic = micAccum.begin()->second;
+            if (mic.onsetCount > 0) {
+                referenceOnset = mic.onsetDelayMs / mic.onsetCount;
+                haveReferenceOnset = true;
+            }
+        }
+
+        for (auto& [name, descriptor] : microphoneDescriptors) {
+            const auto found = micAccum.find(name);
+            if (found != micAccum.end()) {
+                const auto& mic = found->second;
+                if (mic.onsetCount > 0) {
+                    const double measuredOnset = mic.onsetDelayMs / mic.onsetCount;
+                    descriptor.relativeDelayMs =
+                        mic.explicitDelayCount > 0
+                            ? static_cast<float>(
+                                mic.explicitDelayMs / mic.explicitDelayCount)
+                            : static_cast<float>(haveReferenceOnset
+                                ? measuredOnset - referenceOnset : measuredOnset);
+                    descriptor.relativeDelayMeasured = true;
+                }
+                if (mic.stereoCount > 0) {
+                    const double invStereo = 1.0 / mic.stereoCount;
+                    descriptor.stereoPan = static_cast<float>(mic.stereoPan * invStereo);
+                    descriptor.stereoWidth = static_cast<float>(mic.stereoWidth * invStereo);
+                    descriptor.channelCorrelation = static_cast<float>(
+                        mic.channelCorrelation * invStereo);
+                }
+
+                if (mic.onsetCount > 0) {
+                    std::array<double, 16> average{};
+                    double meanEnergy = 0.0;
+                    for (size_t band = 0; band < average.size(); ++band) {
+                        average[band] = mic.spectralEnergy[band] / mic.onsetCount;
+                        meanEnergy += average[band];
+                    }
+                    meanEnergy /= average.size();
+                    if (meanEnergy > 1.0e-16) {
+                        for (size_t band = 0; band < average.size(); ++band) {
+                            const double ratio = std::max(1.0e-8, average[band]) /
+                                                 meanEnergy;
+                            descriptor.frequencyResponseDb[band] =
+                                clamp(static_cast<float>(10.0 * std::log10(ratio)),
+                                      -80.0f, 24.0f);
+                        }
+                        descriptor.frequencyResponseMeasured = true;
+                    }
+                }
+            }
+            p.microphones.push_back(descriptor);
         }
 
         if (confCount == 0) {
