@@ -149,7 +149,7 @@ enum class SampleEventType : uint8_t {
 struct VelocityTakeProfile {
     uint8_t velocityMin = 1;
     uint8_t velocityMax = 127;
-    uint8_t measuredVelocity = 64;
+    uint8_t measuredVelocity = 0;
     bool hasExplicitVelocityMapping = false;
     bool hasVelocityHint = false;
     uint16_t takeIndex = 0;
