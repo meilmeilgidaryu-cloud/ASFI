@@ -763,8 +763,8 @@ int main() {
     {
         std::ofstream out(layeredSfzPath, std::ios::app);
         assert(out.good());
-        out << "<group> group=19\\n"
-               "<region> sample=\\"Grand Piano/Sample C4 vel64 close.wav\\" key=60\\n";
+        out << "<group> group=19\n"
+               "<region> sample=\"Grand Piano/Sample C4 vel64 close.wav\" key=60\n";
     }
     const auto layeredRegions =
         SfzParser::parse(layeredSfzPath.string(), sfzDir.string());
@@ -802,8 +802,7 @@ int main() {
                             mergedRegions[4].velocityMax) -
                     64.0f / 127.0f) < 1.0e-4f);
     assert(mergedRegions[0].hasExplicitVelocityMapping);
-    assert(mergedRegions[0].velocityMin == 20.0f / 127.0f ||
-           std::abs(mergedRegions[0].velocityMin - 20.0f / 127.0f) < 1.0e-6f);
+    assert(std::abs(mergedRegions[0].velocityMin - 20.0f / 127.0f) < 1.0e-6f);
     const auto discoveredSfz = SfzParser::findSfzFiles(wavTestDir.string());
     assert(discoveredSfz.size() == 2);
     std::filesystem::remove_all(wavTestDir);
