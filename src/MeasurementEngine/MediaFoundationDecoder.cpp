@@ -80,6 +80,11 @@ double channelWeightForMask(uint32_t mask, size_t channel,
 } // namespace
 
 bool initializeMediaFoundation() noexcept {
+    // MF startup/shutdown is owned by the application's main lifecycle, not
+    // by measurement worker threads or static destructors.
+    const ComApartment apartment;
+    if (!apartment.usable())
+        return false;
     std::lock_guard<std::mutex> lock(gMediaFoundationMutex);
     if (gMediaFoundationUsers != 0) {
         ++gMediaFoundationUsers;
@@ -94,6 +99,9 @@ bool initializeMediaFoundation() noexcept {
 }
 
 void shutdownMediaFoundation() noexcept {
+    const ComApartment apartment;
+    if (!apartment.usable())
+        return;
     std::lock_guard<std::mutex> lock(gMediaFoundationMutex);
     if (gMediaFoundationUsers == 0)
         return;
