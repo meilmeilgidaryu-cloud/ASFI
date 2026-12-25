@@ -15,6 +15,7 @@
 #include <cassert>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 
 int main() {
     using namespace sfs;
@@ -149,8 +150,9 @@ int main() {
     const auto sfzPath = sfzDir / "piano.sfz";
     {
         std::ofstream out(sfzPath);
-        out << "<region>\n"
-               "sample=\"samples/C4 close.wav\"\n"
+        out << "default_path=samples\n"
+               "<region>\n"
+               "sample=\"C4 close.wav\"\n"
                "key=60\n"
                "lovel=20\n"
                "hivel=120\n"
