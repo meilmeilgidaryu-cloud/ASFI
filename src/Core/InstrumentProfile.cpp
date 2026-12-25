@@ -319,6 +319,7 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
 
     profile.hasMicProfiles = false;
     profile.defaultMicBlend = {};
+    profile.micKeys = {};
     profile.microphones.clear();
     profile.eventProfiles = {};
     const auto clearTakeSet = [](KeyVelocityTakes& takeSet) {
