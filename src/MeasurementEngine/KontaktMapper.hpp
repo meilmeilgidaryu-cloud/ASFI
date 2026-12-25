@@ -133,40 +133,9 @@ public:
 
 private:
     static std::vector<std::string> collectWavsRecursive(const std::string& root) {
-        std::vector<std::string> files;
-#ifdef _WIN32
-        std::vector<std::string> dirs = { root };
-        while (!dirs.empty()) {
-            std::string dir = dirs.back();
-            dirs.pop_back();
-            std::string pattern = dir;
-            if (!pattern.empty() && pattern.back() != '\\' && pattern.back() != '/')
-                pattern += "\\";
-            pattern += "*";
-            WIN32_FIND_DATAA fd;
-            HANDLE h = FindFirstFileA(pattern.c_str(), &fd);
-            if (h == INVALID_HANDLE_VALUE) continue;
-            do {
-                std::string name = fd.cFileName;
-                if (name == "." || name == "..") continue;
-                std::string full = dir;
-                if (!full.empty() && full.back() != '\\' && full.back() != '/') full += "\\";
-                full += name;
-                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-                    dirs.push_back(full);
-                } else {
-                    std::string lower = name;
-                    for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-                    if (endsWith(lower, ".wav") || endsWith(lower, ".aiff") || endsWith(lower, ".aif") || endsWith(lower, ".flac"))
-                        files.push_back(full);
-                }
-            } while (FindNextFileA(h, &fd));
-            FindClose(h);
-        }
-#else
-        files = WavLoader::findAudioFiles(root);
-#endif
-        return files;
+        // Keep Windows and POSIX discovery identical and UTF-8 safe. The
+        // shared loader returns only formats that it can actually decode.
+        return WavLoader::findAudioFiles(root);
     }
 
     static bool endsWith(const std::string& s, const std::string& suffix) {
