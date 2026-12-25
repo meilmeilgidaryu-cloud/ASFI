@@ -53,14 +53,28 @@ public:
         });
 
         auto cb = [this](float* left, float* right, size_t n) {
-            drainMidiQueue();
-            voiceManager_.processBlock(left, right, n);
-            float peakL = 0.f, peakR = 0.f;
-            for (size_t i = 0; i < n; ++i) {
-                reverb_.process(left[i], right[i]);
-                peakL = std::max(peakL, std::abs(left[i]));
-                peakR = std::max(peakR, std::abs(right[i]));
+            float peakL = 0.0f;
+            float peakR = 0.0f;
+
+            // VoiceManager has a fixed maximum block size. Split larger
+            // WASAPI packets instead of rendering only the first 512 frames.
+            size_t offset = 0;
+            while (offset < n) {
+                drainMidiQueue();
+                const size_t blockFrames = std::min(
+                    VoiceManager::kMaxBlock, n - offset);
+                float* blockLeft = left + offset;
+                float* blockRight = right + offset;
+                voiceManager_.processBlock(blockLeft, blockRight, blockFrames);
+
+                for (size_t i = 0; i < blockFrames; ++i) {
+                    reverb_.process(blockLeft[i], blockRight[i]);
+                    peakL = std::max(peakL, std::abs(blockLeft[i]));
+                    peakR = std::max(peakR, std::abs(blockRight[i]));
+                }
+                offset += blockFrames;
             }
+
             outputPeakLeft_.store(peakL, std::memory_order_relaxed);
             outputPeakRight_.store(peakR, std::memory_order_relaxed);
             activeVoiceCount_.store(static_cast<int>(voiceManager_.activeVoices()),
