@@ -301,6 +301,7 @@ bool writeExtension(std::ostream& out, const InstrumentProfile& profile) {
                 !writePod(out, take.roundRobinIndex) ||
                 !writePod(out, take.groupId) ||
                 !writePod(out, mic) ||
+                !writePod(out, take.hasMicrophoneMapping) ||
                 !writeString(out, take.sourcePath) ||
                 !writeKeyProfile(out, take.parameters))
                 return false;
@@ -326,6 +327,7 @@ bool writeExtension(std::ostream& out, const InstrumentProfile& profile) {
             !writePod(out, event.roundRobinIndex) ||
             !writePod(out, event.groupId) ||
             !writePod(out, static_cast<uint8_t>(event.microphone)) ||
+            !writePod(out, event.hasMicrophoneMapping) ||
             !writeString(out, event.sourcePath) ||
             !writeNoise(out, event.audioFeatures) ||
             !writePod(out, event.hasTonalFeatures))
@@ -403,6 +405,7 @@ bool readExtension(std::istream& in, InstrumentProfile& profile) {
                 !readPod(in, take.roundRobinIndex) ||
                 !readPod(in, take.groupId) ||
                 !readPod(in, mic) ||
+                !readPod(in, take.hasMicrophoneMapping) ||
                 mic >= kMaxMicSlots ||
                 !readString(in, take.sourcePath) ||
                 !readKeyProfile(in, take.parameters))
@@ -434,6 +437,7 @@ bool readExtension(std::istream& in, InstrumentProfile& profile) {
             !readPod(in, event.roundRobinIndex) ||
             !readPod(in, event.groupId) ||
             !readPod(in, mic) || mic >= kMaxMicSlots ||
+            !readPod(in, event.hasMicrophoneMapping) ||
             !readString(in, event.sourcePath) ||
             !readNoise(in, event.audioFeatures) ||
             !readPod(in, event.hasTonalFeatures))
