@@ -52,7 +52,6 @@ private:
 
     static LRESULT CALLBACK WndProc(
         HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
-    static ATOM registerWindowClass();
     static RECT makeRect(int left, int top, int right, int bottom);
     static bool contains(const RECT& rect, int x, int y) noexcept;
     static bool isBlackKey(int note) noexcept;
@@ -96,6 +95,7 @@ private:
 
     SampleFreeSynthController* controller_ = nullptr;
     HWND hwnd_ = nullptr;
+    WNDPROC previousWndProc_ = nullptr;
     Tab activeTab_ = Tab::Play;
     int keyStartNote_ = 48;
     int mouseNote_ = -1;
