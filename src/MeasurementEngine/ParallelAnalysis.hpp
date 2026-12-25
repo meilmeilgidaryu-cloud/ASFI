@@ -20,12 +20,20 @@ struct ParallelNoteJob {
     MicSlot mic = MicSlot::Close;
     std::string path;
     float velocityCenter = 0.75f;
+    int midiVelocityMin = 1;
+    int midiVelocityMax = 127;
+    int roundRobinIndex = 0;
+    int groupId = 0;
+    bool velocityRangeKnown = false;
+    std::string takeId;
+    std::string micName;
 };
 
 struct ParallelNoteResult {
     int midiNote = 60;
     MicSlot mic = MicSlot::Close;
     KeyProfile key;
+    VelocityTakeProfile take;
     float score = 0.0f;
     bool ok = false;
 };
@@ -56,9 +64,14 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
                         auto wav = WavLoader::load(jobs[i].path);
                         if (wav.valid && wav.samples.size() >= 256) {
                             const float expectedF0 = midiNoteToHz(jobs[i].midiNote);
+                            const float* left = wav.leftSamples.size() == wav.samples.size()
+                                ? wav.leftSamples.data() : nullptr;
+                            const float* right = wav.rightSamples.size() == wav.samples.size()
+                                ? wav.rightSamples.data() : nullptr;
                             auto analysis = AnalysisPipeline::analyze(
                                 wav.samples.data(), wav.samples.size(),
-                                static_cast<float>(wav.sampleRate), expectedF0);
+                                static_cast<float>(wav.sampleRate), expectedF0,
+                                left, right);
 
                             KeyProfile key;
                             key.fundamentalHz = analysis.fundamentalHz;
@@ -68,8 +81,7 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
                             key.residual = analysis.residual;
                             key.attackTime = analysis.attackTime;
                             key.confidence = analysis.confidence;
-                            key.releaseTime = 0.08f + 0.05f *
-                                (1.0f - static_cast<float>(jobs[i].midiNote - 21) / 87.0f);
+                            key.releaseTime = analysis.releaseTime;
                             key.keyOffNoiseGain =
                                 0.03f + 0.02f * analysis.percussiveEnergy;
                             if (jobs[i].midiNote < 30) key.numStrings = 1;
@@ -77,6 +89,40 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
                             else key.numStrings = 3;
 
                             result.key = std::move(key);
+
+                            auto& take = result.take;
+                            take.midiVelocityMin = std::clamp(
+                                jobs[i].midiVelocityMin, 1, 127);
+                            take.midiVelocityMax = std::clamp(
+                                jobs[i].midiVelocityMax, take.midiVelocityMin, 127);
+                            take.midiVelocity =
+                                (take.midiVelocityMin + take.midiVelocityMax) / 2;
+                            take.roundRobinIndex = jobs[i].roundRobinIndex;
+                            take.groupId = jobs[i].groupId;
+                            take.takeId = jobs[i].takeId;
+                            take.samplePath = jobs[i].path;
+                            take.micName = jobs[i].micName;
+                            take.micSlot = static_cast<int>(jobs[i].mic);
+                            take.velocityRangeKnown = jobs[i].velocityRangeKnown;
+                            take.fundamentalHz = analysis.fundamentalHz;
+                            take.inharmonicityB = analysis.inharmonicityB;
+                            take.attackDelayMs = analysis.onsetDelayMs;
+                            take.attackTime = analysis.attackTime;
+                            take.releaseTime = analysis.releaseTime;
+                            take.rmsLevel = analysis.rmsLevel;
+                            take.spectralCentroidHz = analysis.spectralCentroidHz;
+                            take.stereoPan = analysis.stereoPan;
+                            take.stereoWidth = analysis.stereoWidth;
+                            take.interChannelDelayMs = analysis.interChannelDelayMs;
+                            take.channelCorrelation = analysis.channelCorrelation;
+                            take.bandDecayRates = analysis.bandDecayRates;
+                            take.spectralBandEnergy = analysis.spectralBandEnergy;
+                            take.partials = result.key.partials;
+                            take.decay = analysis.decay;
+                            take.residual = analysis.residual;
+                            take.confidence = analysis.confidence;
+                            take.measured = true;
+
                             result.score = result.key.confidence *
                                 (0.35f + 0.65f * jobs[i].velocityCenter);
                             result.ok = !result.key.partials.empty() &&
