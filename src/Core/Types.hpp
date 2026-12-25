@@ -150,6 +150,7 @@ struct VelocityTakeProfile {
     uint8_t velocityMax = 127;
     uint8_t measuredVelocity = 64;
     bool hasExplicitVelocityMapping = false;
+    bool hasVelocityHint = false;
     uint16_t takeIndex = 0;
     uint16_t roundRobinIndex = 0;
     uint32_t groupId = 0;
@@ -168,9 +169,11 @@ struct SampleEventProfile {
     uint8_t velocityMax = 127;
     uint8_t measuredVelocity = 0;
     bool hasExplicitVelocityMapping = false;
+    bool hasVelocityHint = false;
     uint16_t takeIndex = 0;
     uint16_t roundRobinIndex = 0;
     uint32_t groupId = 0;
+    MicSlot microphone = MicSlot::Close;
     std::string sourcePath;
     NoiseStatistics audioFeatures;
     bool hasTonalFeatures = false;
@@ -205,7 +208,7 @@ struct InstrumentProfile {
     std::string manufacturer;
     std::string model;
     std::string measurementEngineVersion = "0.1.0";
-    std::string formatVersion = "1.1";
+    std::string formatVersion = "2.0";
     uint64_t    profileId = 0;
 
     float sampleRateUsed = 48000.0f;
