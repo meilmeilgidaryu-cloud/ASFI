@@ -539,7 +539,7 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
     return in.good();
 }
 
-InstrumentProfile createDefaultPianoProfile() {
+std::unique_ptr<InstrumentProfile> createDefaultPianoProfileStorage() {
     // Keep the full per-key/per-mic profile object off the Windows stack.
     // The profile now carries separate measurement Take stores as well as
     // per-microphone key models, so its inline footprint is intentionally larger.
@@ -611,6 +611,11 @@ InstrumentProfile createDefaultPianoProfile() {
     p.stereoWidth = 0.75f;
     p.roomSize = 0.25f;
 
+    return storage;
+}
+
+InstrumentProfile createDefaultPianoProfile() {
+    auto storage = createDefaultPianoProfileStorage();
     return std::move(*storage);
 }
 
