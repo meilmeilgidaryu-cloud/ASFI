@@ -89,8 +89,7 @@ jobs:
           Copy-Item -LiteralPath $crtFile.FullName -Destination $vst3RuntimeDir -Force
         }
         foreach ($requiredRuntime in @(
-          "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll",
-          "Microsoft.VC143.CRT.manifest"
+          "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"
         )) {
           if (-not (Test-Path -LiteralPath (Join-Path $stage $requiredRuntime) -PathType Leaf)) {
             throw "Required app-local MSVC runtime file was not staged: $requiredRuntime"

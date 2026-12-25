@@ -144,7 +144,9 @@ public:
         emitProgress_(0.0f, "Scanning...", 0);
 
         std::vector<KontaktSampleRef> allSamples;
+        emitProgress_(0.01f, "Scanning SFZ mappings...", 0);
         auto sfzFiles = SfzParser::findSfzFiles(directory);
+        emitProgress_(0.02f, "SFZ scan complete; scanning sample filenames...", 0);
         for (const auto& sfz : sfzFiles) {
             if (cancellationRequested())
                 throw std::runtime_error("Measurement cancelled");
@@ -154,7 +156,9 @@ public:
         }
         if (cancellationRequested())
             throw std::runtime_error("Measurement cancelled");
+        emitProgress_(0.03f, "Scanning sample filenames...", 0);
         auto named = KontaktMapper::scanLibrary(directory);
+        emitProgress_(0.04f, "Sample filename scan complete.", 0);
         report("Filename scan → " + std::to_string(named.size()));
         if (allSamples.empty()) allSamples = named;
         else {

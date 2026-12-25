@@ -343,6 +343,10 @@ int main() {
     reportTestStage("empty-library: mic blend checks passed");
 
     MeasurementEngine emptyLibraryEngine;
+    emptyLibraryEngine.setProgressCallback(
+        [](float, const std::string& status, int) {
+            std::cerr << "[ASFI empty-library progress] " << status << std::endl;
+        });
     bool emptyLibraryRejected = false;
     reportTestStage("empty-library: starting no-sample scan");
     try {
