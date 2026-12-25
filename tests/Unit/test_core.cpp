@@ -126,8 +126,19 @@ int main() {
 
     // Host-independent VST engine adapter: variable and oversized host blocks,
     // mono downmix, parameter updates, note dispatch and serialized state.
+    PluginProcessor coldPluginEngine;
+    coldPluginEngine.setParameter(PluginProcessor::kMasterVolume, 0.55f);
+    coldPluginEngine.reset(); // Safe before setupProcessing.
+    std::array<float, 33> coldOutput;
+    coldOutput.fill(1.0f);
+    float* coldOutputs[] = {coldOutput.data()};
+    coldPluginEngine.process(coldOutputs, 1, static_cast<int>(coldOutput.size()));
+    for (float sample : coldOutput) assert(sample == 0.0f);
+    assert(!coldPluginEngine.isPrepared());
+
     PluginProcessor pluginEngine;
     pluginEngine.prepare(44100.0, 1024);
+    assert(pluginEngine.isPrepared());
     pluginEngine.setParameter(PluginProcessor::kMasterVolume, 0.6f);
     pluginEngine.setParameter(PluginProcessor::kBrightness, 0.7f);
     pluginEngine.setParameter(PluginProcessor::kReverb, 0.2f);
@@ -151,6 +162,12 @@ int main() {
     PluginProcessor restoredEngine;
     restoredEngine.setState(pluginState.data(), pluginState.size());
     assert(std::abs(restoredEngine.getParameter(PluginProcessor::kMasterVolume) - 0.6f) < 1e-6f);
+    std::array<float, 33> restoredSilence;
+    restoredSilence.fill(0.5f);
+    float* restoredOutputs[] = {restoredSilence.data()};
+    restoredEngine.process(restoredOutputs, 1, static_cast<int>(restoredSilence.size()));
+    for (float sample : restoredSilence) assert(sample == 0.0f);
+    restoredEngine.reset();
     pluginEngine.handleNoteOff(60, 0.4f);
     pluginEngine.reset();
 
