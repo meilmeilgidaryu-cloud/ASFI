@@ -554,7 +554,7 @@ int main() {
     for (const char* filename : {
              "C4_vel64_RR1_Neumann_Close_dist25cm.wav",
              "C4_vel96_RR2_Neumann_Close_dist25cm.wav",
-             "C4_velocity20-100_RR3_DPA_Room_cardioid.wav",
+             "C4_velocity20-100_RR3_group7_DPA_Room_cardioid.wav",
              "key_press.wav",
              "key_release.wav",
              "hammer_noise.wav",
@@ -588,6 +588,7 @@ int main() {
         });
     assert(rangeTake != namedTakes.end());
     assert(rangeTake->roundRobin == 3);
+    assert(rangeTake->groupId == 7);
     assert(rangeTake->micType == "dpa");
     assert(rangeTake->micPositionName == "Room");
     assert(exactVelocityTake->takeId != rangeTake->takeId);
