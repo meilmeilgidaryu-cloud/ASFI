@@ -19,12 +19,30 @@ Steinberg::tresult PLUGIN_API SampleFreeSynthController::initialize(
 
     parameters.addParameter(STR16("Master Volume"), STR16("%"), 0, 0.4,
                             flags, kMasterVolumeId);
-    parameters.addParameter(STR16("Brightness"), nullptr, 0, 0.5,
+    parameters.addParameter(STR16("Brightness"), STR16("%"), 0, 0.5,
                             flags, kBrightnessId);
     parameters.addParameter(STR16("Reverb"), STR16("%"), 0, 0.15,
                             flags, kReverbId);
-    parameters.addParameter(STR16("Sympathetic"), STR16("%"), 0, 0.35,
+    parameters.addParameter(STR16("Sympathetic Resonance"), STR16("%"), 0, 0.35,
                             flags, kSympatheticId);
+    parameters.addParameter(STR16("Attack Time Scale"), STR16("%"), 0, 0.5,
+                            flags, kAttackScaleId);
+    parameters.addParameter(STR16("Decay Time Scale"), STR16("%"), 0, 0.5,
+                            flags, kDecayScaleId);
+    parameters.addParameter(STR16("Release Time Scale"), STR16("%"), 0, 0.5,
+                            flags, kReleaseScaleId);
+    parameters.addParameter(STR16("Inharmonicity"), STR16("%"), 0, 0.5,
+                            flags, kInharmonicityId);
+    parameters.addParameter(STR16("String Detune"), STR16("%"), 0, 0.575,
+                            flags, kDetuneId);
+    parameters.addParameter(STR16("Resonance"), STR16("%"), 0, 1.0 / 3.0,
+                            flags, kResonanceId);
+    parameters.addParameter(STR16("Hammer Noise"), STR16("%"), 0, 1.0 / 3.0,
+                            flags, kHammerNoiseId);
+    parameters.addParameter(STR16("Mechanical Noise"), STR16("%"), 0, 1.0 / 3.0,
+                            flags, kMechanicalNoiseId);
+    parameters.addParameter(STR16("Stereo Width"), STR16("%"), 0, 0.75,
+                            flags, kStereoWidthId);
     return Steinberg::kResultOk;
 }
 
@@ -38,7 +56,10 @@ Steinberg::tresult PLUGIN_API SampleFreeSynthController::setComponentState(
 
     Steinberg::IBStreamer streamer(state, kLittleEndian);
     const Steinberg::Vst::ParamID ids[] = {
-        kMasterVolumeId, kBrightnessId, kReverbId, kSympatheticId
+        kMasterVolumeId, kBrightnessId, kReverbId, kSympatheticId,
+        kAttackScaleId, kDecayScaleId, kReleaseScaleId, kInharmonicityId,
+        kDetuneId, kResonanceId, kHammerNoiseId, kMechanicalNoiseId,
+        kStereoWidthId
     };
     for (const auto id : ids) {
         float value = 0.0f;
@@ -55,7 +76,10 @@ Steinberg::tresult PLUGIN_API SampleFreeSynthController::setState(
 
     Steinberg::IBStreamer streamer(state, kLittleEndian);
     const Steinberg::Vst::ParamID ids[] = {
-        kMasterVolumeId, kBrightnessId, kReverbId, kSympatheticId
+        kMasterVolumeId, kBrightnessId, kReverbId, kSympatheticId,
+        kAttackScaleId, kDecayScaleId, kReleaseScaleId, kInharmonicityId,
+        kDetuneId, kResonanceId, kHammerNoiseId, kMechanicalNoiseId,
+        kStereoWidthId
     };
     for (const auto id : ids) {
         float value = 0.0f;
@@ -72,7 +96,10 @@ Steinberg::tresult PLUGIN_API SampleFreeSynthController::getState(
 
     Steinberg::IBStreamer streamer(state, kLittleEndian);
     const Steinberg::Vst::ParamID ids[] = {
-        kMasterVolumeId, kBrightnessId, kReverbId, kSympatheticId
+        kMasterVolumeId, kBrightnessId, kReverbId, kSympatheticId,
+        kAttackScaleId, kDecayScaleId, kReleaseScaleId, kInharmonicityId,
+        kDetuneId, kResonanceId, kHammerNoiseId, kMechanicalNoiseId,
+        kStereoWidthId
     };
     for (const auto id : ids) {
         const float value = static_cast<float>(getParamNormalized(id));
