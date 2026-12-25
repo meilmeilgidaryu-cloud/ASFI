@@ -3,6 +3,7 @@
 #include "Core/ParallelRenderer.hpp"
 #include "Core/InstrumentProfile.hpp"
 #include "DSP/ComplexResonator.hpp"
+#include "DSP/DigitalWaveguide.hpp"
 #include "MeasurementEngine/InharmonicityEstimator.hpp"
 #include "MeasurementEngine/MeasurementEngine.hpp"
 #include "MeasurementEngine/ParallelAnalysis.hpp"
@@ -20,6 +21,7 @@
 #include <fstream>
 #include <limits>
 #include <thread>
+#include <stdexcept>
 
 int main() {
     using namespace sfs;
@@ -502,6 +504,38 @@ int main() {
         assert(std::isfinite(s));
     }
     assert(sum > 0.0f);
+
+    // The waveguide feedback delay must track the played fundamental:
+    // 440 Hz repeats after about 109 frames at 48 kHz, while 220 Hz repeats
+    // after about 218 frames. This also guards against reading and writing
+    // the same circular-buffer position (which bypasses the delay).
+    DigitalWaveguide waveguide440;
+    waveguide440.prepare(48000.0f);
+    waveguide440.setFrequency(440.0f);
+    waveguide440.setDecay(0.1f);
+    waveguide440.excite(1.0f);
+    std::array<float, 260> waveguide440Output{};
+    for (float& sample : waveguide440Output)
+        sample = waveguide440.process();
+
+    DigitalWaveguide waveguide220;
+    waveguide220.prepare(48000.0f);
+    waveguide220.setFrequency(220.0f);
+    waveguide220.setDecay(0.1f);
+    waveguide220.excite(1.0f);
+    std::array<float, 260> waveguide220Output{};
+    for (float& sample : waveguide220Output)
+        sample = waveguide220.process();
+
+    auto maxAbsInRange = [](const auto& samples, size_t begin, size_t end) {
+        float maximum = 0.0f;
+        for (size_t index = begin; index < end; ++index)
+            maximum = std::max(maximum, std::abs(samples[index]));
+        return maximum;
+    };
+    assert(maxAbsInRange(waveguide440Output, 100, 120) > 0.01f);
+    assert(maxAbsInRange(waveguide220Output, 210, 230) > 0.01f);
+    assert(maxAbsInRange(waveguide220Output, 100, 120) < 1e-7f);
 
     // Inharmonicity
     std::vector<std::pair<float, float>> peaks = {
