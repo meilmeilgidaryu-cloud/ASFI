@@ -283,13 +283,6 @@ private:
 
         // ---- Microphone identity / geometry annotations ----
         inferMicMetadata(ref, lowerPath);
-        if (ref.micName.empty()) {
-            ref.micName = (slash == std::string::npos)
-                ? name : path.substr(0, slash);
-            const size_t parentSlash = ref.micName.find_last_of("/\\");
-            if (parentSlash != std::string::npos)
-                ref.micName = ref.micName.substr(parentSlash + 1);
-        }
 
         // ---- MIDI / Note ----
         ref.midiNote = detectMidiNote(name, path);
