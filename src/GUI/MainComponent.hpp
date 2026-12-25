@@ -70,9 +70,10 @@ struct MeasurementStudioState {
     std::vector<std::string> logLines;
     bool cancelRequested = false;
 
+    // Preserve the complete measurement history; the GUI log viewport
+    // provides scrolling instead of silently dropping older entries.
     void addLog(const std::string& line) {
         logLines.push_back(line);
-        if (logLines.size() > 200) logLines.erase(logLines.begin());
     }
 };
 
