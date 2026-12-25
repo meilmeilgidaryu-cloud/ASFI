@@ -60,7 +60,7 @@ public:
         if (std::memcmp(riff, "fLaC", 4) == 0)
             return loadFlacAudio(path);
         if (std::memcmp(riff, "RIFF", 4) != 0) {
-            wav.error = "Unsupported sample container (expected RIFF/WAVE or FORM/AIFF)";
+            wav.error = "Unsupported sample container (expected RIFF/WAVE, FORM/AIFF, or FLAC)";
             return wav;
         }
         if (!readU32(input, riffSize)) {
