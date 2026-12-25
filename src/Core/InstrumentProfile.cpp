@@ -8,7 +8,7 @@
 namespace sfs {
 
 static constexpr uint32_t kProfileMagic = 0x53465350; // "SFSP"
-static constexpr uint32_t kProfileFormatVersion = 2;
+static constexpr uint32_t kProfileFormatVersion = 3;
 static constexpr uint32_t kMaximumProfileStringBytes = 1u << 20;
 static constexpr uint32_t kMaximumVelocityTakesPerKey = 16384;
 static constexpr uint32_t kMaximumMicrophoneProfiles = 128;
@@ -248,6 +248,73 @@ bool saveInstrumentProfile(const InstrumentProfile& profile,
         }
     }
 
+    // V3 append-only extension: retain every dedicated event recording
+    // without changing the established v1/v2 payload layout.
+    if (profile.sampleEventTakes.size() > 100000)
+        return false;
+    const uint32_t sampleEventCount =
+        static_cast<uint32_t>(profile.sampleEventTakes.size());
+    writePod(sampleEventCount);
+    const auto writeEventTonalKey = [&](const KeyProfile& key) {
+        writePod(key.fundamentalHz);
+        writePod(key.inharmonicityB);
+        writePod(key.numStrings);
+        out.write(reinterpret_cast<const char*>(key.stringDetuneCents.data()),
+                  sizeof(float) * key.stringDetuneCents.size());
+        const uint32_t partialCount = static_cast<uint32_t>(
+            std::min(key.partials.size(), size_t(kMaxPartialsPerVoice)));
+        writePod(partialCount);
+        for (uint32_t i = 0; i < partialCount; ++i)
+            writePod(key.partials[i]);
+        writePod(key.decay);
+        writePod(key.residual);
+        writePod(key.hammer);
+        writePod(key.attackTime);
+        writePod(key.releaseTime);
+        writePod(key.keyOffNoiseGain);
+        writePod(key.confidence);
+        const uint32_t modeCount = static_cast<uint32_t>(
+            std::min(key.bodyModes.size(), static_cast<size_t>(kMaxModes)));
+        writePod(modeCount);
+        for (uint32_t i = 0; i < modeCount; ++i)
+            writePod(key.bodyModes[i]);
+        writePod(key.attackDelaySeconds);
+        writePod(key.stereoPosition);
+        writePod(key.stereoWidth);
+        writePod(key.hasStereoMeasurement);
+        out.write(reinterpret_cast<const char*>(key.frequencyBandDecayRates.data()),
+                  sizeof(float) * key.frequencyBandDecayRates.size());
+        return out.good();
+    };
+    for (const auto& event : profile.sampleEventTakes) {
+        const uint8_t eventType = static_cast<uint8_t>(event.eventType);
+        const uint8_t microphone = static_cast<uint8_t>(event.microphone);
+        if (eventType > static_cast<uint8_t>(SampleEventType::Unknown) ||
+            microphone >= kMaxMicSlots ||
+            event.midiNote < -1 || event.midiNote > 127 ||
+            event.velocityMin < 1 || event.velocityMax > 127 ||
+            event.velocityMin > event.velocityMax)
+            return false;
+        writePod(eventType);
+        writePod(event.midiNote);
+        writePod(event.velocityMin);
+        writePod(event.velocityMax);
+        writePod(event.measuredVelocity);
+        writePod(event.hasExplicitVelocityMapping);
+        writePod(event.hasVelocityHint);
+        writePod(event.takeIndex);
+        writePod(event.roundRobinIndex);
+        writePod(event.groupId);
+        writePod(microphone);
+        writePod(event.hasMicrophoneMapping);
+        if (!writeString(event.sourcePath))
+            return false;
+        writePod(event.audioFeatures);
+        writePod(event.hasTonalFeatures);
+        if (event.hasTonalFeatures && !writeEventTonalKey(event.tonalFeatures))
+            return false;
+    }
+
     return out.good();
 }
 
@@ -274,7 +341,7 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
     uint32_t magic = 0;
     uint32_t version = 0;
     if (!readPod(magic) || !readPod(version) ||
-        magic != kProfileMagic || (version != 1 && version != 2))
+        magic != kProfileMagic || version < 1 || version > kProfileFormatVersion)
         return false;
 
     if (!readString(profile.name) ||
@@ -332,6 +399,7 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
     profile.micKeys = {};
     profile.microphones.clear();
     profile.eventProfiles = {};
+    profile.sampleEventTakes.clear();
     const auto clearTakeSet = [](KeyVelocityTakes& takeSet) {
         takeSet.takes.clear();
         takeSet.midiVelocityMap.clear();
@@ -543,6 +611,89 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
                     [static_cast<size_t>(keyIndex)]))
                     return false;
             }
+        }
+    }
+
+    if (version >= 3) {
+        uint32_t sampleEventCount = 0;
+        if (!readPod(sampleEventCount) || sampleEventCount > 100000)
+            return false;
+        profile.sampleEventTakes.resize(sampleEventCount);
+        const auto readEventTonalKey = [&](KeyProfile& key) {
+            if (!readPod(key.fundamentalHz) ||
+                !readPod(key.inharmonicityB) ||
+                !readPod(key.numStrings))
+                return false;
+            in.read(reinterpret_cast<char*>(key.stringDetuneCents.data()),
+                    sizeof(float) * key.stringDetuneCents.size());
+            uint32_t partialCount = 0;
+            if (!in.good() || !readPod(partialCount) ||
+                partialCount > kMaxPartialsPerVoice)
+                return false;
+            key.partials.resize(partialCount);
+            for (auto& partial : key.partials)
+                if (!readPod(partial))
+                    return false;
+            if (!readPod(key.decay) ||
+                !readPod(key.residual) ||
+                !readPod(key.hammer) ||
+                !readPod(key.attackTime) ||
+                !readPod(key.releaseTime) ||
+                !readPod(key.keyOffNoiseGain) ||
+                !readPod(key.confidence))
+                return false;
+            uint32_t modeCount = 0;
+            if (!readPod(modeCount) || modeCount > kMaxModes)
+                return false;
+            key.bodyModes.resize(modeCount);
+            for (auto& mode : key.bodyModes)
+                if (!readPod(mode))
+                    return false;
+            if (!readPod(key.attackDelaySeconds) ||
+                !readPod(key.stereoPosition) ||
+                !readPod(key.stereoWidth) ||
+                !readPod(key.hasStereoMeasurement))
+                return false;
+            in.read(reinterpret_cast<char*>(key.frequencyBandDecayRates.data()),
+                    sizeof(float) * key.frequencyBandDecayRates.size());
+            return in.good();
+        };
+        for (auto& event : profile.sampleEventTakes) {
+            uint8_t eventType = 0;
+            uint8_t microphone = 0;
+            if (!readPod(eventType) ||
+                eventType > static_cast<uint8_t>(SampleEventType::Unknown) ||
+                !readPod(event.midiNote) ||
+                !readPod(event.velocityMin) ||
+                !readPod(event.velocityMax) ||
+                !readPod(event.measuredVelocity) ||
+                !readPod(event.hasExplicitVelocityMapping) ||
+                !readPod(event.hasVelocityHint) ||
+                !readPod(event.takeIndex) ||
+                !readPod(event.roundRobinIndex) ||
+                !readPod(event.groupId) ||
+                !readPod(microphone) || microphone >= kMaxMicSlots ||
+                !readPod(event.hasMicrophoneMapping) ||
+                !readString(event.sourcePath) ||
+                !readPod(event.audioFeatures) ||
+                !readPod(event.hasTonalFeatures))
+                return false;
+            if (event.midiNote < -1 || event.midiNote > 127 ||
+                event.velocityMin < 1 ||
+                event.velocityMax > 127 ||
+                event.velocityMin > event.velocityMax ||
+                (event.hasExplicitVelocityMapping &&
+                 (event.measuredVelocity < 1 || event.measuredVelocity > 127)) ||
+                (!event.hasExplicitVelocityMapping && !event.hasVelocityHint &&
+                 event.measuredVelocity != 0) ||
+                ((event.hasExplicitVelocityMapping || event.hasVelocityHint) &&
+                 (event.measuredVelocity < 1 || event.measuredVelocity > 127)))
+                return false;
+            event.eventType = static_cast<SampleEventType>(eventType);
+            event.microphone = static_cast<MicSlot>(microphone);
+            if (event.hasTonalFeatures &&
+                !readEventTonalKey(event.tonalFeatures))
+                return false;
         }
     }
 
