@@ -33,7 +33,8 @@ add_library(sfs_dsp STATIC
 target_link_libraries(sfs_dsp PUBLIC sfs_core)
 target_include_directories(sfs_dsp PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
-add_library(sfs_measurement STATIC
+add_library(sfs_measurement INTERFACE)
+target_sources(sfs_measurement INTERFACE
     src/MeasurementEngine/MeasurementEngine.hpp
     src/MeasurementEngine/AnalysisPipeline.hpp
     src/MeasurementEngine/InharmonicityEstimator.hpp
@@ -44,8 +45,8 @@ add_library(sfs_measurement STATIC
     src/MeasurementEngine/WavLoader.hpp
     src/MeasurementEngine/KontaktMapper.hpp
     src/MeasurementEngine/SfzParser.hpp)
-target_link_libraries(sfs_measurement PUBLIC sfs_core sfs_dsp)
-target_include_directories(sfs_measurement PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(sfs_measurement INTERFACE sfs_core sfs_dsp)
+target_include_directories(sfs_measurement INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
 add_library(sfs_synthesis STATIC
     src/SynthesisEngine/Voice.hpp src/SynthesisEngine/Voice.cpp
