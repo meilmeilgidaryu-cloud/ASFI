@@ -23,6 +23,7 @@ struct ParallelNoteJob {
     uint8_t velocityMin = 1;
     uint8_t velocityMax = 127;
     uint8_t measuredVelocity = 64;
+    bool hasExplicitVelocityMapping = false;
     uint16_t takeIndex = 0;
     uint16_t roundRobinIndex = 0;
     uint32_t groupId = 0;
@@ -35,6 +36,7 @@ struct ParallelNoteResult {
     uint8_t velocityMin = 1;
     uint8_t velocityMax = 127;
     uint8_t measuredVelocity = 64;
+    bool hasExplicitVelocityMapping = false;
     uint16_t takeIndex = 0;
     uint16_t roundRobinIndex = 0;
     uint32_t groupId = 0;
@@ -63,6 +65,7 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
                 result.velocityMin = jobs[i].velocityMin;
                 result.velocityMax = jobs[i].velocityMax;
                 result.measuredVelocity = jobs[i].measuredVelocity;
+                result.hasExplicitVelocityMapping = jobs[i].hasExplicitVelocityMapping;
                 result.takeIndex = jobs[i].takeIndex;
                 result.roundRobinIndex = jobs[i].roundRobinIndex;
                 result.groupId = jobs[i].groupId;
