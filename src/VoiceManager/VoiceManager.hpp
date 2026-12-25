@@ -80,8 +80,30 @@ public:
     size_t activeVoices() const noexcept { return activeCount_; }
 
     void setSustainPedal(float amount) {
-        sustainPedal_ = clamp(amount, 0.0f, 1.0f);
+        const float nextAmount = clamp(amount, 0.0f, 1.0f);
+        const bool wasDown = sustainPedal_ >= 0.1f;
+        sustainPedal_ = nextAmount;
+
+        // Notes released while the pedal was down remain sounding until the
+        // pedal crosses the release threshold. Do not release a key that has
+        // since been physically pressed again.
+        if (wasDown && sustainPedal_ < 0.1f) {
+            for (size_t note = 0; note < sustainedNotes_.size(); ++note) {
+                if (!sustainedNotes_[note])
+                    continue;
+                if (!heldNotes_[note]) {
+                    for (size_t voice = 0; voice < maxVoices_; ++voice) {
+                        if (voices_[voice].isActive() &&
+                            voices_[voice].midiNote() == static_cast<int>(note))
+                            voices_[voice].noteOff();
+                    }
+                }
+                sustainedNotes_[note] = false;
+            }
+        }
+
         sympathetic_.setPedalAmount(sustainPedal_);
+        updateSympatheticFromProfile();
     }
 
     KeyProfile blendedKey(int midiNote) const {
@@ -146,11 +168,15 @@ public:
     void noteOff(const NoteOffEvent& ev) {
         if (ev.midiNote >= 0 && ev.midiNote < static_cast<int>(heldNotes_.size()))
             heldNotes_[static_cast<size_t>(ev.midiNote)] = false;
+        const bool sustainActive = sustainPedal_ >= 0.1f;
+        if (sustainActive && ev.midiNote >= 0 &&
+            ev.midiNote < static_cast<int>(sustainedNotes_.size()))
+            sustainedNotes_[static_cast<size_t>(ev.midiNote)] = true;
+
         for (size_t i = 0; i < maxVoices_; ++i) {
-            if (voices_[i].isActive() && voices_[i].midiNote() == ev.midiNote) {
-                if (sustainPedal_ < 0.1f)
-                    voices_[i].noteOff(ev.releaseVelocity);
-            }
+            if (voices_[i].isActive() && voices_[i].midiNote() == ev.midiNote &&
+                !sustainActive)
+                voices_[i].noteOff(ev.releaseVelocity);
         }
         updateSympatheticFromProfile();
     }
@@ -159,6 +185,7 @@ public:
         for (size_t i = 0; i < maxVoices_; ++i)
             if (voices_[i].isActive()) voices_[i].forceOff();
         heldNotes_.fill(false);
+        sustainedNotes_.fill(false);
         activeCount_ = 0;
         sympathetic_.reset();
     }
@@ -383,6 +410,7 @@ private:
     const InstrumentProfile* profile_ = nullptr;
     MicBlendSettings micBlend_{};
     std::array<bool, 128> heldNotes_{};
+    std::array<bool, 128> sustainedNotes_{};
     std::vector<float> sympatheticFrequencies_;
     float sampleRate_ = 48000.0f;
     size_t maxVoices_ = kDefaultPolyphony;
