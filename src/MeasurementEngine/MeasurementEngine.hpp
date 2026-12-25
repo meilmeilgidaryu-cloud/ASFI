@@ -276,7 +276,10 @@ public:
             event.measuredVelocity = sample.hasVelocityMapping
                 ? toMidiVelocity(0.5f * (sample.velocityMin + sample.velocityMax))
                 : 0;
-            event.hasExplicitVelocityMapping = sample.hasVelocityMapping;
+            event.hasExplicitVelocityMapping = sample.hasExplicitVelocityMapping;
+            event.hasVelocityHint = sample.hasVelocityMapping &&
+                                    !sample.hasExplicitVelocityMapping;
+            event.microphone = kontaktMicToSlot(sample.mic);
             const auto eventKey = std::make_tuple(
                 static_cast<int>(eventType), sample.midiNote,
                 static_cast<int>(event.measuredVelocity));
@@ -344,7 +347,8 @@ public:
         std::map<std::tuple<int, int, int>, uint16_t> takeCounters;
         for (auto& [midi, mics] : byNoteMic) {
             for (auto& [slot, vec] : mics) {
-                KontaktMapper::normalizeVelocityLayers(vec);
+                // Do not rewrite source-provided lovel/hivel bounds. A filename-derived
+                // center remains a hint; the original per-file bounds are retained.
                 for (const auto& ref : vec) {
                     ParallelNoteJob j;
                     j.midiNote = midi;
@@ -363,7 +367,9 @@ public:
                         static_cast<int>(j.measuredVelocity),
                         static_cast<int>(j.velocityMin),
                         static_cast<int>(j.velocityMax)));
-                    j.hasExplicitVelocityMapping = ref.hasVelocityMapping;
+                    j.hasExplicitVelocityMapping = ref.hasExplicitVelocityMapping;
+                    j.hasVelocityHint = ref.hasVelocityMapping &&
+                                        !ref.hasExplicitVelocityMapping;
                     j.roundRobinIndex = static_cast<uint16_t>(
                         std::clamp(ref.roundRobin, 0, 65535));
                     j.groupId = static_cast<uint32_t>(std::max(ref.groupId, 0));
@@ -417,6 +423,7 @@ public:
                 take.velocityMax = r.velocityMax;
                 take.measuredVelocity = r.measuredVelocity;
                 take.hasExplicitVelocityMapping = r.hasExplicitVelocityMapping;
+                take.hasVelocityHint = r.hasVelocityHint;
                 take.takeIndex = r.takeIndex;
                 take.roundRobinIndex = r.roundRobinIndex;
                 take.groupId = r.groupId;
