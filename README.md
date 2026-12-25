@@ -123,13 +123,13 @@ action, damper, pedal-down/up, or mechanical events are analyzed into separate e
 profiles. Those event fields remain unmeasured when the library does not contain
 matching recordings.
 
-Microphone make/type, position, orientation, and distance are captured only when
-provided by SFZ opcodes or recognizable file/folder annotations. Relative latency
-and frequency-response curves are estimated by comparing matching note, velocity,
-round-robin and group recordings across mic positions; they are sample-derived
-comparisons, not calibrated physical measurements or anechoic microphone
-specifications. The profile format is version 2 and continues to read version-1
-profiles.
+Microphone make/type, position, orientation, azimuth/elevation direction, and
+distance are captured only when provided by SFZ opcodes or recognizable
+file/folder annotations. Relative latency and frequency-response curves are
+estimated by comparing matching note, velocity, round-robin and group recordings
+across mic positions; they are sample-derived comparisons, not calibrated physical
+measurements or anechoic microphone specifications. The profile format is version 2
+and continues to read version-1 profiles.
 
 Windows/MSVC Debug and Release CI builds and Steinberg VST3 validation are configured
 for every main-branch change. CI does not provide a dependable physical audio
