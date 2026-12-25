@@ -763,8 +763,7 @@ int main() {
     // MIDI velocity map, event envelopes, and microphone geometry/response.
     const auto serializedProfilePath =
         std::filesystem::temp_directory_path() / "ASFI-profile-v2-test.sfsprof";
-    auto serializationSource =
-        std::make_unique<InstrumentProfile>(createDefaultPianoProfile());
+    auto serializationSource = createDefaultPianoProfileStorage();
     serializationSource->keyVelocityTakes[39] = velocityKey;
     serializationSource->micKeyVelocityTakes[
         static_cast<size_t>(MicSlot::Close)][39] = velocityKey;
