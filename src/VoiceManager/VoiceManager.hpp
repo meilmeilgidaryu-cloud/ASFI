@@ -169,7 +169,7 @@ public:
     }
 
     void setPitchBend(float semitones) noexcept {
-        pitchBendSemitones_ = clamp(semitones, -24.0f, 24.0f);
+        pitchBendSemitones_ = clamp(semitones, -2.0f, 2.0f);
         for (size_t i = 0; i < maxVoices_; ++i)
             voices_[i].setPitchBend(pitchBendSemitones_);
     }
