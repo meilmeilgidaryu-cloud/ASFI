@@ -45,6 +45,21 @@ The Windows CI distribution includes the matching MSVC 14.x runtime files beside
 the standalone executable and in the VST3 binary directory. Keep these files
 with their binaries when installing or moving the instrument.
 
+## Standalone Interface
+
+The Windows standalone opens in a redesigned performance workspace with three
+tabs: **Play**, **Sound**, and **Measurement**. The Play page includes a
+three-octave on-screen piano (C3-B5); click or drag across its keys to play,
+use the octave buttons or mouse wheel to shift the displayed range, and click
+Sustain to latch the pedal.
+
+The computer keyboard can also play chromatic notes: the lower row
+`Z S X D C V G B H N J M` maps one octave, and
+`Q 2 W 3 E R 5 T 6 Y 7 U` maps the next. Hold Space for sustain.
+F1/F2/F3 switch between the three pages. The Sound page organizes the full
+parameter set into envelope, resonance/space, and microphone sections; the
+Measurement page provides folder selection, progress, and recent analysis log.
+
 ## Development Status
 
 This repository is based on the `ASFI-v0.1.0-initialized.zip` source baseline. The initial

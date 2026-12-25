@@ -238,7 +238,7 @@ private:
             {"mic_player",      "Mic Player",       0.0f, 1.0f, 0.15f, 0.15f, ""},
             {"mic_room",        "Mic Room",         0.0f, 1.0f, 0.15f, 0.15f, ""},
             {"mic_ambient",     "Mic Ambient",      0.0f, 1.0f, 0.00f, 0.00f, ""},
-            {"polyphony",       "Polyphony",        64.0f, 384.0f, 128.0f, 128.0f, "voices"},
+            {"polyphony",       "Polyphony",        64.0f, 384.0f, 128.0f, 128.0f, "voices", true},
         };
     }
 
