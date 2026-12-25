@@ -105,7 +105,7 @@ public:
         float sum = 0.0f;
         size_t i = 0;
 #if SFS_HAS_AVX2
-        static const bool useAvx = CpuFeatures::detect().avx2;
+        const bool useAvx = CpuFeatures::cached().avx2;
         if (useAvx) {
             const __m256 vin = _mm256_set1_ps(in);
             __m256 acc = _mm256_setzero_ps();
@@ -280,7 +280,7 @@ public:
         float sum = 0.0f;
         size_t i = 0;
 #if SFS_HAS_AVX2
-        if (CpuFeatures::detect().avx2 && count_ >= 8) {
+        if (CpuFeatures::cached().avx2 && count_ >= 8) {
             // process 8
             __m256 vin = _mm256_set1_ps(in);
             __m256 a = _mm256_loadu_ps(a_);
