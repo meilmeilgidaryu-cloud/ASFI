@@ -205,7 +205,14 @@ public:
                     ref.articulation = KontaktArticulation::Sustain;
                 }
 
-                if (ref.midiNote >= 21 && ref.midiNote <= 108)
+                // Keep SFZ labels with the event's source name so the
+                // measurement stage can distinguish damper/hammer/pedal tags.
+                ref.rawName += " " + get("label") + " " + get("sw_label");
+                const bool hasMappedKey = ref.midiNote >= 21 && ref.midiNote <= 108;
+                const bool isIndependentEvent =
+                    ref.articulation != KontaktArticulation::Sustain &&
+                    ref.articulation != KontaktArticulation::Unknown;
+                if (hasMappedKey || isIndependentEvent)
                     result.push_back(std::move(ref));
             }
 
