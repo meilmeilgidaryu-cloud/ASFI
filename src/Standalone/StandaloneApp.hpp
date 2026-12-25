@@ -227,6 +227,10 @@ public:
         if (measurementThread_.joinable())
             measurementThread_.join();
 
+        measurement_.resetCancel();
+        gui_.measurement().cancelRequested = false;
+        gui_.measurement().progress = 0.0f;
+        gui_.measurement().keysCompleted = 0;
         gui_.measurement().libraryPath = path;
         gui_.measurement().phase = MeasurementStudioState::Phase::SelectingLibrary;
         gui_.measurement().statusMessage = "Starting measurement...";
@@ -293,6 +297,10 @@ public:
 #ifdef _WIN32
         window_.destroy();
 #endif
+        // Stop work producers before destroying queues/profile state. The
+        // measurement worker observes the cancellation token and exits at its
+        // next safe scan/analysis boundary.
+        measurement_.requestCancel();
         audio_.shutdown();
         midi_.shutdown();
         if (measurementThread_.joinable())
