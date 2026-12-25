@@ -956,6 +956,81 @@ int main() {
     assert(!serializationLoaded->keyVelocityTakes[39].takes[0].hasVelocityHint);
     std::filesystem::remove(serializedProfilePath);
 
+    // Version-1 profiles retain their original binary layout and remain
+    // readable after the append-only version-3 event-take extension.
+    const auto profileV1Path =
+        std::filesystem::temp_directory_path() / "ASFI-profile-v1-compat.sfsprof";
+    {
+        std::ofstream out(profileV1Path, std::ios::binary);
+        assert(out.good());
+        const uint32_t magic = 0x53465350;
+        const uint32_t version = 1;
+        const auto writeLegacyString = [&](const std::string& value) {
+            const uint32_t length = static_cast<uint32_t>(value.size());
+            out.write(reinterpret_cast<const char*>(&length), sizeof(length));
+            if (length)
+                out.write(value.data(), static_cast<std::streamsize>(length));
+        };
+        out.write(reinterpret_cast<const char*>(&magic), sizeof(magic));
+        out.write(reinterpret_cast<const char*>(&version), sizeof(version));
+        writeLegacyString("Legacy v1 profile");
+        writeLegacyString("Original manufacturer");
+        writeLegacyString("Original model");
+        writeLegacyString("0.1.0");
+        writeLegacyString("1.1");
+        const uint64_t profileId = 42;
+        const float sampleRate = 44100.0f;
+        const int numKeys = 1;
+        const int lowestMidiNote = 60;
+        const float confidence = 0.75f;
+        const bool validated = false;
+        const PedalModel pedal{};
+        const float stereoWidth = 0.5f;
+        const float roomSize = 0.25f;
+        out.write(reinterpret_cast<const char*>(&profileId), sizeof(profileId));
+        out.write(reinterpret_cast<const char*>(&sampleRate), sizeof(sampleRate));
+        out.write(reinterpret_cast<const char*>(&numKeys), sizeof(numKeys));
+        out.write(reinterpret_cast<const char*>(&lowestMidiNote), sizeof(lowestMidiNote));
+        out.write(reinterpret_cast<const char*>(&confidence), sizeof(confidence));
+        out.write(reinterpret_cast<const char*>(&validated), sizeof(validated));
+        out.write(reinterpret_cast<const char*>(&pedal), sizeof(pedal));
+        out.write(reinterpret_cast<const char*>(&stereoWidth), sizeof(stereoWidth));
+        out.write(reinterpret_cast<const char*>(&roomSize), sizeof(roomSize));
+
+        const KeyProfile& legacyKey = p.keys[39];
+        out.write(reinterpret_cast<const char*>(&legacyKey.fundamentalHz), sizeof(float));
+        out.write(reinterpret_cast<const char*>(&legacyKey.inharmonicityB), sizeof(float));
+        out.write(reinterpret_cast<const char*>(&legacyKey.numStrings), sizeof(int));
+        out.write(reinterpret_cast<const char*>(legacyKey.stringDetuneCents.data()),
+                  sizeof(float) * 3);
+        const uint32_t partialCount = static_cast<uint32_t>(
+            std::min(legacyKey.partials.size(), size_t(kMaxPartialsPerVoice)));
+        out.write(reinterpret_cast<const char*>(&partialCount), sizeof(partialCount));
+        for (uint32_t i = 0; i < partialCount; ++i)
+            out.write(reinterpret_cast<const char*>(&legacyKey.partials[i]), sizeof(Partial));
+        out.write(reinterpret_cast<const char*>(&legacyKey.decay), sizeof(MultiStageDecay));
+        out.write(reinterpret_cast<const char*>(&legacyKey.residual), sizeof(NoiseStatistics));
+        out.write(reinterpret_cast<const char*>(&legacyKey.hammer), sizeof(HammerModel));
+        out.write(reinterpret_cast<const char*>(&legacyKey.attackTime), sizeof(float));
+        out.write(reinterpret_cast<const char*>(&legacyKey.releaseTime), sizeof(float));
+        out.write(reinterpret_cast<const char*>(&legacyKey.keyOffNoiseGain), sizeof(float));
+        out.write(reinterpret_cast<const char*>(&legacyKey.confidence), sizeof(float));
+        assert(out.good());
+    }
+    auto legacyV1Loaded = std::make_unique<InstrumentProfile>();
+    assert(loadInstrumentProfile(*legacyV1Loaded, profileV1Path.string()));
+    assert(legacyV1Loaded->name == "Legacy v1 profile");
+    assert(legacyV1Loaded->formatVersion == "1.1");
+    assert(legacyV1Loaded->numKeys == 1);
+    assert(legacyV1Loaded->lowestMidiNote == 60);
+    assert(std::abs(legacyV1Loaded->sampleRateUsed - 44100.0f) < 1.0e-6f);
+    assert(std::abs(legacyV1Loaded->keys[0].fundamentalHz -
+                    p.keys[39].fundamentalHz) < 1.0e-6f);
+    assert(!legacyV1Loaded->hasMicProfiles);
+    assert(legacyV1Loaded->keyVelocityTakes[0].takes.empty());
+    assert(legacyV1Loaded->sampleEventTakes.empty());
+    std::filesystem::remove(profileV1Path);
+
     // An empty library and silent audio must never be reported as a successful
     // measurement or manufacture a default profile with a false success state.
     const auto emptyLibraryDir =
