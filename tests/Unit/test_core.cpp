@@ -655,7 +655,7 @@ int main() {
 
     // MIDI velocities are exact integer buckets and each velocity can resolve
     // multiple round-robin takes while retaining each source sample separately.
-    KeyProfile velocityKey;
+    KeyVelocityTakes velocityKey;
     VelocityTakeProfile quietTake;
     quietTake.midiVelocityMin = 1;
     quietTake.midiVelocityMax = 48;
@@ -665,19 +665,18 @@ int main() {
     quietTake.takeId = "soft-rr1";
     quietTake.measured = true;
     quietTake.bodyModes.push_back({1500.0f, 0.3f, 22.0f, 4.0f});
-    velocityKey.bodyModes.push_back({1500.0f, 0.3f, 22.0f, 4.0f});
-    velocityKey.velocityTakes.push_back(quietTake);
-    velocityKey.velocityTakeMap[0].push_back(0);
-    velocityKey.velocityTakeMap[47].push_back(0);
+    velocityKey.takes.push_back(quietTake);
+    velocityKey.midiVelocityMap[0].push_back(0);
+    velocityKey.midiVelocityMap[47].push_back(0);
     VelocityTakeProfile loudTake = quietTake;
     loudTake.midiVelocityMin = 49;
     loudTake.midiVelocityMax = 127;
     loudTake.midiVelocity = 88;
     loudTake.roundRobinIndex = 2;
     loudTake.takeId = "loud-rr2";
-    velocityKey.velocityTakes.push_back(loudTake);
-    velocityKey.velocityTakeMap[48].push_back(1);
-    velocityKey.velocityTakeMap[126].push_back(1);
+    velocityKey.takes.push_back(loudTake);
+    velocityKey.midiVelocityMap[48].push_back(1);
+    velocityKey.midiVelocityMap[126].push_back(1);
     assert(velocityKey.takesForVelocity(1).size() == 1);
     assert(velocityKey.takesForVelocity(48).front() == 0);
     assert(velocityKey.takesForVelocity(49).front() == 1);
@@ -690,7 +689,9 @@ int main() {
         std::filesystem::temp_directory_path() / "ASFI-profile-v2-test.sfsprof";
     auto serializationSource =
         std::make_unique<InstrumentProfile>(createDefaultPianoProfile());
-    serializationSource->keys[39] = velocityKey;
+    serializationSource->keyVelocityTakes[39] = velocityKey;
+    serializationSource->keys[39].bodyModes =
+        {{1500.0f, 0.3f, 22.0f, 4.0f}};
     MicrophoneProfile serializedMic;
     serializedMic.name = "Close Neumann";
     serializedMic.microphoneType = "neumann";
@@ -707,12 +708,12 @@ int main() {
     assert(saveInstrumentProfile(*serializationSource, serializedProfilePath.string()));
     auto serializationLoaded = std::make_unique<InstrumentProfile>();
     assert(loadInstrumentProfile(*serializationLoaded, serializedProfilePath.string()));
-    assert(serializationLoaded->keys[39].velocityTakes.size() == 2);
-    assert(serializationLoaded->keys[39].takesForVelocity(1).front() == 0);
-    assert(serializationLoaded->keys[39].takesForVelocity(127).front() == 1);
-    assert(serializationLoaded->keys[39].velocityTakes[1].takeId == "loud-rr2");
+    assert(serializationLoaded->keyVelocityTakes[39].takes.size() == 2);
+    assert(serializationLoaded->keyVelocityTakes[39].takesForVelocity(1).front() == 0);
+    assert(serializationLoaded->keyVelocityTakes[39].takesForVelocity(127).front() == 1);
+    assert(serializationLoaded->keyVelocityTakes[39].takes[1].takeId == "loud-rr2");
     assert(serializationLoaded->keys[39].bodyModes.size() == 1);
-    assert(serializationLoaded->keys[39].velocityTakes[0].bodyModes.size() == 1);
+    assert(serializationLoaded->keyVelocityTakes[39].takes[0].bodyModes.size() == 1);
     assert(serializationLoaded->microphones.size() == 1);
     assert(serializationLoaded->microphones[0].microphoneType == "neumann");
     assert(std::abs(serializationLoaded->microphones[0].distanceMeters - 0.25f) < 1e-6f);
