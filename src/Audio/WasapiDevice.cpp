@@ -150,7 +150,7 @@ bool WasapiDevice::initialize(const AudioSettings& settings,
         return false;
 
     settings_ = settings;
-    callback_ = std::move(callback);
+    callback_ = callback;
     actualSampleRate_ = settings.sampleRate;
     actualBufferSize_ = settings.bufferSize;
     cpuLoad_.store(0.0f, std::memory_order_relaxed);
@@ -163,6 +163,7 @@ bool WasapiDevice::initialize(const AudioSettings& settings,
 
     if (stopEvent_ && bufferEvent_ && startSharedMode(settings)) {
         running_.store(true, std::memory_order_release);
+        hardwareActive_.store(true, std::memory_order_release);
         if (formatCallback)
             formatCallback(actualSampleRate_, actualBufferSize_);
 
@@ -182,6 +183,7 @@ bool WasapiDevice::initialize(const AudioSettings& settings,
     callback_ = std::move(callback);
     actualSampleRate_ = settings.sampleRate;
     actualBufferSize_ = settings.bufferSize;
+    hardwareActive_.store(false, std::memory_order_release);
     running_.store(true, std::memory_order_release);
     if (formatCallback)
         formatCallback(actualSampleRate_, actualBufferSize_);
@@ -197,6 +199,7 @@ bool WasapiDevice::initialize(const AudioSettings& settings,
 
 void WasapiDevice::shutdown() {
     running_.store(false, std::memory_order_release);
+    hardwareActive_.store(false, std::memory_order_release);
 #ifdef _WIN32
     if (stopEvent_)
         SetEvent(stopEvent_);
