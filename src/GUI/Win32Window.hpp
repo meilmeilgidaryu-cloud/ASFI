@@ -2,8 +2,11 @@
 
 #ifdef _WIN32
 
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
 #include <windows.h>
+#include <windowsx.h>
 #include <string>
 #include <functional>
 #include <vector>
@@ -17,7 +20,7 @@ public:
     Win32Window() = default;
     ~Win32Window() { destroy(); }
 
-    bool create(const std::string& title, int width, int height, MainComponent* component) {
+    bool create(const std::string& /*title*/, int width, int height, MainComponent* component) {
         component_ = component;
         width_ = width;
         height_ = height;
