@@ -221,7 +221,7 @@ public:
             return;
         const auto index = static_cast<uint16_t>(key.takes.size());
         key.takes.push_back(take);
-        if (!take.velocityRangeKnown)
+        if (!take.hasExplicitVelocityMapping)
             return;
         key.midiVelocityMap.resize(127);
         if (key.midiVelocityMap.size() != 127)
@@ -260,7 +260,7 @@ public:
         p.numKeys = kNumKeys;
         p.lowestMidiNote = kMidiNoteMin;
         p.hasMicProfiles = true;
-        p.formatVersion = "2.0";
+        p.formatVersion = "3.0";
         p.defaultMicBlend = {1.0f, 0.0f, 0.0f, 0.0f};
 
         report("Scan: " + directory);
@@ -283,13 +283,10 @@ public:
         auto named = KontaktMapper::scanLibrary(directory);
         emitProgress_(0.04f, "Sample filename scan complete.", 0);
         report("Filename scan → " + std::to_string(named.size()));
-        if (allSamples.empty()) allSamples = named;
-        else {
-            std::set<std::string> have;
-            for (const auto& s : allSamples) have.insert(s.path);
-            for (const auto& s : named)
-                if (!have.count(s.path)) allSamples.push_back(s);
-        }
+        if (allSamples.empty())
+            allSamples = named;
+        else
+            KontaktMapper::mergeFilenameMetadata(allSamples, named);
         if (allSamples.empty()) {
             report("No usable WAV or SFZ regions found");
             throw std::runtime_error(
@@ -371,6 +368,142 @@ public:
              ++eventIndex) {
             p.eventProfiles[eventIndex] =
                 learnEventFromSamples(eventRefs[eventIndex]);
+        }
+
+        // Preserve every non-sustain recording as its own event Take. The
+        // aggregate eventProfiles above remains useful to the renderer, while
+        // this list retains source identity, exact mapping provenance and
+        // optional pitched-tone features for later reconstruction.
+        const auto eventTypeFor = [](const KontaktSampleRef& sample) {
+            switch (sample.articulation) {
+                case KontaktArticulation::KeyPress:
+                    return SampleEventType::KeyPress;
+                case KontaktArticulation::KeyRelease:
+                case KontaktArticulation::Release:
+                    return SampleEventType::KeyRelease;
+                case KontaktArticulation::Hammer:
+                    return SampleEventType::HammerAction;
+                case KontaktArticulation::Action:
+                    return SampleEventType::Action;
+                case KontaktArticulation::Damper:
+                    return SampleEventType::DamperAction;
+                case KontaktArticulation::PedalDown:
+                    return SampleEventType::PedalDown;
+                case KontaktArticulation::PedalUp:
+                    return SampleEventType::PedalUp;
+                case KontaktArticulation::Pedal:
+                    return SampleEventType::SustainPedal;
+                case KontaktArticulation::SoftPedal:
+                    return SampleEventType::SoftPedal;
+                case KontaktArticulation::Staccato:
+                    return SampleEventType::Staccato;
+                case KontaktArticulation::Harmonic:
+                    return SampleEventType::Harmonic;
+                case KontaktArticulation::Noise: {
+                    std::string label = sample.rawName;
+                    for (char& c : label)
+                        c = static_cast<char>(std::tolower(
+                            static_cast<unsigned char>(c)));
+                    if (label.find("hammer") != std::string::npos)
+                        return SampleEventType::HammerAction;
+                    if (label.find("damper") != std::string::npos)
+                        return SampleEventType::DamperAction;
+                    if (label.find("action") != std::string::npos)
+                        return SampleEventType::Action;
+                    if (label.find("pedal") != std::string::npos)
+                        return SampleEventType::SustainPedal;
+                    return SampleEventType::MechanicalNoise;
+                }
+                default:
+                    return SampleEventType::Unknown;
+            }
+        };
+        std::map<SampleEventType, uint32_t> eventTakeCounters;
+        for (const auto& sample : allSamples) {
+            if (cancellationRequested())
+                throw std::runtime_error("Measurement cancelled");
+            const SampleEventType eventType = eventTypeFor(sample);
+            if (eventType == SampleEventType::Unknown)
+                continue;
+
+            SampleEventProfile event;
+            event.eventType = eventType;
+            event.midiNote = sample.midiNote >= 21 && sample.midiNote <= 108
+                ? static_cast<int16_t>(sample.midiNote) : int16_t{-1};
+            event.velocityMin = sample.velocityRangeKnown
+                ? static_cast<uint8_t>(std::clamp(sample.midiVelocityMin, 1, 127))
+                : uint8_t{1};
+            event.velocityMax = sample.velocityRangeKnown
+                ? static_cast<uint8_t>(std::clamp(sample.midiVelocityMax,
+                    static_cast<int>(event.velocityMin), 127))
+                : uint8_t{127};
+            event.hasExplicitVelocityMapping =
+                sample.hasExplicitVelocityMapping;
+            event.hasVelocityHint = sample.hasVelocityHint;
+            event.measuredVelocity =
+                sample.velocityRangeKnown &&
+                (sample.hasExplicitVelocityMapping || sample.hasVelocityHint)
+                ? static_cast<uint8_t>(
+                    (static_cast<int>(event.velocityMin) +
+                     static_cast<int>(event.velocityMax)) / 2)
+                : uint8_t{0};
+            uint32_t& takeCounter = eventTakeCounters[eventType];
+            event.takeIndex = static_cast<uint16_t>(
+                std::min<uint32_t>(takeCounter++, 65535));
+            event.roundRobinIndex = static_cast<uint16_t>(
+                std::clamp(sample.roundRobin, 0, 65535));
+            event.groupId = static_cast<uint32_t>(
+                std::max(0, sample.groupId));
+            event.microphone = kontaktMicToSlot(sample.mic);
+            event.hasMicrophoneMapping =
+                sample.mic != KontaktMicPosition::Unknown ||
+                !sample.micName.empty() || !sample.micType.empty() ||
+                !sample.micPositionName.empty() ||
+                sample.micDirectionMeasured ||
+                sample.micDistanceMeters > 0.0f;
+            event.sourcePath = sample.path;
+
+            const WavData wav = WavLoader::load(sample.path);
+            if (wav.valid && wav.samples.size() >= 128) {
+                event.audioFeatures = AnalysisPipeline::analyzeEvent(
+                    wav.samples.data(), wav.samples.size(),
+                    static_cast<float>(wav.sampleRate));
+                event.hasAudioFeatures = event.audioFeatures.measured;
+            }
+
+            if (wav.valid && wav.samples.size() >= 1024 &&
+                event.midiNote >= 21 && event.midiNote <= 108) {
+                const float* left = wav.leftSamples.size() == wav.samples.size()
+                    ? wav.leftSamples.data() : nullptr;
+                const float* right = wav.rightSamples.size() == wav.samples.size()
+                    ? wav.rightSamples.data() : nullptr;
+                const auto tonal = AnalysisPipeline::analyze(
+                    wav.samples.data(), wav.samples.size(),
+                    static_cast<float>(wav.sampleRate),
+                    midiNoteToHz(event.midiNote), left, right);
+                if (!tonal.partials.empty() && tonal.confidence > 0.05f) {
+                    auto& key = event.tonalFeatures;
+                    key.fundamentalHz = tonal.fundamentalHz;
+                    key.inharmonicityB = tonal.inharmonicityB;
+                    key.partials = tonal.partials;
+                    key.bodyModes = tonal.bodyModes;
+                    key.decay = tonal.decay;
+                    key.residual = tonal.residual;
+                    key.attackTime = tonal.attackTime;
+                    key.releaseTime = tonal.releaseTime;
+                    event.stereoPan = tonal.stereoPan;
+                    event.stereoWidth = tonal.stereoWidth;
+                    event.interChannelDelayMs = tonal.interChannelDelayMs;
+                    event.channelCorrelation = tonal.channelCorrelation;
+                    event.hasStereoFeatures = tonal.stereoMeasured;
+                    key.keyOffNoiseGain = 0.03f + 0.02f * tonal.percussiveEnergy;
+                    key.confidence = tonal.confidence;
+                    key.numStrings = event.midiNote < 30 ? 1
+                        : (event.midiNote < 50 ? 2 : 3);
+                    event.hasTonalFeatures = true;
+                }
+            }
+            p.sampleEventTakes.push_back(std::move(event));
         }
 
         // Collect metadata declared by sample names/folders or SFZ opcodes.
@@ -469,6 +602,8 @@ public:
                     j.midiVelocityMin = ref.midiVelocityMin;
                     j.midiVelocityMax = ref.midiVelocityMax;
                     j.velocityRangeKnown = ref.velocityRangeKnown;
+                    j.hasExplicitVelocityMapping = ref.hasExplicitVelocityMapping;
+                    j.hasVelocityHint = ref.hasVelocityHint;
                     j.roundRobinIndex = ref.roundRobin;
                     j.groupId = ref.groupId;
                     j.takeId = !ref.takeId.empty() ? ref.takeId : ref.rawName;

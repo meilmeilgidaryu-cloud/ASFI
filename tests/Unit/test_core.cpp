@@ -495,6 +495,8 @@ int main() {
     const auto parsedRegions = SfzParser::parse(sfzPath.string(), sfzDir.string());
     assert(parsedRegions.size() == 1);
     assert(parsedRegions[0].midiNote == 60);
+    assert(parsedRegions[0].hasExplicitVelocityMapping);
+    assert(!parsedRegions[0].hasVelocityHint);
     assert(std::abs(parsedRegions[0].velocityMin - 20.0f / 127.0f) < 1e-6f);
     assert(std::filesystem::path(parsedRegions[0].path) ==
            sfzDir / "samples" / "C4 close.wav");
@@ -534,6 +536,8 @@ int main() {
     assert(layeredRegions[0].groupId == 17);
     assert(layeredRegions[0].roundRobin == 2);
     assert(layeredRegions[0].velocityRangeKnown);
+    assert(layeredRegions[0].hasExplicitVelocityMapping);
+    assert(!layeredRegions[0].hasVelocityHint);
     assert(layeredRegions[0].midiVelocityMin == 12);
     assert(layeredRegions[0].midiVelocityMax == 96);
     assert(layeredRegions[0].micType == "Neumann KM184");
@@ -637,6 +641,8 @@ int main() {
         });
     assert(exactVelocityTake != namedTakes.end());
     assert(exactVelocityTake->velocityRangeKnown);
+    assert(exactVelocityTake->hasVelocityHint);
+    assert(!exactVelocityTake->hasExplicitVelocityMapping);
     assert(exactVelocityTake->roundRobin == 1);
     assert(exactVelocityTake->micType == "neumann");
     assert(exactVelocityTake->micPositionName == "Close");
@@ -664,6 +670,45 @@ int main() {
     assert(compactVelocityTake->velocityRangeKnown);
     assert(compactVelocityTake->roundRobin == 5);
     assert(compactVelocityTake->takeId != exactVelocityTake->takeId);
+
+    // A filename hint must fill every SFZ region that references the same
+    // sample path, while preserving region-specific keys/groups and explicit
+    // SFZ velocity bounds.
+    KontaktSampleRef regionA;
+    regionA.path = exactVelocityTake->path;
+    regionA.midiNote = 60;
+    KontaktSampleRef regionB = regionA;
+    regionB.midiNote = 61;
+    regionB.groupId = 5;
+    KontaktSampleRef explicitRegion = regionA;
+    explicitRegion.midiNote = 62;
+    explicitRegion.hasExplicitVelocityMapping = true;
+    explicitRegion.velocityRangeKnown = true;
+    explicitRegion.midiVelocityMin = 12;
+    explicitRegion.midiVelocityMax = 96;
+    explicitRegion.velocityMin = 12.0f / 127.0f;
+    explicitRegion.velocityMax = 96.0f / 127.0f;
+    std::vector<KontaktSampleRef> mappedRegions{
+        regionA, regionB, explicitRegion
+    };
+    const std::vector<KontaktSampleRef> filenameMetadata{*exactVelocityTake};
+    KontaktMapper::mergeFilenameMetadata(mappedRegions, filenameMetadata);
+    assert(mappedRegions.size() == 3);
+    assert(mappedRegions[0].midiNote == 60);
+    assert(mappedRegions[1].midiNote == 61);
+    assert(mappedRegions[1].groupId == 5);
+    for (size_t i = 0; i < 2; ++i) {
+        assert(mappedRegions[i].velocityRangeKnown);
+        assert(mappedRegions[i].hasVelocityHint);
+        assert(!mappedRegions[i].hasExplicitVelocityMapping);
+        assert(mappedRegions[i].midiVelocityMin == 64);
+        assert(mappedRegions[i].midiVelocityMax == 64);
+        assert(mappedRegions[i].mic == KontaktMicPosition::Close);
+    }
+    assert(mappedRegions[2].hasExplicitVelocityMapping);
+    assert(mappedRegions[2].midiVelocityMin == 12);
+    assert(mappedRegions[2].midiVelocityMax == 96);
+    assert(mappedRegions[2].mic == KontaktMicPosition::Close);
 
     const auto findEvent = [&](KontaktArticulation articulation) {
         return std::find_if(namedTakes.begin(), namedTakes.end(),
@@ -761,6 +806,7 @@ int main() {
     quietTake.midiVelocityMax = 48;
     quietTake.midiVelocity = 24;
     quietTake.velocityRangeKnown = true;
+    quietTake.hasExplicitVelocityMapping = true;
     quietTake.roundRobinIndex = 1;
     quietTake.takeId = "soft-rr1";
     quietTake.micAzimuthDegrees = 45.0f;
@@ -797,6 +843,7 @@ int main() {
     KeyVelocityTakes sparseVelocityMap;
     VelocityTakeProfile exact64;
     exact64.velocityRangeKnown = true;
+    exact64.hasExplicitVelocityMapping = true;
     exact64.midiVelocity = 64;
     exact64.midiVelocityMin = 64;
     exact64.midiVelocityMax = 64;
@@ -825,10 +872,22 @@ int main() {
     unknownVelocityMap.completeMissingVelocities();
     assert(unknownVelocityMap.takesForVelocity(64).empty());
 
-    // Version-2 profile serialization round-trips Take variations, the exact
-    // MIDI velocity map, event envelopes, and microphone geometry/response.
+    KeyVelocityTakes filenameHintOnlyMap;
+    VelocityTakeProfile filenameHintTake;
+    filenameHintTake.velocityRangeKnown = true;
+    filenameHintTake.hasVelocityHint = true;
+    filenameHintTake.midiVelocity = 64;
+    filenameHintTake.midiVelocityMin = 64;
+    filenameHintTake.midiVelocityMax = 64;
+    filenameHintOnlyMap.takes.push_back(filenameHintTake);
+    filenameHintOnlyMap.completeMissingVelocities();
+    assert(filenameHintOnlyMap.takesForVelocity(64).empty());
+    assert(!filenameHintOnlyMap.isVelocityMeasured(64));
+
+    // Version-3 profile serialization round-trips Take variations, event
+    // source provenance/tonal features, and the append-only mic/velocity data.
     const auto serializedProfilePath =
-        std::filesystem::temp_directory_path() / "ASFI-profile-v2-test.sfsprof";
+        std::filesystem::temp_directory_path() / "ASFI-profile-v3-test.sfsprof";
     auto serializationSource = createDefaultPianoProfileStorage();
     serializationSource->keyVelocityTakes[39] = velocityKey;
     serializationSource->micKeyVelocityTakes[
@@ -859,6 +918,37 @@ int main() {
     serializationSource->microphones.push_back(serializedMic);
     serializationSource->eventProfiles[
         static_cast<size_t>(AcousticEventKind::Hammer)] = eventMetrics;
+
+    SampleEventProfile releaseTake;
+    releaseTake.eventType = SampleEventType::NoteRelease;
+    releaseTake.midiNote = 60;
+    releaseTake.velocityMin = 40;
+    releaseTake.velocityMax = 60;
+    releaseTake.measuredVelocity = 50;
+    releaseTake.hasExplicitVelocityMapping = true;
+    releaseTake.takeIndex = 2;
+    releaseTake.roundRobinIndex = 3;
+    releaseTake.groupId = 17;
+    releaseTake.microphone = MicSlot::Room;
+    releaseTake.hasMicrophoneMapping = true;
+    releaseTake.sourcePath = "Samples\\Release C4 vel50 RR3.wav";
+    releaseTake.audioFeatures = eventMetrics;
+    releaseTake.hasAudioFeatures = true;
+    releaseTake.tonalFeatures = serializationSource->keys[39];
+    releaseTake.hasTonalFeatures = true;
+    serializationSource->sampleEventTakes.push_back(releaseTake);
+
+    SampleEventProfile unpitchedEvent;
+    unpitchedEvent.eventType = SampleEventType::MechanicalNoise;
+    unpitchedEvent.midiNote = -1;
+    unpitchedEvent.velocityMin = 1;
+    unpitchedEvent.velocityMax = 127;
+    unpitchedEvent.measuredVelocity = 0;
+    unpitchedEvent.sourcePath = "Samples\\Damper Action.wav";
+    unpitchedEvent.audioFeatures = eventMetrics;
+    unpitchedEvent.hasAudioFeatures = true;
+    serializationSource->sampleEventTakes.push_back(unpitchedEvent);
+
     assert(saveInstrumentProfile(*serializationSource, serializedProfilePath.string()));
     auto serializationLoaded = std::make_unique<InstrumentProfile>();
     assert(loadInstrumentProfile(*serializationLoaded, serializedProfilePath.string()));
@@ -895,7 +985,108 @@ int main() {
     assert(std::abs(serializationLoaded->microphones[0].frequencyResponseDb[3] + 2.5f) < 1e-6f);
     assert(serializationLoaded->eventProfiles[
         static_cast<size_t>(AcousticEventKind::Hammer)].measured);
+    assert(serializationLoaded->formatVersion == "3.0");
+    assert(serializationLoaded->sampleEventTakes.size() == 2);
+    const auto& loadedReleaseTake = serializationLoaded->sampleEventTakes[0];
+    assert(loadedReleaseTake.eventType == SampleEventType::NoteRelease);
+    assert(loadedReleaseTake.midiNote == 60);
+    assert(loadedReleaseTake.measuredVelocity == 50);
+    assert(loadedReleaseTake.hasExplicitVelocityMapping);
+    assert(loadedReleaseTake.takeIndex == 2);
+    assert(loadedReleaseTake.roundRobinIndex == 3);
+    assert(loadedReleaseTake.groupId == 17);
+    assert(loadedReleaseTake.microphone == MicSlot::Room);
+    assert(loadedReleaseTake.hasMicrophoneMapping);
+    assert(loadedReleaseTake.sourcePath == releaseTake.sourcePath);
+    assert(loadedReleaseTake.hasAudioFeatures);
+    assert(loadedReleaseTake.audioFeatures.measured);
+    assert(loadedReleaseTake.hasTonalFeatures);
+    assert(!loadedReleaseTake.tonalFeatures.partials.empty());
+    const auto& loadedMechanicalTake = serializationLoaded->sampleEventTakes[1];
+    assert(loadedMechanicalTake.eventType == SampleEventType::MechanicalNoise);
+    assert(loadedMechanicalTake.midiNote == -1);
+    assert(loadedMechanicalTake.measuredVelocity == 0);
+    assert(!loadedMechanicalTake.hasExplicitVelocityMapping);
+    assert(loadedMechanicalTake.hasAudioFeatures);
+    assert(!loadedMechanicalTake.hasTonalFeatures);
+    assert(serializationLoaded->keyVelocityTakes[39].takes[0].hasExplicitVelocityMapping);
+    assert(!serializationLoaded->keyVelocityTakes[39].takes[0].hasVelocityHint);
     std::filesystem::remove(serializedProfilePath);
+
+    // Version-1 profiles retain their original binary layout and remain
+    // readable after the append-only version-3 event-take extension.
+    const auto profileV1Path =
+        std::filesystem::temp_directory_path() / "ASFI-profile-v1-compat.sfsprof";
+    {
+        std::ofstream out(profileV1Path, std::ios::binary);
+        assert(out.good());
+        const uint32_t magic = 0x53465350;
+        const uint32_t version = 1;
+        const auto writeLegacyString = [&](const std::string& value) {
+            const uint32_t length = static_cast<uint32_t>(value.size());
+            out.write(reinterpret_cast<const char*>(&length), sizeof(length));
+            if (length)
+                out.write(value.data(), static_cast<std::streamsize>(length));
+        };
+        out.write(reinterpret_cast<const char*>(&magic), sizeof(magic));
+        out.write(reinterpret_cast<const char*>(&version), sizeof(version));
+        writeLegacyString("Legacy v1 profile");
+        writeLegacyString("Original manufacturer");
+        writeLegacyString("Original model");
+        writeLegacyString("0.1.0");
+        writeLegacyString("1.1");
+        const uint64_t profileId = 42;
+        const float sampleRate = 44100.0f;
+        const int numKeys = 1;
+        const int lowestMidiNote = 60;
+        const float confidence = 0.75f;
+        const bool validated = false;
+        const PedalModel pedal{};
+        const float stereoWidth = 0.5f;
+        const float roomSize = 0.25f;
+        out.write(reinterpret_cast<const char*>(&profileId), sizeof(profileId));
+        out.write(reinterpret_cast<const char*>(&sampleRate), sizeof(sampleRate));
+        out.write(reinterpret_cast<const char*>(&numKeys), sizeof(numKeys));
+        out.write(reinterpret_cast<const char*>(&lowestMidiNote), sizeof(lowestMidiNote));
+        out.write(reinterpret_cast<const char*>(&confidence), sizeof(confidence));
+        out.write(reinterpret_cast<const char*>(&validated), sizeof(validated));
+        out.write(reinterpret_cast<const char*>(&pedal), sizeof(pedal));
+        out.write(reinterpret_cast<const char*>(&stereoWidth), sizeof(stereoWidth));
+        out.write(reinterpret_cast<const char*>(&roomSize), sizeof(roomSize));
+
+        const KeyProfile& legacyKey = p.keys[39];
+        out.write(reinterpret_cast<const char*>(&legacyKey.fundamentalHz), sizeof(float));
+        out.write(reinterpret_cast<const char*>(&legacyKey.inharmonicityB), sizeof(float));
+        out.write(reinterpret_cast<const char*>(&legacyKey.numStrings), sizeof(int));
+        out.write(reinterpret_cast<const char*>(legacyKey.stringDetuneCents.data()),
+                  sizeof(float) * 3);
+        const uint32_t partialCount = static_cast<uint32_t>(
+            std::min(legacyKey.partials.size(), size_t(kMaxPartialsPerVoice)));
+        out.write(reinterpret_cast<const char*>(&partialCount), sizeof(partialCount));
+        for (uint32_t i = 0; i < partialCount; ++i)
+            out.write(reinterpret_cast<const char*>(&legacyKey.partials[i]), sizeof(Partial));
+        out.write(reinterpret_cast<const char*>(&legacyKey.decay), sizeof(MultiStageDecay));
+        out.write(reinterpret_cast<const char*>(&legacyKey.residual), sizeof(NoiseStatistics));
+        out.write(reinterpret_cast<const char*>(&legacyKey.hammer), sizeof(HammerModel));
+        out.write(reinterpret_cast<const char*>(&legacyKey.attackTime), sizeof(float));
+        out.write(reinterpret_cast<const char*>(&legacyKey.releaseTime), sizeof(float));
+        out.write(reinterpret_cast<const char*>(&legacyKey.keyOffNoiseGain), sizeof(float));
+        out.write(reinterpret_cast<const char*>(&legacyKey.confidence), sizeof(float));
+        assert(out.good());
+    }
+    auto legacyV1Loaded = std::make_unique<InstrumentProfile>();
+    assert(loadInstrumentProfile(*legacyV1Loaded, profileV1Path.string()));
+    assert(legacyV1Loaded->name == "Legacy v1 profile");
+    assert(legacyV1Loaded->formatVersion == "1.1");
+    assert(legacyV1Loaded->numKeys == 1);
+    assert(legacyV1Loaded->lowestMidiNote == 60);
+    assert(std::abs(legacyV1Loaded->sampleRateUsed - 44100.0f) < 1.0e-6f);
+    assert(std::abs(legacyV1Loaded->keys[0].fundamentalHz -
+                    p.keys[39].fundamentalHz) < 1.0e-6f);
+    assert(!legacyV1Loaded->hasMicProfiles);
+    assert(legacyV1Loaded->keyVelocityTakes[0].takes.empty());
+    assert(legacyV1Loaded->sampleEventTakes.empty());
+    std::filesystem::remove(profileV1Path);
 
     // An empty library and silent audio must never be reported as a successful
     // measurement or manufacture a default profile with a false success state.

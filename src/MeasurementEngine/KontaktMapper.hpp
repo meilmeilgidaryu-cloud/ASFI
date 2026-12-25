@@ -10,6 +10,8 @@
 #include <cctype>
 #include <cstdlib>
 #include <iterator>
+#include <filesystem>
+#include <unordered_map>
 
 namespace sfs {
 
@@ -51,6 +53,9 @@ struct KontaktSampleRef {
     int midiVelocityMin = 1;
     int midiVelocityMax = 127;
     bool velocityRangeKnown = false;
+    bool hasExplicitVelocityMapping = false;
+    bool hasVelocityHint = false;
+    bool hasArticulationMapping = false;
     KontaktArticulation articulation = KontaktArticulation::Sustain;
     KontaktMicPosition mic = KontaktMicPosition::Unknown;
     std::string takeId;
@@ -105,6 +110,89 @@ public:
             groups[s.midiNote].push_back(s);
         }
         return groups;
+    }
+
+    static void mergeFilenameMetadata(
+        std::vector<KontaktSampleRef>& mappedSamples,
+        const std::vector<KontaktSampleRef>& filenameSamples) {
+        const auto pathKey = [](const std::string& value) {
+            std::error_code error;
+            auto normalized = std::filesystem::weakly_canonical(
+                std::filesystem::u8path(value), error);
+            if (error)
+                normalized = std::filesystem::u8path(value).lexically_normal();
+            const auto path8 = normalized.generic_u8string();
+            std::string key(reinterpret_cast<const char*>(path8.data()),
+                            path8.size());
+            for (char& ch : key) {
+                if (ch == '\\')
+                    ch = '/';
+                ch = static_cast<char>(
+                    std::tolower(static_cast<unsigned char>(ch)));
+            }
+            return key;
+        };
+
+        // A single sample path may be referenced by many SFZ regions. Apply
+        // filename annotations to every matching region without collapsing
+        // distinct keys, velocity zones, groups, or round-robin Takes.
+        std::unordered_map<std::string, std::vector<size_t>> mappedByPath;
+        mappedByPath.reserve(mappedSamples.size() + filenameSamples.size());
+        for (size_t i = 0; i < mappedSamples.size(); ++i)
+            mappedByPath[pathKey(mappedSamples[i].path)].push_back(i);
+
+        for (const auto& filename : filenameSamples) {
+            const std::string key = pathKey(filename.path);
+            const auto found = mappedByPath.find(key);
+            if (found == mappedByPath.end()) {
+                const size_t newIndex = mappedSamples.size();
+                mappedSamples.push_back(filename);
+                mappedByPath[key].push_back(newIndex);
+                continue;
+            }
+
+            for (const size_t index : found->second) {
+                auto& mapped = mappedSamples[index];
+                if (!mapped.hasExplicitVelocityMapping &&
+                    !mapped.hasVelocityHint && filename.hasVelocityHint) {
+                    mapped.velocityMin = filename.velocityMin;
+                    mapped.velocityMax = filename.velocityMax;
+                    mapped.midiVelocityMin = filename.midiVelocityMin;
+                    mapped.midiVelocityMax = filename.midiVelocityMax;
+                    mapped.velocityRangeKnown = filename.velocityRangeKnown;
+                    mapped.hasVelocityHint = true;
+                }
+                if (mapped.mic == KontaktMicPosition::Unknown &&
+                    filename.mic != KontaktMicPosition::Unknown)
+                    mapped.mic = filename.mic;
+                if (mapped.micName.empty()) mapped.micName = filename.micName;
+                if (mapped.micType.empty()) mapped.micType = filename.micType;
+                if (mapped.micPositionName.empty())
+                    mapped.micPositionName = filename.micPositionName;
+                if (mapped.micOrientation.empty())
+                    mapped.micOrientation = filename.micOrientation;
+                if (mapped.micDistanceMeters <= 0.0f &&
+                    filename.micDistanceMeters > 0.0f)
+                    mapped.micDistanceMeters = filename.micDistanceMeters;
+                if (!mapped.micDirectionMeasured &&
+                    filename.micDirectionMeasured) {
+                    mapped.micAzimuthDegrees = filename.micAzimuthDegrees;
+                    mapped.micElevationDegrees = filename.micElevationDegrees;
+                    mapped.micDirectionMeasured = true;
+                }
+                if (std::abs(mapped.explicitMicDelayMs) <= 1.0e-6f)
+                    mapped.explicitMicDelayMs = filename.explicitMicDelayMs;
+                if (!mapped.hasArticulationMapping &&
+                    filename.articulation != KontaktArticulation::Unknown &&
+                    filename.articulation != KontaktArticulation::Sustain)
+                    mapped.articulation = filename.articulation;
+                if (!filename.rawName.empty() &&
+                    mapped.rawName.find(filename.rawName) == std::string::npos)
+                    mapped.rawName += " " + filename.rawName;
+                if (mapped.takeId.empty())
+                    mapped.takeId = filename.takeId;
+            }
+        }
     }
 
     // Prefer Close/Player mic for analysis when multiple mics exist
@@ -573,6 +661,7 @@ private:
     static void detectVelocity(const std::string& lowerName,
                                 KontaktSampleRef& ref) {
         ref.velocityRangeKnown = false;
+        ref.hasVelocityHint = false;
         ref.velocityMin = 0.0f;
         ref.velocityMax = 1.0f;
         ref.midiVelocityMin = 1;
@@ -608,6 +697,7 @@ private:
                             ref.velocityMin = first / 127.0f;
                             ref.velocityMax = second / 127.0f;
                             ref.velocityRangeKnown = true;
+                            ref.hasVelocityHint = true;
                             return;
                         }
                     }
@@ -616,6 +706,7 @@ private:
                     ref.velocityMin = first / 127.0f;
                     ref.velocityMax = ref.velocityMin;
                     ref.velocityRangeKnown = true;
+                    ref.hasVelocityHint = true;
                     return;
                 }
                 ++position;
@@ -651,6 +742,7 @@ private:
                     ref.velocityMin = velocity / 127.0f;
                     ref.velocityMax = ref.velocityMin;
                     ref.velocityRangeKnown = true;
+                    ref.hasVelocityHint = true;
                     return;
                 }
                 constexpr int legacyLayerCount = 8;

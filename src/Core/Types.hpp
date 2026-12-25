@@ -150,7 +150,8 @@ struct PedalModel {
 // One independently measured sample take. Velocity bounds are MIDI values
 // (inclusive, 1..127); representativeVelocity is the layer's measured center.
 struct VelocityTakeProfile {
-    int midiVelocity = 64;
+    // Zero means no MIDI velocity measurement/hint was available.
+    int midiVelocity = 0;
     int midiVelocityMin = 1;
     int midiVelocityMax = 127;
     int roundRobinIndex = 0;
@@ -162,7 +163,11 @@ struct VelocityTakeProfile {
     float micAzimuthDegrees = 0.0f;
     float micElevationDegrees = 0.0f;
     bool micDirectionMeasured = false;
+    // velocityRangeKnown records an annotation. Only explicit SFZ ranges
+    // contribute directly to the MIDI 1..127 measured coverage map.
     bool velocityRangeKnown = false;
+    bool hasExplicitVelocityMapping = false;
+    bool hasVelocityHint = false;
     float fundamentalHz = 440.0f;
     float inharmonicityB = 0.0001f;
     float attackDelayMs = 0.0f;
@@ -219,7 +224,7 @@ struct KeyVelocityTakes {
         const bool hasExplicitVelocity = std::any_of(
             takes.begin(), takes.end(),
             [](const VelocityTakeProfile& take) {
-                return take.velocityRangeKnown;
+                return take.hasExplicitVelocityMapping;
             });
         if (!hasExplicitVelocity)
             return;
@@ -305,12 +310,56 @@ struct MicBlendSettings {
     }
 };
 
+enum class SampleEventType : uint8_t {
+    NoteRelease = 0,
+    HammerAction = 1,
+    DamperAction = 2,
+    SustainPedal = 3,
+    SoftPedal = 4,
+    MechanicalNoise = 5,
+    Staccato = 6,
+    Harmonic = 7,
+    KeyPress = 8,
+    KeyRelease = 9,
+    Action = 10,
+    PedalDown = 11,
+    PedalUp = 12,
+    Unknown = 13
+};
+
+// One independently retained non-sustain source recording. The source PCM
+// remains external; this stores provenance and measured acoustic features.
+struct SampleEventProfile {
+    SampleEventType eventType = SampleEventType::Unknown;
+    int16_t midiNote = -1;
+    uint8_t velocityMin = 1;
+    uint8_t velocityMax = 127;
+    uint8_t measuredVelocity = 0;
+    bool hasExplicitVelocityMapping = false;
+    bool hasVelocityHint = false;
+    uint16_t takeIndex = 0;
+    uint16_t roundRobinIndex = 0;
+    uint32_t groupId = 0;
+    MicSlot microphone = MicSlot::Close;
+    bool hasMicrophoneMapping = false;
+    std::string sourcePath;
+    AcousticEventProfile audioFeatures;
+    bool hasAudioFeatures = false;
+    float stereoPan = 0.0f;
+    float stereoWidth = 0.0f;
+    float interChannelDelayMs = 0.0f;
+    float channelCorrelation = 0.0f;
+    bool hasStereoFeatures = false;
+    bool hasTonalFeatures = false;
+    KeyProfile tonalFeatures;
+};
+
 struct InstrumentProfile {
     std::string name;
     std::string manufacturer;
     std::string model;
     std::string measurementEngineVersion = "0.1.0";
-    std::string formatVersion = "1.1";
+    std::string formatVersion = "3.0";
     uint64_t    profileId = 0;
 
     float sampleRateUsed = 48000.0f;
@@ -331,6 +380,9 @@ struct InstrumentProfile {
     MicBlendSettings defaultMicBlend{};
     std::vector<MicrophoneProfile> microphones;
     std::array<AcousticEventProfile, kNumAcousticEvents> eventProfiles{};
+    // Full event-by-event recordings are retained separately from the
+    // per-kind aggregate above. This keeps every hammer/damper/pedal take.
+    std::vector<SampleEventProfile> sampleEventTakes;
 
     // Learned mechanical / noise models (from dedicated noise samples)
     NoiseStatistics hammerNoise;
