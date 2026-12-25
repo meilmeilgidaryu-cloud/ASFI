@@ -10,6 +10,7 @@
 #include "MeasurementEngine/MeasurementEngine.hpp"
 #include "Core/Types.hpp"
 #include <thread>
+#include <chrono>
 
 #ifdef _WIN32
 #include "GUI/Win32Window.hpp"
@@ -21,13 +22,6 @@ class StandaloneApp {
 public:
     bool initialize(bool createGui = true) {
         profile_ = createDefaultPianoProfile();
-        voiceManager_.prepare(48000.0f, 128);
-        voiceManager_.setProfile(&profile_);
-        voiceManager_.setMasterGain(0.35f);
-
-        reverb_.prepare(48000.0f);
-        reverb_.setMix(0.18f);
-        reverb_.setDecay(2.2f);
 
         gui_.setCurrentProfileName(profile_.name);
         gui_.statusText = "Initialized";
@@ -76,7 +70,19 @@ public:
         AudioSettings settings;
         settings.sampleRate = 48000;
         settings.bufferSize = 256;
-        if (!audio_.initialize(settings, cb)) return false;
+        if (!audio_.initialize(settings, cb,
+                [this](int sampleRate, int /*bufferFrames*/) {
+                    // WASAPI shared mode normally follows the endpoint mix
+                    // format. Prepare every DSP block at that exact rate
+                    // before the audio callback thread is started.
+                    const float rate = static_cast<float>(sampleRate);
+                    voiceManager_.prepare(rate, 128);
+                    voiceManager_.setProfile(&profile_);
+                    voiceManager_.setMasterGain(0.35f);
+                    reverb_.prepare(rate);
+                    reverb_.setMix(0.18f);
+                    reverb_.setDecay(2.2f);
+                })) return false;
 
         // WinMM invokes these callbacks on its own thread. Keep that thread
         // away from the DSP graph: it only writes compact events to the SPSC
@@ -212,10 +218,24 @@ private:
         midi_.injectNoteOn(60, 0.85f);
         midi_.injectNoteOn(64, 0.75f);
         midi_.injectNoteOn(67, 0.80f);
-        std::vector<float> L(256), R(256);
-        for (int i = 0; i < 300; ++i) processOfflineBlock(L.data(), R.data(), 256);
-        midi_.injectNoteOff(60); midi_.injectNoteOff(64); midi_.injectNoteOff(67);
-        for (int i = 0; i < 100; ++i) processOfflineBlock(L.data(), R.data(), 256);
+        if (audio_.isHardwareActive()) {
+            // The hardware callback owns the DSP graph. Do not run an
+            // additional offline render on the main thread at the same time.
+            std::this_thread::sleep_for(std::chrono::milliseconds(1700));
+            midi_.injectNoteOff(60);
+            midi_.injectNoteOff(64);
+            midi_.injectNoteOff(67);
+            std::this_thread::sleep_for(std::chrono::milliseconds(700));
+        } else {
+            std::vector<float> L(256), R(256);
+            for (int i = 0; i < 300; ++i)
+                processOfflineBlock(L.data(), R.data(), 256);
+            midi_.injectNoteOff(60);
+            midi_.injectNoteOff(64);
+            midi_.injectNoteOff(67);
+            for (int i = 0; i < 100; ++i)
+                processOfflineBlock(L.data(), R.data(), 256);
+        }
         std::cout << "Done. Voices: " << voiceManager_.activeVoices() << "\n";
         return 0;
     }
