@@ -16,7 +16,9 @@ cmake --build --preset windows-msvc-release
 
 ## Notes on Dependencies
 - Core engines are self-contained (no external DSP libraries).
-- Full WASAPI streaming, JUCE GUI, and VST3 plugin packaging will pull
-  JUCE / VST3 SDK via FetchContent or submodule in a later commit.
-- Current ZIP already contains the complete processing logic that those
-  wrappers will call.
+- The standalone includes a native Win32 window, WinMM MIDI input, and an
+  event-driven WASAPI shared-mode output backend. Physical device behavior must
+  still be tested on the target Windows system.
+- The VST3 processor/controller and plugin packaging are not complete. A
+  host-loadable VST3 target will require a real plugin wrapper and the VST3 SDK
+  (or a framework such as JUCE).
