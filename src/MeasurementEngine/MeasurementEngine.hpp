@@ -571,14 +571,14 @@ public:
                     blended.inharmonicityB =
                         (blended.inharmonicityB * blendWeightSum + best.inharmonicityB * w)
                         / (blendWeightSum + w);
-                    if (best.partials.size() > blended.partials.size())
+                    if (best.partials.size() > blended.partials.size()) {
                         blended.partials = best.partials;
-                    if (best.bodyModes.size() > blended.bodyModes.size())
-                        blended.bodyModes = best.bodyModes;
-                    else {
+                    } else {
                         for (auto& pr : blended.partials)
                             pr.amplitude = pr.amplitude * 0.85f + 0.15f * w;
                     }
+                    if (best.bodyModes.size() > blended.bodyModes.size())
+                        blended.bodyModes = best.bodyModes;
                     blended.confidence = std::max(blended.confidence, best.confidence);
                     blendWeightSum += w;
                 }
