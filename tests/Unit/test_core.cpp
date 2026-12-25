@@ -516,11 +516,13 @@ int main() {
                "<region> sample=\"Grand Piano/Range D4.wav\" lokey=61 hikey=64 seq_position=3\n"
                "<group> group=18 lovel=30 hivel=80 "
                "<region> sample=E4.wav pitch_keycenter=65 trigger=release // trailing comment\n"
-               "<region> sample=Pedal_Down.wav label=pedal_down\n";
+               "<region> sample=Pedal_Down.wav label=pedal_down\n"
+               "<region> sample=\"Grand Piano/Note Attack F4.wav\" key=65 "
+               "trigger=attack\n";
     }
     const auto layeredRegions =
         SfzParser::parse(layeredSfzPath.string(), sfzDir.string());
-    assert(layeredRegions.size() == 4);
+    assert(layeredRegions.size() == 5);
     assert(layeredRegions[0].midiNote == 60);
     assert(layeredRegions[0].groupId == 17);
     assert(layeredRegions[0].roundRobin == 2);
@@ -549,6 +551,8 @@ int main() {
     assert(std::abs(layeredRegions[2].velocityMax - 80.0f / 127.0f) < 1e-6f);
     assert(layeredRegions[3].midiNote == -1);
     assert(layeredRegions[3].articulation == KontaktArticulation::PedalDown);
+    assert(layeredRegions[4].midiNote == 65);
+    assert(layeredRegions[4].articulation == KontaktArticulation::Sustain);
     const auto discoveredSfz = SfzParser::findSfzFiles(wavTestDir.string());
     assert(discoveredSfz.size() == 2);
 
