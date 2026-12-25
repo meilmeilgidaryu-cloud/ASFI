@@ -310,6 +310,7 @@ bool saveInstrumentProfile(const InstrumentProfile& profile,
         if (!writeString(event.sourcePath))
             return false;
         writePod(event.audioFeatures);
+        writePod(event.hasAudioFeatures);
         writePod(event.hasTonalFeatures);
         if (event.hasTonalFeatures && !writeEventTonalKey(event.tonalFeatures))
             return false;
@@ -676,6 +677,7 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
                 !readPod(event.hasMicrophoneMapping) ||
                 !readString(event.sourcePath) ||
                 !readPod(event.audioFeatures) ||
+                !readPod(event.hasAudioFeatures) ||
                 !readPod(event.hasTonalFeatures))
                 return false;
             if (event.midiNote < -1 || event.midiNote > 127 ||
