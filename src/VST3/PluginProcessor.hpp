@@ -37,15 +37,15 @@ public:
         voiceManager_.setMasterGain(masterVolume_);
         voiceManager_.setBrightness(brightness_);
         voiceManager_.setPitchBend(0.0f);
-        voiceManager_.setSympatheticGain(sympathetic_);
-        voiceManager_.setAttackScale(0.2f + 1.6f * attackScale_);
-        voiceManager_.setDecayTimeScale(0.1f + 1.8f * decayScale_);
-        voiceManager_.setReleaseScale(0.1f + 1.8f * releaseScale_);
+        voiceManager_.setSympatheticGain(sympathetic_ / 0.35f);
+        voiceManager_.setAttackScale(attackScaleFromNormalized_(attackScale_));
+        voiceManager_.setDecayTimeScale(decayScaleFromNormalized_(decayScale_));
+        voiceManager_.setReleaseScale(releaseScaleFromNormalized_(releaseScale_));
         voiceManager_.setInharmonicityScale(inharmonicity_ * 2.0f);
         voiceManager_.setDetuneCents(detune_ * 40.0f - 20.0f);
-        voiceManager_.setResonanceScale(resonance_ * 3.0f);
-        voiceManager_.setHammerNoiseGain(hammerNoise_ * 3.0f);
-        voiceManager_.setMechanicalNoiseGain(mechanicalNoise_ * 3.0f);
+        voiceManager_.setResonanceScale(resonance_ / 0.35f);
+        voiceManager_.setHammerNoiseGain(hammerNoise_ / 0.4f);
+        voiceManager_.setMechanicalNoiseGain(mechanicalNoise_ / 0.3f);
         voiceManager_.setStereoWidth(stereoWidth_);
         reverb_.prepare(static_cast<float>(sampleRate));
         reverb_.setMix(reverbMix_);
@@ -193,19 +193,19 @@ public:
                 break;
             case kSympathetic:
                 sympathetic_ = value;
-                if (prepared_) voiceManager_.setSympatheticGain(value);
+                if (prepared_) voiceManager_.setSympatheticGain(value / 0.35f);
                 break;
             case kAttackScale:
                 attackScale_ = value;
-                if (prepared_) voiceManager_.setAttackScale(0.2f + 1.6f * value);
+                if (prepared_) voiceManager_.setAttackScale(attackScaleFromNormalized_(value));
                 break;
             case kDecayScale:
                 decayScale_ = value;
-                if (prepared_) voiceManager_.setDecayTimeScale(0.1f + 1.8f * value);
+                if (prepared_) voiceManager_.setDecayTimeScale(decayScaleFromNormalized_(value));
                 break;
             case kReleaseScale:
                 releaseScale_ = value;
-                if (prepared_) voiceManager_.setReleaseScale(0.1f + 1.8f * value);
+                if (prepared_) voiceManager_.setReleaseScale(releaseScaleFromNormalized_(value));
                 break;
             case kInharmonicity:
                 inharmonicity_ = value;
@@ -217,15 +217,15 @@ public:
                 break;
             case kResonance:
                 resonance_ = value;
-                if (prepared_) voiceManager_.setResonanceScale(value * 3.0f);
+                if (prepared_) voiceManager_.setResonanceScale(value / 0.35f);
                 break;
             case kHammerNoise:
                 hammerNoise_ = value;
-                if (prepared_) voiceManager_.setHammerNoiseGain(value * 3.0f);
+                if (prepared_) voiceManager_.setHammerNoiseGain(value / 0.4f);
                 break;
             case kMechanicalNoise:
                 mechanicalNoise_ = value;
-                if (prepared_) voiceManager_.setMechanicalNoiseGain(value * 3.0f);
+                if (prepared_) voiceManager_.setMechanicalNoiseGain(value / 0.3f);
                 break;
             case kStereoWidth:
                 stereoWidth_ = value;
@@ -245,7 +245,7 @@ public:
             case kDecayScale: return "Decay Time Scale";
             case kReleaseScale: return "Release Time Scale";
             case kInharmonicity: return "Inharmonicity";
-            case kDetune: return "String Detune";
+            case kDetune: return "Tuning Offset";
             case kResonance: return "Resonance";
             case kHammerNoise: return "Hammer Noise";
             case kMechanicalNoise: return "Mechanical Noise";
@@ -299,6 +299,21 @@ public:
     const InstrumentProfile& profile() const { return profile_; }
 
 private:
+    static float attackScaleFromNormalized_(float value) noexcept {
+        const float seconds = 0.001f + 0.099f * clamp(value, 0.0f, 1.0f);
+        return seconds / 0.005f;
+    }
+
+    static float decayScaleFromNormalized_(float value) noexcept {
+        const float seconds = 0.1f + 9.9f * clamp(value, 0.0f, 1.0f);
+        return seconds / 2.0f;
+    }
+
+    static float releaseScaleFromNormalized_(float value) noexcept {
+        const float seconds = 0.01f + 1.99f * clamp(value, 0.0f, 1.0f);
+        return seconds / 0.12f;
+    }
+
     InstrumentProfile profile_;
     VoiceManager voiceManager_;
     FDNReverb reverb_;
@@ -309,18 +324,18 @@ private:
     int maxBlockSize_ = 512;
     size_t maxVoices_ = 128;
 
-    float masterVolume_ = 0.4f;
+    float masterVolume_ = 0.35f;
     float brightness_ = 0.5f;
-    float reverbMix_ = 0.15f;
+    float reverbMix_ = 0.18f;
     float sympathetic_ = 0.35f;
-    float attackScale_ = 0.5f;
-    float decayScale_ = 0.5f;
-    float releaseScale_ = 0.5f;
+    float attackScale_ = 0.04040404f;
+    float decayScale_ = 0.19191919f;
+    float releaseScale_ = 0.05527638f;
     float inharmonicity_ = 0.5f;
     float detune_ = 0.575f;
-    float resonance_ = 1.0f / 3.0f;
-    float hammerNoise_ = 1.0f / 3.0f;
-    float mechanicalNoise_ = 1.0f / 3.0f;
+    float resonance_ = 0.35f;
+    float hammerNoise_ = 0.4f;
+    float mechanicalNoise_ = 0.3f;
     float stereoWidth_ = 0.75f;
 };
 
