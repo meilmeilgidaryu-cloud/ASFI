@@ -279,15 +279,21 @@ public:
         }
 
         // Backward compatibility with the original four-parameter state.
+        // Reset the added controls as well, even when restoring into an
+        // already-used processor instance from a previous, newer session.
+        std::array<float, kNumParams> legacyExpanded{
+            0.35f, 0.5f, 0.18f, 0.35f,
+            0.04040404f, 0.19191919f, 0.05527638f, 0.5f, 0.575f,
+            0.35f, 0.4f, 0.3f, 0.75f
+        };
         std::array<float, 4> legacy{};
         std::memcpy(legacy.data(), data, sizeof(legacy));
         for (float value : legacy)
             if (!std::isfinite(value))
                 return;
-        setParameter(kMasterVolume, legacy[0]);
-        setParameter(kBrightness, legacy[1]);
-        setParameter(kReverb, legacy[2]);
-        setParameter(kSympathetic, legacy[3]);
+        std::copy(legacy.begin(), legacy.end(), legacyExpanded.begin());
+        for (int index = 0; index < kNumParams; ++index)
+            setParameter(index, legacyExpanded[static_cast<size_t>(index)]);
     }
 
     void setMaxVoices(size_t n) {

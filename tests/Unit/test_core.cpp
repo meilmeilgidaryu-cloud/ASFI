@@ -1,5 +1,6 @@
 // Basic smoke tests – can be expanded with a real framework later
 #include "Core/Types.hpp"
+#include "Core/ParallelRenderer.hpp"
 #include "Core/InstrumentProfile.hpp"
 #include "DSP/ComplexResonator.hpp"
 #include "MeasurementEngine/InharmonicityEstimator.hpp"
@@ -394,6 +395,26 @@ int main() {
     for (const auto& job : resultsAfterProgressFailure)
         assert(!job.ok);
 
+    // Pool destruction must drain jobs already accepted into the queue.
+    std::atomic<size_t> drainedTasks{0};
+    {
+        ThreadPool drainingPool(2);
+        for (size_t i = 0; i < 64; ++i)
+            drainingPool.enqueue([&drainedTasks]() {
+                drainedTasks.fetch_add(1, std::memory_order_relaxed);
+            });
+    }
+    assert(drainedTasks.load(std::memory_order_relaxed) == 64);
+
+    std::array<std::atomic<size_t>, 17> parallelVisits{};
+    ThreadPool parallelForPool(3);
+    parallelFor(0, parallelVisits.size(), parallelForPool,
+        [&](size_t index) {
+            parallelVisits[index].fetch_add(1, std::memory_order_relaxed);
+        });
+    for (const auto& visits : parallelVisits)
+        assert(visits.load(std::memory_order_relaxed) == 1);
+
     std::array<float, 2048> silentSamples{};
     const auto silentAnalysis =
         AnalysisPipeline::analyze(silentSamples.data(), silentSamples.size(),
@@ -778,6 +799,8 @@ int main() {
     // the expanded DSP controls retain their safe defaults.
     const std::array<float, 4> legacyPluginState{0.25f, 0.65f, 0.1f, 0.2f};
     PluginProcessor legacyRestoredEngine;
+    legacyRestoredEngine.setParameter(PluginProcessor::kStereoWidth, 0.1f);
+    legacyRestoredEngine.setParameter(PluginProcessor::kAttackScale, 0.9f);
     legacyRestoredEngine.setState(
         reinterpret_cast<const uint8_t*>(legacyPluginState.data()),
         sizeof(legacyPluginState));
@@ -787,6 +810,8 @@ int main() {
         PluginProcessor::kAttackScale) - 0.04040404f) < 1e-6f);
     assert(std::abs(legacyRestoredEngine.getParameter(
         PluginProcessor::kDetune) - 0.575f) < 1e-6f);
+    assert(std::abs(legacyRestoredEngine.getParameter(
+        PluginProcessor::kStereoWidth) - 0.75f) < 1e-6f);
 
     pluginEngine.handleNoteOff(60, 0.4f);
     pluginEngine.reset();
