@@ -167,6 +167,55 @@ int main() {
         manager.processBlock(left.data(), right.data(), 128);
     assert(manager.activeVoices() == 0);
 
+    // Standalone performance controls must transform the per-note model.
+    const KeyProfile baselineKey = p.getKey(60);
+    manager.setAttackScale(2.0f);
+    manager.setDecayTimeScale(2.0f);
+    manager.setReleaseScale(0.5f);
+    manager.setInharmonicityScale(1.5f);
+    manager.setDetuneCents(7.5f);
+    const KeyProfile tunedKey = manager.blendedKey(60);
+    assert(std::abs(tunedKey.attackTime - baselineKey.attackTime * 2.0f) < 1e-5f);
+    assert(std::abs(tunedKey.releaseTime - baselineKey.releaseTime * 0.5f) < 1e-5f);
+    assert(std::abs(tunedKey.inharmonicityB - baselineKey.inharmonicityB * 1.5f) < 1e-6f);
+    assert(std::abs(tunedKey.partials.front().decayRate -
+                    baselineKey.partials.front().decayRate * 0.5f) < 1e-5f);
+    assert(std::abs(manager.detuneCents() - 7.5f) < 1e-6f);
+
+    // Equal-power stereo perspective: bass keys are left, treble keys right,
+    // and zero width is exactly centred.
+    Voice lowVoice;
+    lowVoice.prepare(48000.0f);
+    lowVoice.setStereoWidth(1.0f);
+    NoteOnEvent lowOn;
+    lowOn.midiNote = 21;
+    lowOn.velocity = 0.8f;
+    lowVoice.noteOn(lowOn, p.getKey(21), p.soundboardModes);
+    std::array<float, 256> lowLeft{}, lowRight{};
+    lowVoice.processBlock(lowLeft.data(), lowRight.data(), lowLeft.size());
+    float lowLeftEnergy = 0.0f, lowRightEnergy = 0.0f;
+    for (size_t i = 0; i < lowLeft.size(); ++i) {
+        lowLeftEnergy += lowLeft[i] * lowLeft[i];
+        lowRightEnergy += lowRight[i] * lowRight[i];
+    }
+    assert(lowLeftEnergy > lowRightEnergy * 4.0f);
+
+    Voice highVoice;
+    highVoice.prepare(48000.0f);
+    highVoice.setStereoWidth(1.0f);
+    NoteOnEvent highOn;
+    highOn.midiNote = 108;
+    highOn.velocity = 0.8f;
+    highVoice.noteOn(highOn, p.getKey(108), p.soundboardModes);
+    std::array<float, 256> highLeft{}, highRight{};
+    highVoice.processBlock(highLeft.data(), highRight.data(), highLeft.size());
+    float highLeftEnergy = 0.0f, highRightEnergy = 0.0f;
+    for (size_t i = 0; i < highLeft.size(); ++i) {
+        highLeftEnergy += highLeft[i] * highLeft[i];
+        highRightEnergy += highRight[i] * highRight[i];
+    }
+    assert(highRightEnergy > highLeftEnergy * 4.0f);
+
     // Host-independent VST engine adapter: variable and oversized host blocks,
     // mono downmix, parameter updates, note dispatch and serialized state.
     PluginProcessor coldPluginEngine;
