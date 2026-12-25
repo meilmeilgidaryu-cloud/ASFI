@@ -8,8 +8,9 @@
 #include "KontaktMapper.hpp"
 #include <vector>
 #include <atomic>
-#include <mutex>
+#include <chrono>
 #include <string>
+#include <thread>
 
 namespace sfs {
 
@@ -39,58 +40,87 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
     const size_t total = jobs.size();
     if (total == 0) return results;
 
-    std::mutex progressMutex;
-
     for (size_t i = 0; i < total; ++i) {
-        pool.enqueue([&, i]() {
-            if (cancel && cancel->load(std::memory_order_relaxed)) return;
+        pool.enqueue([&, i]() noexcept {
+            ParallelNoteResult result;
+            result.midiNote = jobs[i].midiNote;
+            result.mic = jobs[i].mic;
 
-            ParallelNoteResult r;
-            r.midiNote = jobs[i].midiNote;
-            r.mic = jobs[i].mic;
+            // Every job increments the completion counter, including jobs
+            // skipped due to cancellation or failed decoding. This keeps the
+            // caller-side progress pump and ThreadPool::wait() deterministic.
+            try {
+                if (!cancel || !cancel->load(std::memory_order_acquire)) {
+                    auto wav = WavLoader::load(jobs[i].path);
+                    if (wav.valid && wav.samples.size() >= 256) {
+                        const float expectedF0 = midiNoteToHz(jobs[i].midiNote);
+                        auto analysis = AnalysisPipeline::analyze(
+                            wav.samples.data(), wav.samples.size(),
+                            static_cast<float>(wav.sampleRate), expectedF0);
 
-            auto wav = WavLoader::load(jobs[i].path);
-            if (!wav.valid || wav.samples.size() < 256) {
-                results[i] = r;
-                done.fetch_add(1, std::memory_order_relaxed);
-                return;
+                        KeyProfile key;
+                        key.fundamentalHz = analysis.fundamentalHz;
+                        key.inharmonicityB = analysis.inharmonicityB;
+                        key.partials = std::move(analysis.partials);
+                        key.decay = analysis.decay;
+                        key.residual = analysis.residual;
+                        key.attackTime = analysis.attackTime;
+                        key.confidence = analysis.confidence;
+                        key.releaseTime = 0.08f + 0.05f *
+                            (1.0f - static_cast<float>(jobs[i].midiNote - 21) / 87.0f);
+                        key.keyOffNoiseGain =
+                            0.03f + 0.02f * analysis.percussiveEnergy;
+                        if (jobs[i].midiNote < 30) key.numStrings = 1;
+                        else if (jobs[i].midiNote < 50) key.numStrings = 2;
+                        else key.numStrings = 3;
+
+                        result.key = std::move(key);
+                        result.score = result.key.confidence *
+                            (0.35f + 0.65f * jobs[i].velocityCenter);
+                        result.ok = !result.key.partials.empty() &&
+                            std::isfinite(result.key.confidence) &&
+                            result.key.confidence > 0.05f;
+                    }
+                }
+            } catch (...) {
+                // Corrupt samples and per-file allocation failures should
+                // reject only this job, not terminate a worker or lose the
+                // completion signal for the entire analysis batch.
+                result.ok = false;
+                result.score = 0.0f;
             }
 
-            float expectedF0 = midiNoteToHz(jobs[i].midiNote);
-            auto ar = AnalysisPipeline::analyze(wav.samples.data(), wav.samples.size(),
-                                                static_cast<float>(wav.sampleRate), expectedF0);
-            KeyProfile key;
-            key.fundamentalHz = ar.fundamentalHz;
-            key.inharmonicityB = ar.inharmonicityB;
-            key.partials = std::move(ar.partials);
-            key.decay = ar.decay;
-            key.residual = ar.residual;
-            key.attackTime = ar.attackTime;
-            key.confidence = ar.confidence;
-            key.releaseTime = 0.08f + 0.05f * (1.0f - static_cast<float>(jobs[i].midiNote - 21) / 87.0f);
-            key.keyOffNoiseGain = 0.03f + 0.02f * ar.percussiveEnergy;
-            if (jobs[i].midiNote < 30) key.numStrings = 1;
-            else if (jobs[i].midiNote < 50) key.numStrings = 2;
-            else key.numStrings = 3;
-
-            r.key = std::move(key);
-            r.score = r.key.confidence * (0.35f + 0.65f * jobs[i].velocityCenter);
-            r.ok = !r.key.partials.empty() &&
-                   std::isfinite(r.key.confidence) &&
-                   r.key.confidence > 0.05f;
-            results[i] = std::move(r);
-
-            size_t d = done.fetch_add(1, std::memory_order_relaxed) + 1;
-            if (progress) {
-                std::lock_guard<std::mutex> lock(progressMutex);
-                progress(static_cast<float>(d) / static_cast<float>(total),
-                         "Parallel analyze " + std::to_string(d) + "/" + std::to_string(total));
-            }
+            results[i] = std::move(result);
+            done.fetch_add(1, std::memory_order_release);
         });
     }
 
+    // The progress callback belongs to the thread that invoked measurement,
+    // not to arbitrary pool workers. This preserves the single-producer
+    // contract of the measurement-to-UI SPSC queue.
+    size_t lastReported = 0;
+    auto lastReportTime = std::chrono::steady_clock::now();
+    while (done.load(std::memory_order_acquire) < total) {
+        const size_t completed = done.load(std::memory_order_acquire);
+        const auto now = std::chrono::steady_clock::now();
+        if (progress && completed > lastReported &&
+            now - lastReportTime >= std::chrono::milliseconds(100)) {
+            progress(static_cast<float>(completed) / static_cast<float>(total),
+                     "Parallel analyze " + std::to_string(completed) +
+                         "/" + std::to_string(total));
+            lastReported = completed;
+            lastReportTime = now;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+
     pool.wait();
+    const size_t completed = done.load(std::memory_order_acquire);
+    if (progress && completed > lastReported) {
+        progress(static_cast<float>(completed) / static_cast<float>(total),
+                 "Parallel analyze " + std::to_string(completed) +
+                     "/" + std::to_string(total));
+    }
     return results;
 }
-
 } // namespace sfs
