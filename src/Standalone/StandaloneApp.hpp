@@ -41,7 +41,7 @@ public:
             gui_.measurement().addLog(
                 "Windows media codecs unavailable; WAV/AIFF/FLAC native decoding remains available.");
 
-        profileOwner_ = std::make_shared<InstrumentProfile>(createDefaultPianoProfile());
+        profileOwner_ = createDefaultPianoProfileStorage();
         profileHistory_.push_back(profileOwner_);
         publishedProfile_.store(profileOwner_.get(), std::memory_order_release);
 
