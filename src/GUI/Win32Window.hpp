@@ -68,7 +68,6 @@ public:
 
         int initialX = CW_USEDEFAULT;
         int initialY = CW_USEDEFAULT;
-        RECT workArea{};
         if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0)) {
             initialX = workArea.left + std::max(
                 0, (static_cast<int>(workArea.right - workArea.left) -
@@ -1172,7 +1171,7 @@ private:
 
     void onMouseDown(int x, int y) {
         if (!component_) return;
-        for (int i = 0; i < 3; ++i) {
+        for (int i = 0; i < 4; ++i) {
             if (contains(tabRects_[static_cast<size_t>(i)], x, y)) {
                 activeTab_ = static_cast<Tab>(i);
                 requestRedraw();
