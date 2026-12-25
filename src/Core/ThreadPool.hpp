@@ -44,6 +44,9 @@ public:
     ThreadPool& operator=(const ThreadPool&) = delete;
 
     size_t size() const noexcept { return workers_.size(); }
+    size_t failedJobs() const noexcept {
+        return failedJobs_.load(std::memory_order_relaxed);
+    }
 
     void enqueue(std::function<void()> job) {
         {
@@ -71,7 +74,13 @@ private:
                 job = std::move(queue_.front());
                 queue_.pop();
             }
-            job();
+            try {
+                if (job) job();
+            } catch (...) {
+                // A job must not terminate the worker thread. Always account
+                // for its completion below so wait() cannot remain blocked.
+                failedJobs_.fetch_add(1, std::memory_order_relaxed);
+            }
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (remaining_ > 0) --remaining_;
@@ -87,6 +96,7 @@ private:
     std::condition_variable cv_;
     std::condition_variable doneCv_;
     std::atomic<bool> stop_{false};
+    std::atomic<size_t> failedJobs_{0};
     size_t remaining_ = 0;
 };
 
