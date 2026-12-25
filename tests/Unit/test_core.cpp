@@ -872,7 +872,9 @@ int main() {
                             mergedRegions[4].velocityMax) -
                     64.0f / 127.0f) < 1.0e-4f);
     assert(mergedRegions[0].hasExplicitVelocityMapping);
-    assert(std::abs(mergedRegions[0].velocityMin - 20.0f / 127.0f) < 1.0e-6f);
+    // The region inherits lovel=12 from the SFZ <global> section; filename
+    // metadata must not replace an explicit SFZ velocity mapping.
+    assert(std::abs(mergedRegions[0].velocityMin - 12.0f / 127.0f) < 1.0e-6f);
     assert(mergedRegions[5].midiNote == 61);
     assert(mergedRegions[5].hasVelocityMapping);
     assert(!mergedRegions[5].hasExplicitVelocityMapping);
