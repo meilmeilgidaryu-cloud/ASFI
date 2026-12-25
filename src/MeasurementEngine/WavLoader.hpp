@@ -27,6 +27,8 @@ struct WavData {
     std::string error;
 };
 
+WavData loadFlacAudio(const std::string& path);
+
 class WavLoader {
 public:
     static WavData load(const std::string& path) {
@@ -55,6 +57,8 @@ public:
         }
         if (std::memcmp(riff, "FORM", 4) == 0)
             return loadAiff(path);
+        if (std::memcmp(riff, "fLaC", 4) == 0)
+            return loadFlacAudio(path);
         if (std::memcmp(riff, "RIFF", 4) != 0) {
             wav.error = "Unsupported sample container (expected RIFF/WAVE or FORM/AIFF)";
             return wav;
