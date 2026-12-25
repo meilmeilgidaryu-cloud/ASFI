@@ -318,7 +318,7 @@ private:
         if (has("harmonic") || has("harmonics"))
             return KontaktArticulation::Harmonic;
         if (has("noise") || has("mech") || has("mechanical") || has("hammer_noise")
-            || has("action") || has("thump") || has("knock"))
+            || has("action") || has("thump") || has("knock") || has("hammer"))
             return KontaktArticulation::Noise;
         if (has("sustain") || has("sus_") || has("long"))
             return KontaktArticulation::Sustain;
