@@ -163,18 +163,33 @@ bool WasapiDevice::initialize(const AudioSettings& settings,
     bufferEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 
     if (stopEvent_ && bufferEvent_ && startSharedMode(settings)) {
-        running_.store(true, std::memory_order_release);
-        if (formatCallback)
-            formatCallback(actualSampleRate_, actualBufferSize_);
+        bool scratchReady = false;
+        try {
+            const size_t capacity = std::max<size_t>(bufferFrameCount_, 256);
+            // Allocate before the endpoint starts so the render thread never
+            // allocates memory while servicing the device event.
+            scratchLeft_.assign(capacity, 0.0f);
+            scratchRight_.assign(capacity, 0.0f);
+            scratchReady = true;
+        } catch (...) {
+            scratchLeft_.clear();
+            scratchRight_.clear();
+        }
 
-        // Start the endpoint only after the client's DSP graph has been
-        // configured for the endpoint's actual mix sample rate.
-        if (SUCCEEDED(client_->Start())) {
-            hardwareActive_.store(true, std::memory_order_release);
-            audioThreadHandle_ = CreateThread(nullptr, 0, audioThreadProc,
-                                              this, 0, nullptr);
-            if (audioThreadHandle_)
-                return true;
+        if (scratchReady) {
+            running_.store(true, std::memory_order_release);
+            if (formatCallback)
+                formatCallback(actualSampleRate_, actualBufferSize_);
+
+            // Start the endpoint only after both the DSP graph and all render
+            // storage have been prepared using the endpoint's actual format.
+            if (SUCCEEDED(client_->Start())) {
+                hardwareActive_.store(true, std::memory_order_release);
+                audioThreadHandle_ = CreateThread(nullptr, 0, audioThreadProc,
+                                                  this, 0, nullptr);
+                if (audioThreadHandle_)
+                    return true;
+            }
         }
 
         shutdown();
@@ -249,6 +264,8 @@ void WasapiDevice::shutdown() {
         CoUninitialize();
         comInitialized_ = false;
     }
+    scratchLeft_.clear();
+    scratchRight_.clear();
 #endif
     callback_ = nullptr;
     cpuLoad_.store(0.0f, std::memory_order_relaxed);
@@ -347,9 +364,17 @@ void WasapiDevice::audioThreadFunc() {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     }
 
-    const size_t capacity = std::max<size_t>(bufferFrameCount_, 256);
-    std::vector<float> left(capacity, 0.0f);
-    std::vector<float> right(capacity, 0.0f);
+    float* const left = scratchLeft_.data();
+    float* const right = scratchRight_.data();
+    const size_t capacity = std::min(scratchLeft_.size(), scratchRight_.size());
+    if (!left || !right || capacity == 0) {
+        hardwareActive_.store(false, std::memory_order_release);
+        running_.store(false, std::memory_order_release);
+        if (stopEvent_) SetEvent(stopEvent_);
+        if (mmcssHandle) AvRevertMmThreadCharacteristics(mmcssHandle);
+        if (shouldUninitialize) CoUninitialize();
+        return;
+    }
     HANDLE events[2] = {stopEvent_, bufferEvent_};
     const auto markDeviceUnavailable = [this]() noexcept {
         hardwareActive_.store(false, std::memory_order_release);
@@ -398,11 +423,11 @@ void WasapiDevice::audioThreadFunc() {
         }
 
         const auto begin = std::chrono::steady_clock::now();
-        std::fill_n(left.data(), framesAvailable, 0.0f);
-        std::fill_n(right.data(), framesAvailable, 0.0f);
+        std::fill_n(left, framesAvailable, 0.0f);
+        std::fill_n(right, framesAvailable, 0.0f);
         try {
             if (callback_)
-                callback_(left.data(), right.data(), framesAvailable);
+                callback_(left, right, framesAvailable);
         } catch (...) {
             // Never unwind through the Win32 audio thread.
             std::fill_n(left.data(), framesAvailable, 0.0f);
