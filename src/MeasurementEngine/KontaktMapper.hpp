@@ -57,6 +57,9 @@ struct KontaktSampleRef {
     std::string micType;
     std::string micPositionName;
     std::string micOrientation;
+    float micAzimuthDegrees = 0.0f;
+    float micElevationDegrees = 0.0f;
+    bool micDirectionMeasured = false;
     float micDistanceMeters = -1.0f;
     float explicitMicDelayMs = 0.0f;
     std::string rawName;
@@ -219,6 +222,38 @@ public:
                     ref.explicitMicDelayMs = delay;
             } catch (...) {
                 ref.explicitMicDelayMs = 0.0f;
+            }
+        }
+
+        static const std::regex azimuthRegex(
+            R"((?:mic)?(?:azimuth|az|angle)[_\-= ]?(-?\d+(?:\.\d+)?)deg)",
+            std::regex::icase);
+        std::smatch azimuthMatch;
+        if (std::regex_search(low, azimuthMatch, azimuthRegex)) {
+            try {
+                const float angle = std::stof(azimuthMatch[1].str());
+                if (std::isfinite(angle) && std::abs(angle) <= 360.0f) {
+                    ref.micAzimuthDegrees = angle;
+                    ref.micDirectionMeasured = true;
+                }
+            } catch (...) {
+                ref.micAzimuthDegrees = 0.0f;
+            }
+        }
+
+        static const std::regex elevationRegex(
+            R"((?:mic)?(?:elevation|elev|el)[_\-= ]?(-?\d+(?:\.\d+)?)deg)",
+            std::regex::icase);
+        std::smatch elevationMatch;
+        if (std::regex_search(low, elevationMatch, elevationRegex)) {
+            try {
+                const float angle = std::stof(elevationMatch[1].str());
+                if (std::isfinite(angle) && std::abs(angle) <= 90.0f) {
+                    ref.micElevationDegrees = angle;
+                    ref.micDirectionMeasured = true;
+                }
+            } catch (...) {
+                ref.micElevationDegrees = 0.0f;
             }
         }
 
