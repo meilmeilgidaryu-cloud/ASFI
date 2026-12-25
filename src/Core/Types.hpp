@@ -190,7 +190,9 @@ struct VelocityTakeProfile {
 // into the real-time voice graph never copies per-Take vectors or 127 maps.
 struct KeyVelocityTakes {
     std::vector<VelocityTakeProfile> takes;
-    std::array<std::vector<uint16_t>, 127> midiVelocityMap{};
+    // Allocate the 127 lookup buckets only for keys with mapped Takes. This
+    // keeps empty per-key/per-mic maps compact on Windows and off the stack.
+    std::vector<std::vector<uint16_t>> midiVelocityMap;
     // True only for buckets explicitly covered by an SFZ region or an exact
     // velocity-labelled sample. Nearest-layer fallbacks remain distinguishable.
     std::array<bool, 127> midiVelocityMeasured{};
@@ -198,7 +200,8 @@ struct KeyVelocityTakes {
     const std::vector<uint16_t>& takesForVelocity(
         int midiVelocity) const noexcept {
         static const std::vector<uint16_t> empty;
-        if (midiVelocity < 1 || midiVelocity > 127)
+        if (midiVelocity < 1 || midiVelocity > 127 ||
+            midiVelocityMap.size() < 127)
             return empty;
         return midiVelocityMap[static_cast<size_t>(midiVelocity - 1)];
     }
@@ -212,6 +215,8 @@ struct KeyVelocityTakes {
     void completeMissingVelocities() {
         if (takes.empty())
             return;
+        if (midiVelocityMap.size() != 127)
+            midiVelocityMap.resize(127);
         for (int velocity = 1; velocity <= 127; ++velocity) {
             auto& bucket = midiVelocityMap[static_cast<size_t>(velocity - 1)];
             if (!bucket.empty())
