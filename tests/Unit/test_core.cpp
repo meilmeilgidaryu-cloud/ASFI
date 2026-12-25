@@ -66,7 +66,7 @@ int main() {
         };
         out.write(bytes, sizeof(bytes));
     };
-    auto writeU64Le = [](std::ofstream& out, uint64_t value) {
+    auto writeU64Le = [&](std::ofstream& out, uint64_t value) {
         writeU32Le(out, static_cast<uint32_t>(value & 0xFFFFFFFFu));
         writeU32Le(out, static_cast<uint32_t>(value >> 32));
     };
@@ -438,8 +438,8 @@ int main() {
     assert(surroundAudio.numFrames == 1);
     assert(std::abs(surroundAudio.samples[0]) < 1e-7f);
 
-    // All six supported audio fixtures now exist: WAV, AIFF, AIFC, FLAC,
-    // truncated WAV, and WAVE_FORMAT_EXTENSIBLE WAV.
+    // The discovered fixtures include WAV, RF64, RIFX, AIFF, AIFC, FLAC,
+    // WAVE_FORMAT_EXTENSIBLE, and a deliberately truncated WAV.
     const auto discoveredAudio = WavLoader::findAudioFiles(wavTestDir.string());
     assert(discoveredAudio.size() == 10);
 
