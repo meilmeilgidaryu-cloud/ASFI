@@ -44,6 +44,22 @@ int main() {
         };
         out.write(bytes, sizeof(bytes));
     };
+    auto writeBEU16 = [](std::ofstream& out, uint16_t value) {
+        const char bytes[2] = {
+            static_cast<char>((value >> 8) & 0xffu),
+            static_cast<char>(value & 0xffu)
+        };
+        out.write(bytes, sizeof(bytes));
+    };
+    auto writeBEU32 = [](std::ofstream& out, uint32_t value) {
+        const char bytes[4] = {
+            static_cast<char>((value >> 24) & 0xffu),
+            static_cast<char>((value >> 16) & 0xffu),
+            static_cast<char>((value >> 8) & 0xffu),
+            static_cast<char>(value & 0xffu)
+        };
+        out.write(bytes, sizeof(bytes));
+    };
     const auto wavTestDir =
         std::filesystem::temp_directory_path() / "ASFI-WavLoader-Smoke";
     std::filesystem::remove_all(wavTestDir);
@@ -89,6 +105,44 @@ int main() {
     assert(std::abs(stereoWav.samples[1] + 1.0f / 65536.0f) < 1e-7f);
     const auto discoveredWavs = WavLoader::findWavFiles(wavTestDir.string());
     assert(discoveredWavs.size() == 1);
+
+    // AIFF uses big-endian chunk metadata, signed PCM samples, and an 80-bit
+    // extended sample-rate field. Decode a known 44.1 kHz mono fixture.
+    const auto aiffPath = wavTestDir / "nested" / "piano-test.aiff";
+    {
+        std::ofstream out(aiffPath, std::ios::binary);
+        assert(out.good());
+        out.write("FORM", 4);
+        writeBEU32(out, 50); // AIFF type + COMM(26) + SSND(20)
+        out.write("AIFF", 4);
+        out.write("COMM", 4);
+        writeBEU32(out, 18);
+        writeBEU16(out, 1);       // mono
+        writeBEU32(out, 2);       // two sample frames
+        writeBEU16(out, 16);      // 16-bit PCM
+        writeBEU16(out, 0x400e);  // 44100 Hz extended80 exponent
+        const uint8_t rateMantissa[8] = {
+            0xac, 0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+        };
+        out.write(reinterpret_cast<const char*>(rateMantissa), sizeof(rateMantissa));
+        out.write("SSND", 4);
+        writeBEU32(out, 12); // offset + blockSize + two samples
+        writeBEU32(out, 0);
+        writeBEU32(out, 0);
+        writeBEU16(out, 0x4000); // +0.5
+        writeBEU16(out, 0xc000); // -0.5
+        assert(out.good());
+    }
+    const WavData aiffAudio = WavLoader::load(aiffPath.string());
+    assert(aiffAudio.valid);
+    assert(aiffAudio.sampleRate == 44100);
+    assert(aiffAudio.numChannels == 1);
+    assert(aiffAudio.bitsPerSample == 16);
+    assert(aiffAudio.numFrames == 2);
+    assert(std::abs(aiffAudio.samples[0] - 0.5f) < 1e-7f);
+    assert(std::abs(aiffAudio.samples[1] + 0.5f) < 1e-7f);
+    const auto discoveredAudio = WavLoader::findAudioFiles(wavTestDir.string());
+    assert(discoveredAudio.size() == 2);
 
     const auto truncatedPath = wavTestDir / "truncated.wav";
     std::filesystem::copy_file(wavPath, truncatedPath);
