@@ -34,6 +34,9 @@ public:
     using ProgressCallback = std::function<void(float, const std::string&, int)>;
 
     void setProgressCallback(ProgressCallback cb) { progressCb_ = std::move(cb); }
+    // Reset before starting a new asynchronous measurement. The worker
+    // method deliberately does not clear this flag on entry so a shutdown or
+    // cancel request made just before the worker starts cannot be lost.
     void requestCancel() { cancel_.store(true, std::memory_order_release); }
     void resetCancel() { cancel_.store(false, std::memory_order_release); }
     bool cancellationRequested() const noexcept {
