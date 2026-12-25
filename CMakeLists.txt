@@ -137,7 +137,7 @@ if(SFS_BUILD_VST3)
     set_target_properties(sfs_core sfs_dsp sfs_synthesis sfs_voice
         PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-    smtg_add_vst3plugin(SampleFreeSynth_VST3
+    smtg_add_vst3plugin(SampleFreeSynth
         src/VST3/version.h
         src/VST3/PluginCIDs.hpp
         src/VST3/PluginProcessor.hpp
@@ -147,16 +147,14 @@ if(SFS_BUILD_VST3)
         src/VST3/SampleFreeSynthController.cpp
         src/VST3/SampleFreeSynthEntry.cpp
     )
-    target_include_directories(SampleFreeSynth_VST3 PRIVATE
+    target_include_directories(SampleFreeSynth PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src)
-    target_link_libraries(SampleFreeSynth_VST3 PRIVATE
+    target_link_libraries(SampleFreeSynth PRIVATE
         sdk sfs_voice sfs_synthesis sfs_dsp sfs_core)
-    set_target_properties(SampleFreeSynth_VST3 PROPERTIES
-        OUTPUT_NAME "SampleFreeSynth")
-    smtg_target_configure_version_file(SampleFreeSynth_VST3)
+    smtg_target_configure_version_file(SampleFreeSynth)
 
     if(WIN32)
-        target_sources(SampleFreeSynth_VST3 PRIVATE
+        target_sources(SampleFreeSynth PRIVATE
             src/VST3/resource/win32resource.rc)
     endif()
 endif()
