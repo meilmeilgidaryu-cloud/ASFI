@@ -21,7 +21,7 @@
 ## Measurement profile v2 progress
 
 - Retain each analyzed source take independently at each MIDI key and velocity.
-- Preserve SFZ `lovel`/`hivel` bounds as exact mappings; filename dynamics and velocity tags remain flagged as inferred hints.
+- Preserve SFZ `lovel`/`hivel` bounds as exact mappings; merge matching filename velocity and microphone hints only when the SFZ region leaves those values unspecified.
 - Store take index, Round Robin index, group, microphone slot, source file, and take-local synthesis parameters.
 - Keep note-release, hammer/action, damper, sustain-pedal, soft-pedal, staccato, harmonic, and mechanical-noise events as separate profile records.
 - Separate note onset delay from attack rise time, estimate eight frequency-band decay slopes, and detect non-harmonic modal peaks with local Q and decay estimates.
