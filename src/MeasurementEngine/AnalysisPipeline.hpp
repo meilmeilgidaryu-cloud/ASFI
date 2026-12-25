@@ -30,6 +30,7 @@ public:
         float stereoWidth = 0.0f;
         float interChannelDelayMs = 0.0f;
         float channelCorrelation = 0.0f;
+        bool stereoMeasured = false;
         std::array<float, 8> bandDecayRates{};
         std::array<float, 16> spectralBandEnergy{};
         float percussiveEnergy = 0.0f;
@@ -437,6 +438,7 @@ private:
         }
         result.interChannelDelayMs =
             1000.0f * static_cast<float>(bestLag) / sampleRate;
+        result.stereoMeasured = true;
     }
 };
 
