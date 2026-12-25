@@ -135,6 +135,8 @@ public:
         const std::vector<KontaktSampleRef>& refs) {
         AcousticEventProfile aggregate;
         std::array<double, 8> bandSum{};
+        std::array<double, 8> bandDecaySum{};
+        size_t bandDecayCount = 0;
         double onset = 0.0;
         double duration = 0.0;
         double peak = 0.0;
@@ -161,6 +163,11 @@ public:
             transientness += event.transientness;
             for (size_t band = 0; band < bandSum.size(); ++band)
                 bandSum[band] += event.bandEnergy[band];
+            if (event.bandDecayMeasured) {
+                for (size_t band = 0; band < bandDecaySum.size(); ++band)
+                    bandDecaySum[band] += event.bandDecayRates[band];
+                ++bandDecayCount;
+            }
             ++measuredCount;
         }
         if (measuredCount == 0)
@@ -177,6 +184,14 @@ public:
         for (size_t band = 0; band < bandSum.size(); ++band)
             aggregate.bandEnergy[band] =
                 static_cast<float>(bandSum[band] * inv);
+        if (bandDecayCount > 0) {
+            const double inverseDecayCount = 1.0 /
+                static_cast<double>(bandDecayCount);
+            for (size_t band = 0; band < bandDecaySum.size(); ++band)
+                aggregate.bandDecayRates[band] =
+                    static_cast<float>(bandDecaySum[band] * inverseDecayCount);
+            aggregate.bandDecayMeasured = true;
+        }
         return aggregate;
     }
 
