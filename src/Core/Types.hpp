@@ -150,9 +150,14 @@ struct VelocityTakeProfile {
     int velocityMin = 1;
     int velocityMax = 127;
     int roundRobinIndex = 0;
+    int micSlot = 0;
+    bool velocityRangeKnown = false;
     int groupId = 0;
     std::string takeId;
     std::string samplePath;
+    std::string micName;
+    int micSlot = 0;
+    bool velocityRangeKnown = false;
     float fundamentalHz = 440.0f;
     float inharmonicityB = 0.0001f;
     float attackDelayMs = 0.0f;
