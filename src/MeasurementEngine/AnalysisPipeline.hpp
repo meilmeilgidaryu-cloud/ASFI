@@ -19,6 +19,7 @@ public:
         float inharmonicityB = 0.0001f;
         float confidence = 0.0f;
         std::vector<Partial> partials;
+        std::vector<ModalResonatorParams> bodyModes;
         MultiStageDecay decay;
         NoiseStatistics residual;
         float onsetDelayMs = 0.0f;
@@ -165,6 +166,89 @@ public:
             ? static_cast<float>(centroidNumerator / centroidDenominator) : 0.0f;
         const float invSpectralFrames = 1.0f /
             static_cast<float>(std::max<size_t>(1, spectrogram.size()));
+
+        // Identify non-harmonic, persistent spectral peaks as candidate
+        // soundboard/cabinet resonances. Peaks that coincide with the key's
+        // harmonic series are kept in the partial model rather than duplicated
+        // as body modes.
+        std::vector<float> averageMagnitude(frequencies.size(), 0.0f);
+        std::vector<float> earlyMagnitude(frequencies.size(), 0.0f);
+        std::vector<float> lateMagnitude(frequencies.size(), 0.0f);
+        const size_t earlyFrames = std::max<size_t>(
+            1, spectrogram.size() / 4);
+        const size_t lateStart = std::min(
+            spectrogram.size() - 1, spectrogram.size() * 3 / 4);
+        for (size_t frame = 0; frame < spectrogram.size(); ++frame) {
+            for (size_t bin = 0; bin < std::min(
+                     frequencies.size(), spectrogram[frame].size()); ++bin) {
+                const float magnitude = spectrogram[frame][bin];
+                averageMagnitude[bin] += magnitude * invSpectralFrames;
+                if (frame < earlyFrames)
+                    earlyMagnitude[bin] += magnitude /
+                        static_cast<float>(earlyFrames);
+                if (frame >= lateStart)
+                    lateMagnitude[bin] += magnitude /
+                        static_cast<float>(spectrogram.size() - lateStart);
+            }
+        }
+        const float maximumMagnitude = averageMagnitude.empty() ? 0.0f :
+            *std::max_element(averageMagnitude.begin(), averageMagnitude.end());
+        struct ResonanceCandidate {
+            ModalResonatorParams mode;
+            float strength = 0.0f;
+        };
+        std::vector<ResonanceCandidate> resonanceCandidates;
+        const float upperResonanceHz = std::min(8000.0f, sampleRate * 0.40f);
+        if (maximumMagnitude > 1.0e-7f && frequencies.size() > 4) {
+            for (size_t bin = 2; bin + 2 < frequencies.size(); ++bin) {
+                const float frequency = frequencies[bin];
+                const float magnitude = averageMagnitude[bin];
+                if (frequency < 50.0f || frequency > upperResonanceHz ||
+                    magnitude < maximumMagnitude * 0.035f ||
+                    magnitude <= averageMagnitude[bin - 1] ||
+                    magnitude <= averageMagnitude[bin + 1])
+                    continue;
+
+                const int nearestHarmonic = std::max(
+                    1, static_cast<int>(std::lround(frequency / expectedF0)));
+                const float harmonicHz = nearestHarmonic * expectedF0;
+                const float harmonicDistanceCents = 1200.0f *
+                    std::log2(std::max(1.0f, frequency) /
+                              std::max(1.0f, harmonicHz));
+                if (std::abs(harmonicDistanceCents) < 85.0f)
+                    continue;
+
+                const float bandwidth = std::max(
+                    1.0f, frequencies[bin + 1] - frequencies[bin - 1]);
+                const float q = clamp(frequency / bandwidth, 1.0f, 120.0f);
+                const float early = std::max(earlyMagnitude[bin], 1.0e-8f);
+                const float late = std::max(lateMagnitude[bin], 1.0e-8f);
+                const float tailSeconds = static_cast<float>(
+                    std::max<size_t>(1, spectrogram.size() - lateStart) *
+                    std::max<size_t>(1, cqt.frameHop())) / sampleRate;
+                const float decayRate = tailSeconds > 1.0e-5f
+                    ? clamp(-std::log(late / early) / tailSeconds, 0.0f, 120.0f)
+                    : 0.0f;
+
+                ResonanceCandidate candidate;
+                candidate.mode.frequency = frequency;
+                candidate.mode.gain = clamp(magnitude / maximumMagnitude, 0.0f, 1.0f);
+                candidate.mode.q = q;
+                candidate.mode.decay = decayRate;
+                candidate.strength = candidate.mode.gain;
+                resonanceCandidates.push_back(candidate);
+            }
+        }
+        std::sort(resonanceCandidates.begin(), resonanceCandidates.end(),
+            [](const auto& left, const auto& right) {
+                return left.strength > right.strength;
+            });
+        constexpr size_t kMaximumMeasuredBodyModes = 12;
+        if (resonanceCandidates.size() > kMaximumMeasuredBodyModes)
+            resonanceCandidates.resize(kMaximumMeasuredBodyModes);
+        result.bodyModes.reserve(resonanceCandidates.size());
+        for (const auto& candidate : resonanceCandidates)
+            result.bodyModes.push_back(candidate.mode);
         for (float& energy : result.spectralBandEnergy)
             energy *= invSpectralFrames;
 
