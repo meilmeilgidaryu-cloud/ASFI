@@ -274,7 +274,9 @@ public:
     int run() {
 #ifdef _WIN32
         if (hasGui_) {
-            gui_.statusText = "Running – play keys / drag sliders / M to measure";
+            gui_.statusText = audio_.isHardwareActive()
+                ? "Running – play keys / drag sliders / M to measure"
+                : "Running offline – no active audio output device";
             while (window_.processMessages()) {
                 // Keep all GUI model writes on the UI thread. The audio thread
                 // publishes meters and note events through atomics/one SPSC queue.
