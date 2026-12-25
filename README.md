@@ -26,7 +26,7 @@ Architecture is instrument-agnostic (guitar, strings, winds, percussion, organ e
 
 - Windows 10/11 x64
 - Visual Studio 2022 (MSVC)
-- CMake 3.24+
+- CMake 3.25+
 - GitHub-hosted `windows-2022` runner for CI
 
 ## Building
@@ -42,7 +42,7 @@ ctest --preset windows-msvc-release -C Release
 Cross-platform core/standalone smoke build (for example, Linux):
 
 ```bash
-cmake -S . -B build -DSFS_BUILD_STANDALONE=ON -DSFS_ENABLE_AVX2=OFF
+cmake -S . -B build -DSFS_BUILD_STANDALONE=ON -DSFS_BUILD_VST3=ON -DSFS_ENABLE_AVX2=OFF
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
@@ -68,10 +68,11 @@ Linux/GCC and Windows/MSVC Debug/Release CI builds and smoke tests have passed i
 repository runs. CI does not provide a dependable physical audio endpoint, so WASAPI playback,
 device changes, MIDI hardware, and latency still require testing on real Windows hardware.
 
-The project remains an evolving prototype, not a production-ready commercial instrument.
-The Win32 interface is still a prototype, pitch-bend messages are applied to active resonators and the waveguide using a two-semitone default range, realtime-safety work remains (including allocations in some voice and
-measurement paths), the VST3 processor/controller is not yet a complete host-loadable plugin,
-and broad perceptual validation is still outstanding.
+The project now contains a host-loadable VST3 processor/controller target with MIDI note input,
+controller handling, sample-offset parameter automation, mono/stereo rendering, and state save/restore.
+The VST3 editor currently relies on the host's generic parameter view; a custom editor is not included.
+Physical DAW/host validation, standalone Windows hardware validation, realtime stress testing,
+measurement fixture coverage, and perceptual validation are still required before calling the instrument production-ready.
 
 See `docs/` for architecture, design, and the current development roadmap.
 
