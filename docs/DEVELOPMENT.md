@@ -9,15 +9,23 @@
 - Keep each active voice's `KeyProfile` in stable `VoiceManager` storage; the previous local temporary left `Voice` with a dangling pointer.
 - Store cache-line-padded atomic worker counters in a non-relocating array.
 - Add `SFS_BUILD_TESTS`, a CTest smoke-test target, and Linux/Windows CI test steps.
+- Implement an event-driven WASAPI shared-mode render path, honor the selected endpoint ID, detect the endpoint mix sample rate, and convert common extensible float/PCM formats.
+- Initialize the synthesis engine at the actual WASAPI mix rate before starting its render thread.
+- Implement WinMM MIDI input open/close and decode Note On, Note Off, Control Change, and Pitch Bend messages.
+- Route hardware MIDI, GUI keyboard input, and audio-to-UI note visuals through separate SPSC queues; publish audio meters through atomics.
+- Apply GUI engine parameters on the audio callback at block boundaries.
+- Move the fixed-capacity voice arrays to the heap and prepare all voice slots during setup so polyphony changes do not prepare new voices on the audio thread.
 
 ## Next development milestones
 
-1. **Windows audio runtime:** implement and verify the WASAPI shared/exclusive streaming lifecycle, device changes, underrun handling, and shutdown safety.
-2. **MIDI input:** connect native Windows MIDI events to the existing event injection path, including sustain and controller handling.
+1. **Physical Windows hardware validation:** test the WASAPI stream on real endpoints, including device removal/recovery, sample formats, underruns, shutdown, latency, and selected-device switching.
+2. **MIDI behavior:** apply pitch bend to active voices, test multiple channels and controllers, handle input-device disconnects, and add hardware-independent raw-message decoder tests.
 3. **Measurement correctness:** add WAV/AIFF test fixtures, parser/measurement edge cases, deterministic profile round-trips, and numerical reference tests.
-4. **Realtime safety:** audit allocations, locks, and unbounded operations in the audio callback; measure worst-case block time at supported polyphony.
+4. **Realtime safety:** audit allocations, locks, and unbounded operations in the audio callback. Current voice selection, mic blending, sympathetic-resonance updates, and parallel rendering still need a measured RT-safety pass.
 5. **Instrument UI and plugin host:** complete the standalone interaction layer and add a real VST3 processor/controller wrapper with host validation.
 6. **Perceptual validation:** compare measured profiles and synthesized output across register, velocity, pedal, release, and microphone blends.
+
+Recent GitHub Actions runs have passed on Linux/GCC and Windows/MSVC Debug and Release configurations. Those CI jobs validate compilation and smoke tests; they do not replace physical audio/MIDI device testing.
 
 ## Local validation
 
