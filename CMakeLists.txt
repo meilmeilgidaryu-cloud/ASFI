@@ -53,9 +53,12 @@ target_sources(sfs_measurement INTERFACE
     src/MeasurementEngine/PartialRefiner.hpp
     src/MeasurementEngine/WavLoader.hpp
     src/MeasurementEngine/KontaktMapper.hpp
-    src/MeasurementEngine/SfzParser.hpp)
+    src/MeasurementEngine/SfzParser.hpp
+    src/MeasurementEngine/FlacDecoder.cpp)
 target_link_libraries(sfs_measurement INTERFACE sfs_core sfs_dsp)
-target_include_directories(sfs_measurement INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_include_directories(sfs_measurement INTERFACE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
 
 add_library(sfs_synthesis STATIC
     src/SynthesisEngine/Voice.hpp src/SynthesisEngine/Voice.cpp
