@@ -170,6 +170,8 @@ public:
                     velocityHigh = std::clamp(parsed, 0, 127);
                 ref.velocityMin = velocityLow / 127.0f;
                 ref.velocityMax = velocityHigh / 127.0f;
+                ref.velocityRangeKnown =
+                    !get("lovel").empty() || !get("hivel").empty();
                 ref.midiVelocityMin = velocityLow == 0 ? 1 : velocityLow;
                 ref.midiVelocityMax = velocityHigh;
                 if (ref.midiVelocityMax < ref.midiVelocityMin)
