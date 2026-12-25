@@ -77,6 +77,8 @@ private:
     bool comInitialized_ = false;
     UINT32 bufferFrameCount_ = 0;
     WAVEFORMATEX* mixFormat_ = nullptr;
+    std::vector<float> scratchLeft_;
+    std::vector<float> scratchRight_;
 #endif
 
     AudioCallback callback_;
