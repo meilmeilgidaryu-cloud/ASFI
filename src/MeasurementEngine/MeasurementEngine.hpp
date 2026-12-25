@@ -141,7 +141,7 @@ public:
         p.defaultMicBlend = {1.0f, 0.0f, 0.0f, 0.0f};
 
         report("Scan: " + directory);
-        if (progressCb_) progressCb_(0.0f, "Scanning...", 0);
+        emitProgress_(0.0f, "Scanning...", 0);
 
         std::vector<KontaktSampleRef> allSamples;
         auto sfzFiles = SfzParser::findSfzFiles(directory);
@@ -261,7 +261,7 @@ public:
         ThreadPool analysisPool(analysisWorkers);
         auto results = runParallelAnalysis(jobs, analysisPool, &cancel_,
             [this](float frac, const std::string& msg) {
-                if (progressCb_) progressCb_(0.05f + 0.9f * frac, msg, 0);
+                emitProgress_(0.05f + 0.9f * frac, msg, 0);
             });
         if (cancellationRequested()) {
             report("Measurement cancelled by user");
@@ -378,11 +378,24 @@ public:
                " learnedNoise=" + std::to_string(p.hasLearnedNoise));
         if (cancellationRequested())
             throw std::runtime_error("Measurement cancelled");
-        if (progressCb_) progressCb_(1.0f, "Done – multi-mic profile", confCount);
+        emitProgress_(1.0f, "Done – multi-mic profile", confCount);
         return p;
     }
 
 private:
+    // UI progress is advisory and must never change measurement success,
+    // cancellation, or result ownership semantics.
+    void emitProgress_(float progress, const std::string& status,
+                       int keysCompleted) noexcept {
+        if (!progressCb_) return;
+        try {
+            progressCb_(progress, status, keysCompleted);
+        } catch (...) {
+            // Keep all callback sites (scan, parallel analysis, completion)
+            // consistent: caller notification failures are non-fatal.
+        }
+    }
+
     void report(const std::string& line) {
         lastReport_ += line + "\n";
         if (lastReport_.size() > 10000)

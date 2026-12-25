@@ -333,6 +333,22 @@ int main() {
     }
     assert(emptyLibraryRejected);
 
+    // Progress notification failures during the initial scan are advisory and
+    // must not replace the real empty-library diagnostic.
+    MeasurementEngine throwingScanProgressEngine;
+    throwingScanProgressEngine.setProgressCallback(
+        [](float, const std::string&, int) {
+            throw std::runtime_error("simulated scan UI notification failure");
+        });
+    bool emptyLibraryStillRejected = false;
+    try {
+        (void)throwingScanProgressEngine.measureLibrary(emptyLibraryDir.string());
+    } catch (const std::runtime_error& error) {
+        emptyLibraryStillRejected =
+            std::string(error.what()).find("No usable WAV samples") != std::string::npos;
+    }
+    assert(emptyLibraryStillRejected);
+
     MeasurementEngine cancelledLibraryEngine;
     cancelledLibraryEngine.requestCancel();
     bool cancelledBeforeScan = false;
