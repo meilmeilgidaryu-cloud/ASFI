@@ -248,6 +248,14 @@ int main() {
     assert(std::abs(tunedKey.inharmonicityB - baselineKey.inharmonicityB * 1.5f) < 1e-6f);
     assert(std::abs(tunedKey.partials.front().decayRate -
                     baselineKey.partials.front().decayRate * 0.5f) < 1e-5f);
+    const float partialRatio = baselineKey.partials.front().frequencyRatio;
+    const int harmonic = std::max(1, static_cast<int>(std::lround(partialRatio)));
+    const float harmonicSquared = static_cast<float>(harmonic * harmonic);
+    const float expectedInharmonicFactor = std::sqrt(
+        (1.0f + baselineKey.inharmonicityB * 1.5f * harmonicSquared) /
+        (1.0f + baselineKey.inharmonicityB * harmonicSquared));
+    assert(std::abs(tunedKey.partials.front().frequencyRatio /
+                    partialRatio - expectedInharmonicFactor) < 1e-5f);
     assert(std::abs(manager.detuneCents() - 7.5f) < 1e-6f);
 
     // Equal-power stereo perspective: bass keys are left, treble keys right,
@@ -304,6 +312,9 @@ int main() {
     pluginEngine.setParameter(PluginProcessor::kReverb, 0.2f);
     pluginEngine.setParameter(PluginProcessor::kSympathetic, 0.4f);
     assert(std::abs(pluginEngine.getParameter(PluginProcessor::kBrightness) - 0.7f) < 1e-6f);
+    pluginEngine.setParameter(PluginProcessor::kBrightness,
+                              std::numeric_limits<float>::quiet_NaN());
+    assert(std::abs(pluginEngine.getParameter(PluginProcessor::kBrightness) - 0.7f) < 1e-6f);
 
     std::array<float, 777> pluginMono{};
     float* pluginMonoOutputs[] = {pluginMono.data()};
@@ -321,6 +332,13 @@ int main() {
     assert(pluginState.size() == sizeof(float) * 4);
     PluginProcessor restoredEngine;
     restoredEngine.setState(pluginState.data(), pluginState.size());
+    assert(std::abs(restoredEngine.getParameter(PluginProcessor::kMasterVolume) - 0.6f) < 1e-6f);
+    std::array<float, 4> invalidPluginState{
+        std::numeric_limits<float>::quiet_NaN(), 0.2f, 0.3f, 0.4f
+    };
+    restoredEngine.setState(
+        reinterpret_cast<const uint8_t*>(invalidPluginState.data()),
+        sizeof(invalidPluginState));
     assert(std::abs(restoredEngine.getParameter(PluginProcessor::kMasterVolume) - 0.6f) < 1e-6f);
     std::array<float, 33> restoredSilence;
     restoredSilence.fill(0.5f);
