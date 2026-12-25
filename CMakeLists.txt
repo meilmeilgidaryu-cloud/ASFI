@@ -95,7 +95,7 @@ if(SFS_BUILD_STANDALONE)
     endif()
 endif()
 
-message(STATUS "SampleFreeSynth ${PROJECT_VERSION} – WASAPI stream + Win32 GUI + WAV Measurement")
+message(STATUS "SampleFreeSynth ${PROJECT_VERSION} – WASAPI stream + Win32 GUI + Audio Measurement (WAV/AIFF/FLAC)")
 
 
 # Optional AVX-512 (off by default — not all CI runners support it)
