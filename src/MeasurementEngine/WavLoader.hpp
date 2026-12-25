@@ -386,7 +386,8 @@ public:
                                    return static_cast<char>(std::tolower(ch));
                                });
                 if (extension == ".wav" || extension == ".aiff" ||
-                    extension == ".aif" || extension == ".flac") {
+                    extension == ".aif" || extension == ".aifc" ||
+                    extension == ".flac") {
                     const auto path8 = it->path().u8string();
                     files.emplace_back(
                         reinterpret_cast<const char*>(path8.data()),
