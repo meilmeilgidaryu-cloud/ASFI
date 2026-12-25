@@ -7,8 +7,10 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <windowsx.h>
 
 #include <array>
+#include <string>
 #include <vector>
 
 namespace sfs::vst3 {
@@ -38,6 +40,7 @@ public:
     void removedFromParent() SMTG_OVERRIDE;
 
 private:
+    enum class Tab { Play, Sound };
     struct ParamHit {
         RECT area{};
         Steinberg::Vst::ParamID id = 0;
@@ -73,7 +76,6 @@ private:
                                DT_END_ELLIPSIS);
     void drawButton(HDC dc, RECT area, const std::wstring& text,
                     bool active = false);
-    void drawMeter(HDC dc, RECT area, float amount, COLORREF color);
     void line(HDC dc, int x1, int y1, int x2, int y2, COLORREF color);
 
     void onMouseDown(int x, int y);
@@ -98,6 +100,7 @@ private:
     int keyStartNote_ = 48;
     int mouseNote_ = -1;
     Steinberg::Vst::ParamID editingParameter_ = 0;
+    bool mouseDraggingPiano_ = false;
     bool sustainLatched_ = false;
     bool sustainKeyDown_ = false;
     std::array<unsigned char, 128> heldNoteSources_{};
