@@ -172,6 +172,9 @@ public:
                 ref.velocityMax = velocityHigh / 127.0f;
                 ref.velocityRangeKnown =
                     !get("lovel").empty() || !get("hivel").empty();
+                ref.hasExplicitVelocityMapping =
+                    (hasLow || hasHigh) && ref.velocityRangeKnown;
+                ref.hasVelocityHint = false;
                 ref.midiVelocityMin = velocityLow == 0 ? 1 : velocityLow;
                 ref.midiVelocityMax = velocityHigh;
                 if (ref.midiVelocityMax < ref.midiVelocityMin)
@@ -276,6 +279,8 @@ public:
 
                 const std::string trigger = lower(get("trigger"));
                 const std::string label = lower(get("sw_label") + " " + get("label"));
+                ref.hasArticulationMapping =
+                    !trigger.empty() || !label.empty();
                 if (trigger.find("release") != std::string::npos ||
                     label.find("release") != std::string::npos) {
                     ref.articulation = KontaktArticulation::KeyRelease;
