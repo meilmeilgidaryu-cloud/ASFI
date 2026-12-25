@@ -159,10 +159,12 @@ public:
                                  const char* suffix,
                                  float minimum,
                                  float maximum,
-                                 float& output) {
+                                 float& output,
+                                 bool allowNegative = false) {
         while (position < text.size() &&
-               (text[position] == '_' || text[position] == '-' ||
-                text[position] == '=' || text[position] == ' '))
+               (text[position] == '_' || text[position] == '=' ||
+                text[position] == ' ' ||
+                (!allowNegative && text[position] == '-')))
             ++position;
         if (position >= text.size())
             return false;
@@ -339,7 +341,7 @@ public:
         static constexpr const char* delayPrefixes[] = {"micdelay", "delay"};
         if (std::abs(ref.explicitMicDelayMs) <= 1.0e-6f &&
             findAnnotatedFloat(low, delayPrefixes, std::size(delayPrefixes),
-                               "ms", -500.0f, 500.0f, annotated))
+                               "ms", -500.0f, 500.0f, annotated, true))
             ref.explicitMicDelayMs = annotated;
 
         static constexpr const char* azimuthPrefixes[] = {
@@ -350,14 +352,14 @@ public:
         };
         if (!ref.micDirectionMeasured &&
             findAnnotatedFloat(low, azimuthPrefixes, std::size(azimuthPrefixes),
-                               "deg", -360.0f, 360.0f, annotated)) {
+                               "deg", -360.0f, 360.0f, annotated, true)) {
             ref.micAzimuthDegrees = annotated;
             ref.micDirectionMeasured = true;
         }
         if (!ref.micDirectionMeasured &&
             findAnnotatedFloat(low, elevationPrefixes,
                                std::size(elevationPrefixes), "deg",
-                               -90.0f, 90.0f, annotated)) {
+                               -90.0f, 90.0f, annotated, true)) {
             ref.micElevationDegrees = annotated;
             ref.micDirectionMeasured = true;
         }
