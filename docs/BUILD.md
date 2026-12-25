@@ -13,7 +13,7 @@ cmake --build --preset windows-msvc-release --config Release
 
 ## Output
 - `build/windows-msvc-release/bin/SampleFreeSynth_Standalone.exe`
-- `SampleFreeSynth_VST3.vst3` in the generated VST3 bundle output directory
+- `SampleFreeSynth.vst3` in the generated VST3 bundle output directory
 
 ## Notes on Dependencies
 - Core engines are self-contained (no external DSP libraries).
