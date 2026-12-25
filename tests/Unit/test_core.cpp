@@ -742,6 +742,23 @@ int main() {
     manager.allNotesOff();
     assert(manager.activeVoices() == 0);
 
+    // Voice stealing reuses an active slot; the public active count must
+    // remain capped at the configured polyphony rather than incrementing.
+    VoiceManager stealingManager;
+    stealingManager.prepare(48000.0f, 1);
+    stealingManager.setProfile(&p);
+    NoteOnEvent firstStolenNote;
+    firstStolenNote.midiNote = 60;
+    firstStolenNote.velocity = 0.8f;
+    stealingManager.noteOn(firstStolenNote);
+    assert(stealingManager.activeVoices() == 1);
+    NoteOnEvent replacementNote;
+    replacementNote.midiNote = 67;
+    replacementNote.velocity = 0.8f;
+    stealingManager.noteOn(replacementNote);
+    assert(stealingManager.activeVoices() == 1);
+    stealingManager.allNotesOff();
+
     // Sustain pedal holds released voices, and lifting it releases only those
     // voices. Re-triggering the same pitch while the pedal is down must not
     // accidentally keep an older released voice alive.

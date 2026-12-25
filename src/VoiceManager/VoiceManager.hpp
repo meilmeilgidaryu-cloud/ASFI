@@ -183,7 +183,8 @@ public:
     void noteOn(const NoteOnEvent& ev) {
         if (!profile_ || !voices_ || !voiceKeys_) return;
         size_t idx = findFreeVoice();
-        if (idx == size_t(-1)) idx = stealVoice(ev.midiNote);
+        const bool stealingVoice = idx == size_t(-1);
+        if (stealingVoice) idx = stealVoice(ev.midiNote);
         if (idx == size_t(-1)) return;
 
         blendedKeyInto_(ev.midiNote, voiceKeys_[idx]);
@@ -210,7 +211,9 @@ public:
                             profile_->soundboardModes, masterGain_);
         if (ev.midiNote >= 0 && ev.midiNote < static_cast<int>(heldNotes_.size()))
             heldNotes_[static_cast<size_t>(ev.midiNote)] = true;
-        ++activeCount_;
+        // Replacing an active slot does not increase the active voice count.
+        if (!stealingVoice)
+            ++activeCount_;
         updateSympatheticFromProfile();
     }
 
