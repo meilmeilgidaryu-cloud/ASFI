@@ -36,16 +36,23 @@ jobs:
           test -n "$validator"
           "$validator" "$bundle"
 
-      - name: Stage release artifacts
+      - name: Stage distributable package
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p artifacts
+          mkdir -p artifacts/licenses artifacts/docs artifacts/third_party
           cp build/linux/bin/SampleFreeSynth_Standalone artifacts/
           bundle="$(find build/linux -type d -name '*.vst3' -print -quit)"
+          test -n "$bundle"
           cp -R "$bundle" artifacts/
+          cp README.md LICENSE artifacts/
+          cp docs/BUILD.md docs/VST3_NOTES.md docs/DEVELOPMENT.md artifacts/docs/
+          cp third_party/README.md artifacts/third_party/
+          cp third_party/dr_flac.h artifacts/licenses/
+          cp third_party/STEINBERG-VST3-SDK-LICENSE.txt artifacts/licenses/
+          printf 'Commit: %s\nConfiguration: Release\n' "$GITHUB_SHA" > artifacts/BUILD_INFO.txt
 
-      - name: Upload release artifacts
+      - name: Upload distributable package
         uses: actions/upload-artifact@v4
         with:
           name: SampleFreeSynth-Linux
