@@ -86,10 +86,23 @@ routed through separate single-producer/single-consumer queues; GUI model update
 back to the UI thread. The synthesis engine is prepared at the endpoint's actual sample rate
 before the audio thread starts.
 
-The Windows measurement input decodes RIFF/WAVE PCM and IEEE float, WAVE_FORMAT_EXTENSIBLE
-PCM/float, AIFF PCM, common AIFC PCM/float encodings, and FLAC. FLAC decoding uses the pinned
-single-header dr_flac implementation under its included Unlicense/MIT-0 terms. Windows/MSVC Debug and Release CI builds and Steinberg VST3 validation are configured for every main-branch change. CI does not provide a dependable physical audio endpoint, so WASAPI playback,
-device changes, MIDI hardware, and latency still require testing on real Windows hardware.
+The Windows measurement input decodes RIFF/WAVE PCM (8/16/24/32-bit) and IEEE float
+(32/64-bit), WAVE_FORMAT_EXTENSIBLE PCM/float with speaker-mask-aware mono fold-down,
+RF64 files with a ds64 size chunk, big-endian RIFX PCM/float, AIFF/AIFC PCM and float,
+and FLAC. Audio discovery accepts .wav, .wave, .rf64, .aif, .aiff, .aifc, and .flac
+extensions case-insensitively. FLAC decoding uses the pinned single-header dr_flac
+implementation under its included Unlicense/MIT-0 terms.
+
+The SFZ measurement mapper accepts multiple opcodes and section tags on one line,
+quoted sample paths containing spaces, and inherited <control>/<global>/<group>
+settings for sample paths, velocity layers, group IDs, and articulation. It also
+uses the center of a lokey/hikey range when no explicit key center is provided.
+This is a measurement-oriented SFZ subset, not a complete SFZ virtual machine:
+macros, advanced modulators, controller logic, and arbitrary script features are
+not evaluated. Windows/MSVC Debug and Release CI builds and Steinberg VST3 validation
+are configured for every main-branch change. CI does not provide a dependable
+physical audio endpoint, so WASAPI playback, device changes, MIDI hardware, and
+latency still require testing on real Windows hardware.
 
 The project now contains a host-loadable VST3 processor/controller target with MIDI note input,
 controller handling, sample-offset parameter automation, mono/stereo rendering, and state save/restore.
