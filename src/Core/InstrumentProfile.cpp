@@ -120,6 +120,38 @@ bool saveInstrumentProfile(const InstrumentProfile& profile,
             writePod(key.bodyModes[modeIndex]);
     }
 
+    // Version 2 retains the independent tonal model for every microphone slot,
+    // not just the blended/primary key profile.
+    for (size_t micIndex = 0; micIndex < kMaxMicSlots; ++micIndex) {
+        for (int keyIndex = 0; keyIndex < numKeys; ++keyIndex) {
+            const auto& key = profile.micKeys[micIndex]
+                [static_cast<size_t>(keyIndex)];
+            writePod(key.fundamentalHz);
+            writePod(key.inharmonicityB);
+            writePod(key.numStrings);
+            out.write(reinterpret_cast<const char*>(key.stringDetuneCents.data()),
+                      sizeof(float) * key.stringDetuneCents.size());
+            const uint32_t partialCount = static_cast<uint32_t>(
+                std::min(key.partials.size(), size_t(kMaxPartialsPerVoice)));
+            writePod(partialCount);
+            for (uint32_t partialIndex = 0; partialIndex < partialCount;
+                 ++partialIndex)
+                writePod(key.partials[partialIndex]);
+            writePod(key.decay);
+            writePod(key.residual);
+            writePod(key.hammer);
+            writePod(key.attackTime);
+            writePod(key.releaseTime);
+            writePod(key.keyOffNoiseGain);
+            writePod(key.confidence);
+            const uint32_t modeCount = static_cast<uint32_t>(
+                std::min(key.bodyModes.size(), static_cast<size_t>(kMaxModes)));
+            writePod(modeCount);
+            for (uint32_t modeIndex = 0; modeIndex < modeCount; ++modeIndex)
+                writePod(key.bodyModes[modeIndex]);
+        }
+    }
+
     const auto writeTakeSet = [&](const KeyVelocityTakes& takeSet) {
         const uint32_t takeCount = static_cast<uint32_t>(
             std::min(takeSet.takes.size(),
@@ -347,6 +379,42 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
             for (auto& mode : key.bodyModes) {
                 if (!readPod(mode))
                     return false;
+            }
+        }
+
+        for (auto& micKeys : profile.micKeys) {
+            for (auto& key : micKeys) {
+                if (!readPod(key.fundamentalHz) ||
+                    !readPod(key.inharmonicityB) ||
+                    !readPod(key.numStrings))
+                    return false;
+                in.read(reinterpret_cast<char*>(key.stringDetuneCents.data()),
+                        sizeof(float) * key.stringDetuneCents.size());
+                uint32_t partialCount = 0;
+                if (!in.good() || !readPod(partialCount) ||
+                    partialCount > kMaxPartialsPerVoice)
+                    return false;
+                key.partials.resize(partialCount);
+                for (auto& partial : key.partials) {
+                    if (!readPod(partial))
+                        return false;
+                }
+                if (!readPod(key.decay) ||
+                    !readPod(key.residual) ||
+                    !readPod(key.hammer) ||
+                    !readPod(key.attackTime) ||
+                    !readPod(key.releaseTime) ||
+                    !readPod(key.keyOffNoiseGain) ||
+                    !readPod(key.confidence))
+                    return false;
+                uint32_t modeCount = 0;
+                if (!readPod(modeCount) || modeCount > kMaxModes)
+                    return false;
+                key.bodyModes.resize(modeCount);
+                for (auto& mode : key.bodyModes) {
+                    if (!readPod(mode))
+                        return false;
+                }
             }
         }
 
