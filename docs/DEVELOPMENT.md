@@ -24,10 +24,10 @@
 - Preserve SFZ `lovel`/`hivel` bounds as exact mappings; filename dynamics and velocity tags remain flagged as inferred hints.
 - Store take index, Round Robin index, group, microphone slot, source file, and take-local synthesis parameters.
 - Keep note-release, hammer/action, damper, sustain-pedal, soft-pedal, staccato, harmonic, and mechanical-noise events as separate profile records.
-- Separate note onset delay from attack rise time and estimate eight frequency-band decay slopes.
+- Separate note onset delay from attack rise time, estimate eight frequency-band decay slopes, and detect non-harmonic modal peaks with local Q and decay estimates.
 - Serialize take, event, per-microphone, noise, and soundboard data in profile format v2 while retaining v1 profile loading.
 
-The take/event model is now committed on `feature/velocity-take-event-profiles`. The legacy per-key profile remains the playback compatibility layer. WAV and AIFF now retain front-left/front-right samples for per-key stereo position and width measurements; stereo extraction from FLAC and Media Foundation fallback remains pending. Event sample tags do not replace raw MIDI controller capture.
+The take/event model is now committed on `feature/velocity-take-event-profiles`. The legacy per-key profile remains the playback compatibility layer. WAV and AIFF now retain front-left/front-right samples for per-key stereo position and width measurements; stereo extraction from FLAC and Media Foundation fallback remains pending. Resonance estimates are not impulse-response calibrated. Unmapped velocity centers remain zero (unmeasured), with a 1–127 fallback analysis interval. Event sample tags do not replace raw MIDI controller capture.
 
 ## Next development milestones
 
