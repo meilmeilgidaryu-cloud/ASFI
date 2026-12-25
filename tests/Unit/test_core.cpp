@@ -240,7 +240,7 @@ int main() {
     }
     if (mediaFoundationAvailable) {
         const auto invalidCompressedPath =
-            wavTestDir / "invalid-media-source.mp3";
+            wavTestDir / "invalid-media-source.unsupported";
         {
             std::ofstream out(invalidCompressedPath, std::ios::binary);
             out.write("not an audio stream", 19);
