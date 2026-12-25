@@ -131,7 +131,7 @@ public:
     }
 
     void setPitchBend(float semitones) noexcept {
-        pitchBendRatio_ = centsToRatio(clamp(semitones, -24.0f, 24.0f) * 100.0f);
+        pitchBendRatio_ = centsToRatio(clamp(semitones, -2.0f, 2.0f) * 100.0f);
         if (!isActive()) return;
 
         soa_.setFrequencyRatio(pitchBendRatio_);
