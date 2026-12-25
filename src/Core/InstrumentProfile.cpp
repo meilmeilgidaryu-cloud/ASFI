@@ -278,12 +278,6 @@ bool saveInstrumentProfile(const InstrumentProfile& profile,
         writePod(modeCount);
         for (uint32_t i = 0; i < modeCount; ++i)
             writePod(key.bodyModes[i]);
-        writePod(key.attackDelaySeconds);
-        writePod(key.stereoPosition);
-        writePod(key.stereoWidth);
-        writePod(key.hasStereoMeasurement);
-        out.write(reinterpret_cast<const char*>(key.frequencyBandDecayRates.data()),
-                  sizeof(float) * key.frequencyBandDecayRates.size());
         return out.good();
     };
     for (const auto& event : profile.sampleEventTakes) {
@@ -311,6 +305,11 @@ bool saveInstrumentProfile(const InstrumentProfile& profile,
             return false;
         writePod(event.audioFeatures);
         writePod(event.hasAudioFeatures);
+        writePod(event.stereoPan);
+        writePod(event.stereoWidth);
+        writePod(event.interChannelDelayMs);
+        writePod(event.channelCorrelation);
+        writePod(event.hasStereoFeatures);
         writePod(event.hasTonalFeatures);
         if (event.hasTonalFeatures && !writeEventTonalKey(event.tonalFeatures))
             return false;
@@ -678,13 +677,6 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
             for (auto& mode : key.bodyModes)
                 if (!readPod(mode))
                     return false;
-            if (!readPod(key.attackDelaySeconds) ||
-                !readPod(key.stereoPosition) ||
-                !readPod(key.stereoWidth) ||
-                !readPod(key.hasStereoMeasurement))
-                return false;
-            in.read(reinterpret_cast<char*>(key.frequencyBandDecayRates.data()),
-                    sizeof(float) * key.frequencyBandDecayRates.size());
             return in.good();
         };
         for (auto& event : profile.sampleEventTakes) {
@@ -706,6 +698,11 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
                 !readString(event.sourcePath) ||
                 !readPod(event.audioFeatures) ||
                 !readPod(event.hasAudioFeatures) ||
+                !readPod(event.stereoPan) ||
+                !readPod(event.stereoWidth) ||
+                !readPod(event.interChannelDelayMs) ||
+                !readPod(event.channelCorrelation) ||
+                !readPod(event.hasStereoFeatures) ||
                 !readPod(event.hasTonalFeatures))
                 return false;
             if (event.midiNote < -1 || event.midiNote > 127 ||
