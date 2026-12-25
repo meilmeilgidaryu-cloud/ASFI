@@ -254,6 +254,7 @@ private:
 
         const float secondsPerFrame =
             static_cast<float>(hopSize) / std::max(sampleRate, 1.0f);
+        const float safeInharmonicity = clamp(inharmonicityB, 0.0f, 0.01f);
         const float minimumFrequency = std::max(25.0f, expectedF0 * 0.15f);
         const float maximumFrequency = std::min(6000.0f, sampleRate * 0.4f);
 
@@ -270,7 +271,7 @@ private:
             bool nearStringPartial = false;
             for (int partial = 1; partial <= 96; ++partial) {
                 const float partialRatio = inharmonicPartialFreq(
-                    1.0f, inharmonicityB, partial);
+                    1.0f, safeInharmonicity, partial);
                 const float partialFrequency = expectedF0 * partialRatio;
                 if (partialFrequency > frequency * 1.08f)
                     break;
