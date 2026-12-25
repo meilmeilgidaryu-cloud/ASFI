@@ -78,22 +78,41 @@ public:
         settings.bufferSize = 256;
         if (!audio_.initialize(settings, cb)) return false;
 
+        // WinMM invokes these callbacks on its own thread. Keep that thread
+        // away from the DSP graph: it only writes compact events to the SPSC
+        // queue, which the audio callback drains at the start of each block.
         midi_.setNoteOnCallback([this](const NoteOnEvent& e) {
-            /* RT-safe via queue preferred */ voiceManager_.noteOn(e);
-            gui_.noteOnVisual(e.midiNote, e.velocity);
+            RtMessage msg;
+            msg.type = RtMessageType::NoteOn;
+            msg.note = e.midiNote;
+            msg.value = e.velocity;
+            pushMidi(msg);
         });
         midi_.setNoteOffCallback([this](const NoteOffEvent& e) {
-            voiceManager_.noteOff(e);
-            gui_.noteOffVisual(e.midiNote);
+            RtMessage msg;
+            msg.type = RtMessageType::NoteOff;
+            msg.note = e.midiNote;
+            msg.value = e.releaseVelocity;
+            pushMidi(msg);
         });
         midi_.setCcCallback([this](int cc, float v) {
-            if (cc == 64) voiceManager_.setSustainPedal(v);
+            RtMessage msg;
+            if (cc == 64) {
+                msg.type = RtMessageType::Sustain;
+                msg.value = v;
+                pushMidi(msg);
+            } else if (cc == 120 || cc == 123) {
+                msg.type = RtMessageType::AllNotesOff;
+                pushMidi(msg);
+            }
         });
 
         auto mdevs = midi_.enumerateDevices();
         if (!mdevs.empty()) {
-            midi_.open(mdevs[0].id);
-            gui_.midiDeviceName = mdevs[0].name;
+            const bool midiOpened = midi_.open(mdevs[0].id);
+            gui_.midiDeviceName = midiOpened
+                ? mdevs[0].name
+                : (mdevs[0].name + " (unavailable)");
         }
         auto adevs = audio_.enumerateDevices();
         if (!adevs.empty()) gui_.audioDeviceName = adevs[0].name;
@@ -111,12 +130,18 @@ public:
         if (createGui) {
             if (window_.create("SampleFreeSynth", 760, 780, &gui_)) {
                 window_.setNoteOnCallback([this](int note, float vel) {
-                    NoteOnEvent ev; ev.midiNote = note; ev.velocity = vel;
-                    /* RT-safe via queue preferred */ voiceManager_.noteOn(ev);
+                    RtMessage msg;
+                    msg.type = RtMessageType::NoteOn;
+                    msg.note = note;
+                    msg.value = vel;
+                    pushUiMessage(msg);
                 });
                 window_.setNoteOffCallback([this](int note) {
-                    NoteOffEvent ev; ev.midiNote = note;
-                    voiceManager_.noteOff(ev);
+                    RtMessage msg;
+                    msg.type = RtMessageType::NoteOff;
+                    msg.note = note;
+                    msg.value = 0.5f;
+                    pushUiMessage(msg);
                 });
                 window_.setMeasureCallback([this](const std::string& path) {
                     startMeasurementAsync(path);
@@ -197,37 +222,50 @@ private:
 
     InstrumentProfile profile_;
 
-    void drainMidiQueue() {
-        RtMessage msg;
-        while (midiQueue_.tryPop(msg)) {
-            switch (msg.type) {
-            case RtMessageType::NoteOn:
-                /* RT-safe via queue preferred */ voiceManager_.noteOn({msg.note, msg.value, 0.0f, 0});
-                break;
-            case RtMessageType::NoteOff:
-                voiceManager_.noteOff({msg.note, msg.value, 0});
-                break;
-            case RtMessageType::Sustain:
-                voiceManager_.setSustainPedal(msg.value);
-                break;
-            case RtMessageType::AllNotesOff:
-                voiceManager_.allNotesOff();
-                break;
-            case RtMessageType::Param:
-                if (msg.paramId == 0) voiceManager_.setMasterGain(msg.value);
-                else if (msg.paramId == 1) voiceManager_.setBrightness(msg.value);
-                break;
-            default: break;
-            }
+    void applyRtMessage_(const RtMessage& msg) {
+        switch (msg.type) {
+        case RtMessageType::NoteOn:
+            voiceManager_.noteOn({msg.note, msg.value, 0.0f, 0});
+            gui_.noteOnVisual(msg.note, msg.value);
+            break;
+        case RtMessageType::NoteOff:
+            voiceManager_.noteOff({msg.note, msg.value, 0});
+            gui_.noteOffVisual(msg.note);
+            break;
+        case RtMessageType::Sustain:
+            voiceManager_.setSustainPedal(msg.value);
+            break;
+        case RtMessageType::AllNotesOff:
+            voiceManager_.allNotesOff();
+            break;
+        case RtMessageType::Param:
+            if (msg.paramId == 0) voiceManager_.setMasterGain(msg.value);
+            else if (msg.paramId == 1) voiceManager_.setBrightness(msg.value);
+            break;
+        default:
+            break;
         }
     }
 
-    bool pushMidi(const RtMessage& m) noexcept {
-        return midiQueue_.tryPush(m);
+    void drainMidiQueue() {
+        RtMessage msg;
+        while (midiQueue_.tryPop(msg))
+            applyRtMessage_(msg);
+        while (uiQueue_.tryPop(msg))
+            applyRtMessage_(msg);
+    }
+
+    bool pushMidi(const RtMessage& msg) noexcept {
+        return midiQueue_.tryPush(msg);
+    }
+
+    bool pushUiMessage(const RtMessage& msg) noexcept {
+        return uiQueue_.tryPush(msg);
     }
 
     VoiceManager voiceManager_;
     MidiSpscQueue midiQueue_;
+    MidiSpscQueue uiQueue_;
     WasapiDevice audio_;
     MidiHandler midi_;
     FDNReverb reverb_;
