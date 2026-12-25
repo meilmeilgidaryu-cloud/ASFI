@@ -49,8 +49,14 @@ public:
         char wave[4]{};
         uint32_t riffSize = 0;
         input.read(riff, sizeof(riff));
-        if (!input || std::memcmp(riff, "RIFF", 4) != 0) {
-            wav.error = "Not a little-endian RIFF file";
+        if (!input) {
+            wav.error = "Truncated container signature";
+            return wav;
+        }
+        if (std::memcmp(riff, "FORM", 4) == 0)
+            return loadAiff(path);
+        if (std::memcmp(riff, "RIFF", 4) != 0) {
+            wav.error = "Unsupported sample container (expected RIFF/WAVE or FORM/AIFF)";
             return wav;
         }
         if (!readU32(input, riffSize)) {
@@ -354,7 +360,7 @@ public:
         return wav;
     }
 
-    static std::vector<std::string> findWavFiles(
+    static std::vector<std::string> findAudioFiles(
         const std::string& directory) {
         std::vector<std::string> files;
         std::error_code error;
@@ -375,7 +381,8 @@ public:
                                extension.begin(), [](unsigned char ch) {
                                    return static_cast<char>(std::tolower(ch));
                                });
-                if (extension == ".wav") {
+                if (extension == ".wav" || extension == ".aiff" ||
+                    extension == ".aif") {
                     const auto path8 = it->path().u8string();
                     files.emplace_back(
                         reinterpret_cast<const char*>(path8.data()),
@@ -392,7 +399,334 @@ public:
         return files;
     }
 
+    // Backwards-compatible name for callers that previously scanned WAV-only
+    // libraries. The loader now returns all supported uncompressed audio files.
+    static std::vector<std::string> findWavFiles(
+        const std::string& directory) {
+        return findAudioFiles(directory);
+    }
+
 private:
+    static WavData loadAiff(const std::string& path) {
+        WavData audio;
+        std::ifstream input(std::filesystem::u8path(path), std::ios::binary);
+        if (!input) {
+            audio.error = "Cannot open AIFF file: " + path;
+            return audio;
+        }
+
+        input.seekg(0, std::ios::end);
+        const std::streamoff fileLength = input.tellg();
+        input.seekg(0, std::ios::beg);
+        if (fileLength < 12) {
+            audio.error = "Truncated FORM header";
+            return audio;
+        }
+
+        char form[4]{};
+        char type[4]{};
+        uint32_t formSize = 0;
+        input.read(form, 4);
+        if (!input || std::memcmp(form, "FORM", 4) != 0 ||
+            !readBEU32(input, formSize)) {
+            audio.error = "Invalid AIFF FORM header";
+            return audio;
+        }
+        input.read(type, 4);
+        if (!input || (std::memcmp(type, "AIFF", 4) != 0 &&
+                       std::memcmp(type, "AIFC", 4) != 0)) {
+            audio.error = "Unsupported FORM type (expected AIFF/AIFC)";
+            return audio;
+        }
+        const bool aifc = std::memcmp(type, "AIFC", 4) == 0;
+        const uint64_t formEndUnsigned = uint64_t{8} + formSize;
+        if (formEndUnsigned < 12 ||
+            formEndUnsigned > static_cast<uint64_t>(fileLength)) {
+            audio.error = "FORM size exceeds file bounds";
+            return audio;
+        }
+        const std::streamoff formEnd =
+            static_cast<std::streamoff>(formEndUnsigned);
+
+        uint16_t channels = 0;
+        uint32_t frames = 0;
+        uint16_t sampleBits = 0;
+        uint32_t compression = 0x4E4F4E45u; // "NONE": big-endian PCM.
+        bool haveComm = false;
+        bool haveSsnd = false;
+        std::streamoff samplePosition = -1;
+        uint32_t sampleDataBytes = 0;
+
+        while (input) {
+            const std::streamoff chunkHeaderPosition = input.tellg();
+            if (chunkHeaderPosition < 0 || formEnd - chunkHeaderPosition < 8)
+                break;
+
+            char chunkId[4]{};
+            uint32_t chunkSize = 0;
+            input.read(chunkId, 4);
+            if (!input || !readBEU32(input, chunkSize)) {
+                audio.error = "Truncated AIFF chunk header";
+                return audio;
+            }
+            const std::streamoff chunkDataPosition = input.tellg();
+            if (chunkDataPosition < 0 ||
+                static_cast<uint64_t>(chunkSize) >
+                    static_cast<uint64_t>(formEnd - chunkDataPosition)) {
+                audio.error = "AIFF chunk exceeds FORM bounds";
+                return audio;
+            }
+
+            if (std::memcmp(chunkId, "COMM", 4) == 0) {
+                if (chunkSize < (aifc ? 22u : 18u)) {
+                    audio.error = "Invalid AIFF COMM chunk";
+                    return audio;
+                }
+                std::array<uint8_t, 18> comm{};
+                input.read(reinterpret_cast<char*>(comm.data()),
+                           static_cast<std::streamsize>(comm.size()));
+                if (!input) {
+                    audio.error = "Truncated AIFF COMM chunk";
+                    return audio;
+                }
+                channels = readBEU16(comm.data());
+                frames = readBEU32(comm.data() + 2);
+                sampleBits = readBEU16(comm.data() + 6);
+                const double rate = extended80ToDouble(comm.data() + 8);
+                if (!std::isfinite(rate) || rate < 8000.0 ||
+                    rate > 384000.0 || std::floor(rate) != rate) {
+                    audio.error = "Invalid AIFF sample rate";
+                    return audio;
+                }
+                audio.sampleRate = static_cast<int>(rate);
+
+                if (aifc) {
+                    std::array<uint8_t, 4> compressionCode{};
+                    input.read(reinterpret_cast<char*>(compressionCode.data()), 4);
+                    if (!input) {
+                        audio.error = "Truncated AIFC compression code";
+                        return audio;
+                    }
+                    compression = readBEU32(compressionCode.data());
+                }
+                haveComm = true;
+            } else if (std::memcmp(chunkId, "SSND", 4) == 0) {
+                if (chunkSize < 8) {
+                    audio.error = "Invalid AIFF SSND chunk";
+                    return audio;
+                }
+                std::array<uint8_t, 8> soundHeader{};
+                input.read(reinterpret_cast<char*>(soundHeader.data()), 8);
+                if (!input) {
+                    audio.error = "Truncated AIFF SSND header";
+                    return audio;
+                }
+                const uint32_t offset = readBEU32(soundHeader.data());
+                if (offset > chunkSize - 8) {
+                    audio.error = "Invalid AIFF sound-data offset";
+                    return audio;
+                }
+                samplePosition = chunkDataPosition + 8 +
+                                 static_cast<std::streamoff>(offset);
+                sampleDataBytes = chunkSize - 8 - offset;
+                haveSsnd = true;
+            }
+
+            const uint64_t advance =
+                uint64_t{chunkSize} + (chunkSize & 1u);
+            const std::streamoff afterChunk = input.tellg();
+            if (afterChunk < 0) {
+                audio.error = "Invalid AIFF chunk position";
+                return audio;
+            }
+            const std::streamoff nextChunk =
+                chunkDataPosition + static_cast<std::streamoff>(advance);
+            if (nextChunk < afterChunk || nextChunk > formEnd) {
+                audio.error = "AIFF chunk padding exceeds FORM bounds";
+                return audio;
+            }
+            input.seekg(nextChunk, std::ios::beg);
+            if (!input) {
+                audio.error = "Unable to seek to next AIFF chunk";
+                return audio;
+            }
+        }
+
+        if (!haveComm || !haveSsnd || channels == 0 || channels > 32 ||
+            frames == 0 || sampleBits == 0 || (sampleBits % 8) != 0) {
+            audio.error = "Missing or invalid AIFF COMM/SSND metadata";
+            return audio;
+        }
+
+        const bool littleEndianPcm = compression == 0x736F7774u; // "sowt"
+        const bool bigEndianPcm = !aifc || compression == 0x4E4F4E45u ||
+                                  compression == 0x74776F73u; // NONE/twos
+        const bool float32 = compression == 0x666C3332u ||
+                             compression == 0x464C3332u; // fl32/FL32
+        const bool float64 = compression == 0x666C3634u ||
+                             compression == 0x464C3634u; // fl64/FL64
+        const bool pcm = bigEndianPcm || littleEndianPcm;
+        if (!pcm && !float32 && !float64) {
+            audio.error = "Unsupported AIFC compression type";
+            return audio;
+        }
+        if ((pcm && sampleBits != 8 && sampleBits != 16 &&
+             sampleBits != 24 && sampleBits != 32) ||
+            (float32 && sampleBits != 32) ||
+            (float64 && sampleBits != 64)) {
+            audio.error = "Unsupported AIFF sample bit depth";
+            return audio;
+        }
+
+        const size_t bytesPerSample = sampleBits / 8;
+        const size_t blockAlign =
+            static_cast<size_t>(channels) * bytesPerSample;
+        if (blockAlign == 0 ||
+            static_cast<uint64_t>(frames) >
+                std::numeric_limits<size_t>::max() / blockAlign ||
+            static_cast<size_t>(frames) * blockAlign > sampleDataBytes) {
+            audio.error = "AIFF sound data is shorter than the declared frame count";
+            return audio;
+        }
+
+        audio.numChannels = channels;
+        audio.bitsPerSample = sampleBits;
+        audio.numFrames = frames;
+        audio.samples.resize(frames);
+        input.clear();
+        input.seekg(samplePosition, std::ios::beg);
+        if (!input) {
+            audio.samples.clear();
+            audio.error = "Unable to seek to AIFF sample data";
+            return audio;
+        }
+
+        constexpr size_t kFramesPerRead = 4096;
+        const size_t bufferFrames = std::min<size_t>(frames, kFramesPerRead);
+        std::vector<uint8_t> raw(bufferFrames * blockAlign);
+        const double integerScale =
+            std::ldexp(1.0, static_cast<int>(sampleBits) - 1);
+        size_t frameOffset = 0;
+        while (frameOffset < frames) {
+            const size_t framesThisRead =
+                std::min(bufferFrames, static_cast<size_t>(frames) - frameOffset);
+            const size_t bytesThisRead = framesThisRead * blockAlign;
+            input.read(reinterpret_cast<char*>(raw.data()),
+                       static_cast<std::streamsize>(bytesThisRead));
+            if (input.gcount() != static_cast<std::streamsize>(bytesThisRead)) {
+                audio.samples.clear();
+                audio.numFrames = 0;
+                audio.error = "Truncated AIFF sample data";
+                return audio;
+            }
+
+            for (size_t frame = 0; frame < framesThisRead; ++frame) {
+                const uint8_t* frameData = raw.data() + frame * blockAlign;
+                double sum = 0.0;
+                for (size_t channel = 0; channel < channels; ++channel) {
+                    const uint8_t* source = frameData + channel * bytesPerSample;
+                    double sample = 0.0;
+                    if (float32 || float64) {
+                        uint64_t rawBits = 0;
+                        for (size_t byte = 0; byte < bytesPerSample; ++byte) {
+                            const size_t sourceByte = littleEndianPcm
+                                ? byte : bytesPerSample - 1 - byte;
+                            rawBits |= static_cast<uint64_t>(source[sourceByte])
+                                       << (byte * 8);
+                        }
+                        if (float32) {
+                            const uint32_t bits = static_cast<uint32_t>(rawBits);
+                            float value = 0.0f;
+                            std::memcpy(&value, &bits, sizeof(value));
+                            sample = std::isfinite(value) ? value : 0.0;
+                        } else {
+                            double value = 0.0;
+                            std::memcpy(&value, &rawBits, sizeof(value));
+                            sample = std::isfinite(value) ? value : 0.0;
+                        }
+                    } else if (sampleBits == 8) {
+                        const int8_t value = static_cast<int8_t>(source[0]);
+                        sample = static_cast<double>(value) / integerScale;
+                    } else {
+                        uint64_t rawBits = 0;
+                        for (size_t byte = 0; byte < bytesPerSample; ++byte) {
+                            const size_t sourceByte = littleEndianPcm
+                                ? byte : bytesPerSample - 1 - byte;
+                            rawBits |= static_cast<uint64_t>(source[sourceByte])
+                                       << (byte * 8);
+                        }
+                        int64_t signedValue = 0;
+                        if (sampleBits == 16) {
+                            const uint16_t value = static_cast<uint16_t>(rawBits);
+                            int16_t signed16 = 0;
+                            std::memcpy(&signed16, &value, sizeof(signed16));
+                            signedValue = signed16;
+                        } else if (sampleBits == 24) {
+                            uint32_t value = static_cast<uint32_t>(rawBits);
+                            if ((value & 0x800000u) != 0)
+                                value |= 0xFF000000u;
+                            int32_t signed24 = 0;
+                            std::memcpy(&signed24, &value, sizeof(signed24));
+                            signedValue = signed24;
+                        } else {
+                            const uint32_t value = static_cast<uint32_t>(rawBits);
+                            int32_t signed32 = 0;
+                            std::memcpy(&signed32, &value, sizeof(signed32));
+                            signedValue = signed32;
+                        }
+                        sample = static_cast<double>(signedValue) / integerScale;
+                    }
+                    sum += sample;
+                }
+                const float mono = static_cast<float>(
+                    sum / static_cast<double>(channels));
+                audio.samples[frameOffset + frame] =
+                    std::isfinite(mono) ? mono : 0.0f;
+            }
+            frameOffset += framesThisRead;
+        }
+
+        audio.valid = true;
+        return audio;
+    }
+
+    static bool readBEU32(std::istream& input, uint32_t& value) {
+        std::array<uint8_t, 4> bytes{};
+        input.read(reinterpret_cast<char*>(bytes.data()), 4);
+        if (!input) return false;
+        value = readBEU32(bytes.data());
+        return true;
+    }
+
+    static uint16_t readBEU16(const uint8_t* bytes) noexcept {
+        return static_cast<uint16_t>(
+            (static_cast<uint16_t>(bytes[0]) << 8) | bytes[1]);
+    }
+
+    static uint32_t readBEU32(const uint8_t* bytes) noexcept {
+        return (static_cast<uint32_t>(bytes[0]) << 24) |
+               (static_cast<uint32_t>(bytes[1]) << 16) |
+               (static_cast<uint32_t>(bytes[2]) << 8) |
+               static_cast<uint32_t>(bytes[3]);
+    }
+
+    static double extended80ToDouble(const uint8_t* bytes) noexcept {
+        const uint16_t signExponent = readBEU16(bytes);
+        const bool negative = (signExponent & 0x8000u) != 0;
+        const uint16_t exponent = signExponent & 0x7FFFu;
+        uint64_t mantissa = 0;
+        for (size_t byte = 0; byte < 8; ++byte)
+            mantissa = (mantissa << 8) | bytes[2 + byte];
+        if (exponent == 0 && mantissa == 0)
+            return 0.0;
+        if (exponent == 0x7FFFu)
+            return std::numeric_limits<double>::quiet_NaN();
+        const double value = std::ldexp(
+            static_cast<double>(mantissa),
+            static_cast<int>(exponent) - 16383 - 63);
+        return negative ? -value : value;
+    }
+
     static bool readU32(std::istream& input, uint32_t& value) {
         std::array<uint8_t, 4> bytes{};
         input.read(reinterpret_cast<char*>(bytes.data()), 4);
