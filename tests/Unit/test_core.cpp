@@ -5,6 +5,7 @@
 #include "MeasurementEngine/InharmonicityEstimator.hpp"
 #include "VoiceManager/VoiceManager.hpp"
 #include "MIDI/MidiHandler.hpp"
+#include "VST3/PluginProcessor.hpp"
 #include <iostream>
 #include <cmath>
 #include <cassert>
@@ -123,6 +124,36 @@ int main() {
     manager.allNotesOff();
     assert(manager.activeVoices() == 0);
 
-    std::cout << "All core and voice smoke tests passed.\n";
+    // Host-independent VST engine adapter: variable and oversized host blocks,
+    // mono downmix, parameter updates, note dispatch and serialized state.
+    PluginProcessor pluginEngine;
+    pluginEngine.prepare(44100.0, 1024);
+    pluginEngine.setParameter(PluginProcessor::kMasterVolume, 0.6f);
+    pluginEngine.setParameter(PluginProcessor::kBrightness, 0.7f);
+    pluginEngine.setParameter(PluginProcessor::kReverb, 0.2f);
+    pluginEngine.setParameter(PluginProcessor::kSympathetic, 0.4f);
+    assert(std::abs(pluginEngine.getParameter(PluginProcessor::kBrightness) - 0.7f) < 1e-6f);
+
+    std::array<float, 777> pluginMono{};
+    float* pluginMonoOutputs[] = {pluginMono.data()};
+    pluginEngine.handleNoteOn(60, 0.82f);
+    pluginEngine.process(pluginMonoOutputs, 1, static_cast<int>(pluginMono.size()));
+    bool pluginHasSignal = false;
+    for (float sample : pluginMono) {
+        assert(std::isfinite(sample));
+        pluginHasSignal = pluginHasSignal || std::abs(sample) > 1e-8f;
+    }
+    assert(pluginHasSignal);
+
+    std::vector<uint8_t> pluginState;
+    pluginEngine.getState(pluginState);
+    assert(pluginState.size() == sizeof(float) * 4);
+    PluginProcessor restoredEngine;
+    restoredEngine.setState(pluginState.data(), pluginState.size());
+    assert(std::abs(restoredEngine.getParameter(PluginProcessor::kMasterVolume) - 0.6f) < 1e-6f);
+    pluginEngine.handleNoteOff(60, 0.4f);
+    pluginEngine.reset();
+
+    std::cout << "All core, MIDI, voice and plug-in engine smoke tests passed.\n";
     return 0;
 }
