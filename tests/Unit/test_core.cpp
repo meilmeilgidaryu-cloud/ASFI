@@ -374,7 +374,8 @@ int main() {
     KeyProfile stereoFeatures;
     stereoWav.applyStereoFeatures(stereoFeatures);
     assert(stereoFeatures.hasStereoMeasurement);
-    assert(std::abs(stereoFeatures.stereoPosition) < 1e-5f);
+    // 16-bit PCM positive full scale is 32767 while negative full scale is 32768.
+    assert(std::abs(stereoFeatures.stereoPosition) < 5e-5f);
     assert(stereoFeatures.stereoWidth > 0.99f);
     const auto discoveredWavs = WavLoader::findWavFiles(wavTestDir.string());
     assert(discoveredWavs.size() == 1);
