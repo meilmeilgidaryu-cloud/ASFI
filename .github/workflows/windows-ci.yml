@@ -33,6 +33,16 @@ jobs:
       run: |
         ctest --preset windows-msvc-${{ matrix.config == 'Debug' && 'debug' || 'release' }} --build-config ${{ matrix.config }}
 
+    - name: Validate VST3 bundle
+      shell: pwsh
+      run: |
+        $bundle = Get-ChildItem -Path build -Directory -Filter "SampleFreeSynth.vst3" -Recurse | Select-Object -First 1
+        $validator = Get-ChildItem -Path build -File -Filter "validator.exe" -Recurse | Select-Object -First 1
+        if (-not $bundle) { throw "SampleFreeSynth.vst3 bundle was not created" }
+        if (-not $validator) { throw "Steinberg VST3 validator executable was not built" }
+        & $validator.FullName $bundle.FullName
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
     - name: Upload artifacts
       uses: actions/upload-artifact@v4
       with:
