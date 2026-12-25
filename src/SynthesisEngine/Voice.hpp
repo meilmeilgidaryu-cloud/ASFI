@@ -47,6 +47,7 @@ public:
                 float masterGain = 1.0f) {
         midiNote_ = ev.midiNote;
         velocity_ = clamp(ev.velocity, 0.0f, 1.0f);
+        updateStereoPan_();
         key_ = &key;
         masterGain_ = masterGain;
         baseFundamentalHz_ = key.fundamentalHz * centsToRatio(ev.detuneCents);
@@ -153,8 +154,8 @@ public:
 
     void process(float& left, float& right) noexcept {
         const float sample = renderOne_();
-        left = sample * 0.72f;
-        right = sample * 0.68f;
+        left = sample * panLeftGain_;
+        right = sample * panRightGain_;
     }
 
     // The current DSP blocks are stateful IIR/resonator processors, so each
@@ -164,8 +165,8 @@ public:
         if (!left || !right) return;
         for (size_t frame = 0; frame < nFrames; ++frame) {
             const float sample = renderOne_();
-            left[frame] = sample * 0.72f;
-            right[frame] = sample * 0.68f;
+            left[frame] = sample * panLeftGain_;
+            right[frame] = sample * panRightGain_;
         }
     }
 
@@ -173,11 +174,39 @@ public:
         masterGain_ = clamp(gain, 0.0f, 4.0f);
     }
 
+    void setResonanceScale(float scale) noexcept {
+        resonanceScale_ = clamp(scale, 0.0f, 3.0f);
+    }
+
+    void setHammerNoiseGain(float gain) noexcept {
+        mech_.setHammerGainScale(gain);
+    }
+
+    void setMechanicalNoiseGain(float gain) noexcept {
+        mechanicalNoiseGain_ = clamp(gain, 0.0f, 3.0f);
+    }
+
+    void setStereoWidth(float width) noexcept {
+        stereoWidth_ = clamp(width, 0.0f, 1.0f);
+        updateStereoPan_();
+    }
+
     void setUseParallelResidual(bool enabled) noexcept {
         useParallelResidual_ = enabled;
     }
 
 private:
+    void updateStereoPan_() noexcept {
+        // Piano perspective: low keys sit left, high keys right. Width=0 is
+        // mono-centred; width=1 spans the keyboard with equal-power panning.
+        const float normalized = clamp(
+            (static_cast<float>(midiNote_) - 64.0f) / 44.0f, -1.0f, 1.0f);
+        const float pan = normalized * stereoWidth_;
+        const float angle = (pan + 1.0f) * (kPi * 0.25f);
+        panLeftGain_ = std::cos(angle);
+        panRightGain_ = std::sin(angle);
+    }
+
     float renderOne_() noexcept {
         if (!isActive()) return 0.0f;
 
@@ -186,11 +215,11 @@ private:
             ? key_->residual.energy * velocity_ * 0.12f : 0.0f;
 
         float sample = soa_.process();
-        sample += modal_.process() * 0.35f;
-        sample += waveguide_.process() * 0.25f;
+        sample += modal_.process() * (0.35f * resonanceScale_);
+        sample += waveguide_.process() * (0.25f * resonanceScale_);
         if (residualScale > 0.0f)
             sample += noise_.process() * residualScale;
-        sample += mech_.process();
+        sample += mech_.process() * mechanicalNoiseGain_;
 
         if (useParallelResidual_) {
             const float shaped = residualBank_.processSum(sample);
@@ -245,6 +274,11 @@ private:
     float age_ = 0.0f;
     float releaseVel_ = 0.5f;
     float brightness_ = 0.5f;
+    float resonanceScale_ = 1.0f;
+    float mechanicalNoiseGain_ = 1.0f;
+    float stereoWidth_ = 0.75f;
+    float panLeftGain_ = 0.72f;
+    float panRightGain_ = 0.68f;
     VoiceState state_ = VoiceState::Idle;
 };
 
