@@ -95,33 +95,50 @@ public:
             while (!val.empty() && std::isspace(static_cast<unsigned char>(val.front()))) val.erase(val.begin());
 
             if (key == "sample") {
-                std::string path = val;
-                // relative path
-                if (path.find(':') == std::string::npos && path.size() > 0 && path[0] != '/' && path[0] != '\\') {
-                    path = base + "/" + path;
+                std::string sampleName = val;
+                if (sampleName.size() >= 2 &&
+                    ((sampleName.front() == '"' && sampleName.back() == '"') ||
+                     (sampleName.front() == '\'' && sampleName.back() == '\''))
+                    sampleName = sampleName.substr(1, sampleName.size() - 2);
+
+                for (char& ch : sampleName)
+                    if (ch == '\\') ch = '/';
+
+                // Forward slashes work on both Windows and POSIX and avoid
+                // turning a relative SFZ path into a filename on Linux.
+                if (sampleName.find(':') == std::string::npos &&
+                    !sampleName.empty() && sampleName.front() != '/') {
+                    sampleName = base + "/" + sampleName;
                 }
-                // normalize separators
-                for (char& c : path) if (c == '/') c = '\\';
-                cur.path = path;
+                cur.path = sampleName;
                 cur.rawName = val;
                 cur.valid = true;
             } else if (key == "key" || key == "pitch_keycenter" || key == "pitchkeycenter") {
-                int n = std::stoi(val);
-                if (n >= 0 && n <= 127) cur.midiNote = n;
+                int n = -1;
+                if (parseInteger(val, n) && n >= 0 && n <= 127)
+                    cur.midiNote = n;
             } else if (key == "lokey") {
-                int n = std::stoi(val);
-                if (cur.midiNote < 0) cur.midiNote = n;
+                int n = -1;
+                if (parseInteger(val, n) && cur.midiNote < 0 &&
+                    n >= 0 && n <= 127)
+                    cur.midiNote = n;
             } else if (key == "hikey") {
-                // keep center if set; otherwise use mid
+                // Keep an explicit key or pitch_keycenter when present.
             } else if (key == "lovel") {
-                cur.velocityMin = clamp(std::stoi(val) / 127.0f, 0.0f, 1.0f);
+                int n = 0;
+                if (parseInteger(val, n))
+                    cur.velocityMin = clamp(n / 127.0f, 0.0f, 1.0f);
             } else if (key == "hivel") {
-                cur.velocityMax = clamp(std::stoi(val) / 127.0f, 0.0f, 1.0f);
+                int n = 127;
+                if (parseInteger(val, n))
+                    cur.velocityMax = clamp(n / 127.0f, 0.0f, 1.0f);
             } else if (key == "seq_position" || key == "seq_length") {
-                // RR hint
-                try { cur.roundRobin = std::stoi(val); } catch (...) {}
+                // Round-robin hint.
+                int n = 0;
+                if (parseInteger(val, n)) cur.roundRobin = n;
             } else if (key == "group") {
-                try { cur.groupId = std::stoi(val); } catch (...) {}
+                int n = 0;
+                if (parseInteger(val, n)) cur.groupId = n;
             } else if (key == "trigger") {
                 if (val.find("release") != std::string::npos)
                     cur.articulation = KontaktArticulation::Release;
