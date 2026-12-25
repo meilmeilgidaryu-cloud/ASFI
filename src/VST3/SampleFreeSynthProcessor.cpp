@@ -272,7 +272,7 @@ Steinberg::tresult PLUGIN_API SampleFreeSynthProcessor::setState(
 Steinberg::tresult PLUGIN_API SampleFreeSynthProcessor::getState(
     Steinberg::IBStream* state) {
     if (!state) return Steinberg::kInvalidArgument;
-    Steinberg::IBStreamer streamer(state, Steinberg::kLittleEndian);
+    Steinberg::IBStreamer streamer(state, kLittleEndian);
     for (int index = 0; index < PluginProcessor::kNumParams; ++index) {
         if (!streamer.writeFloat(engine_.getParameter(index)))
             return Steinberg::kResultFalse;
