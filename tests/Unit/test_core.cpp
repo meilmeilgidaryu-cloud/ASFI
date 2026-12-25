@@ -559,6 +559,7 @@ int main() {
     for (const char* filename : {
              "C4_vel64_RR1_Neumann_Close_dist25cm_az_45deg_el_-10deg.wav",
              "C4_vel96_RR2_Neumann_Close_dist25cm.wav",
+             "C4_v80_RR5_Neumann_Close_dist25cm.wav",
              "C4_velocity20-100_RR3_group7_DPA_Room_cardioid.wav",
              "key_press.wav",
              "key_release.wav",
@@ -572,7 +573,7 @@ int main() {
         assert(out.good());
     }
     const auto namedTakes = KontaktMapper::scanLibrary(namedTakeDir.string());
-    assert(namedTakes.size() == 10);
+    assert(namedTakes.size() == 11);
     for (const auto& take : namedTakes)
         assert(take.midiNote == 60);
     const auto exactVelocityTake = std::find_if(
@@ -600,6 +601,15 @@ int main() {
     assert(rangeTake->micType == "dpa");
     assert(rangeTake->micPositionName == "Room");
     assert(exactVelocityTake->takeId != rangeTake->takeId);
+    const auto compactVelocityTake = std::find_if(
+        namedTakes.begin(), namedTakes.end(),
+        [](const KontaktSampleRef& take) {
+            return take.midiVelocityMin == 80 && take.midiVelocityMax == 80;
+        });
+    assert(compactVelocityTake != namedTakes.end());
+    assert(compactVelocityTake->velocityRangeKnown);
+    assert(compactVelocityTake->roundRobin == 5);
+    assert(compactVelocityTake->takeId != exactVelocityTake->takeId);
 
     const auto findEvent = [&](KontaktArticulation articulation) {
         return std::find_if(namedTakes.begin(), namedTakes.end(),
