@@ -448,8 +448,8 @@ int main() {
     parallelConfig.useParallelReduce = false;
     ParallelVoiceRenderer parallelRenderer(parallelConfig);
     const std::array<size_t, 5> renderIndices{0, 1, 2, 3, 4};
-    std::array<float, 64> parallelLeft{};
-    std::array<float, 64> parallelRight{};
+    alignas(32) std::array<float, 64> parallelLeft{};
+    alignas(32) std::array<float, 64> parallelRight{};
     parallelRenderer.render(
         renderIndices.data(), renderIndices.size(),
         parallelLeft.data(), parallelRight.data(), parallelLeft.size(),
