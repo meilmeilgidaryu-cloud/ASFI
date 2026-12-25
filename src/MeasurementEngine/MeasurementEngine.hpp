@@ -60,6 +60,7 @@ public:
         key.residual = result.residual;
         key.attackTime = result.attackTime;
         key.attackDelaySeconds = result.onsetDelaySeconds;
+        key.frequencyBandDecayRates = result.frequencyBandDecayRates;
         key.confidence = result.confidence;
         key.releaseTime = 0.08f + 0.05f * (1.0f - static_cast<float>(midiNote - 21) / 87.0f);
         key.keyOffNoiseGain = 0.03f + 0.02f * result.percussiveEnergy;
@@ -287,6 +288,33 @@ public:
             event.sourcePath = sample.path;
             event.audioFeatures = learnNoiseFromSamples(
                 std::vector<KontaktSampleRef>{sample});
+            if (sample.midiNote >= 21 && sample.midiNote <= 108) {
+                const WavData eventAudio = WavLoader::load(sample.path);
+                if (eventAudio.valid && eventAudio.samples.size() >= 1024) {
+                    const auto analysis = AnalysisPipeline::analyze(
+                        eventAudio.samples.data(), eventAudio.samples.size(),
+                        static_cast<float>(eventAudio.sampleRate),
+                        midiNoteToHz(sample.midiNote));
+                    if (analysis.confidence > 0.05f &&
+                        !analysis.partials.empty()) {
+                        event.hasTonalFeatures = true;
+                        auto& tonal = event.tonalFeatures;
+                        tonal.fundamentalHz = analysis.fundamentalHz;
+                        tonal.inharmonicityB = analysis.inharmonicityB;
+                        tonal.partials = analysis.partials;
+                        tonal.decay = analysis.decay;
+                        tonal.residual = analysis.residual;
+                        tonal.attackTime = analysis.attackTime;
+                        tonal.attackDelaySeconds = analysis.onsetDelaySeconds;
+                        tonal.frequencyBandDecayRates =
+                            analysis.frequencyBandDecayRates;
+                        tonal.confidence = analysis.confidence;
+                        if (sample.midiNote < 30) tonal.numStrings = 1;
+                        else if (sample.midiNote < 50) tonal.numStrings = 2;
+                        else tonal.numStrings = 3;
+                    }
+                }
+            }
             p.eventProfiles.push_back(std::move(event));
         }
         if (!p.eventProfiles.empty()) {
