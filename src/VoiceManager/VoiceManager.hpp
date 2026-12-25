@@ -504,8 +504,10 @@ private:
         if (!profile_ || !voices_ || !voiceKeys_)
             return;
         for (size_t voice = 0; voice < maxVoices_; ++voice) {
-            if (voices_[voice].isActive())
+            if (voices_[voice].isActive()) {
                 blendedKeyInto_(voices_[voice].midiNote(), voiceKeys_[voice]);
+                voices_[voice].refreshEnvelopeCoefficients();
+            }
         }
     }
 
