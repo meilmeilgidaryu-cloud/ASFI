@@ -159,7 +159,14 @@ public:
                 : (mdevs[0].name + " (unavailable)");
         }
         auto adevs = audio_.enumerateDevices();
-        if (!adevs.empty()) gui_.audioDeviceName = adevs[0].name;
+        if (audio_.isHardwareActive()) {
+            gui_.audioDeviceName = adevs.empty()
+                ? "WASAPI output active"
+                : adevs[0].name;
+        } else {
+            gui_.audioDeviceName = "Offline render (no active WASAPI output)";
+            gui_.statusText = "Initialized – no active audio output device";
+        }
 
         measurement_.setProgressCallback(
             [this](float progress, const std::string& status, int keys) {
