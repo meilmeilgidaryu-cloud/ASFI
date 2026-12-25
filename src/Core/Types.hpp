@@ -151,8 +151,8 @@ struct PedalModel {
 // (inclusive, 1..127); representativeVelocity is the layer's measured center.
 struct VelocityTakeProfile {
     int midiVelocity = 64;
-    int velocityMin = 1;
-    int velocityMax = 127;
+    int midiVelocityMin = 1;
+    int midiVelocityMax = 127;
     int roundRobinIndex = 0;
     int groupId = 0;
     std::string takeId;
@@ -269,12 +269,6 @@ struct KeyProfile {
     float keyOffNoiseGain = 0.05f;
     float confidence = 1.0f;
 
-    const std::vector<uint16_t>& takesForVelocity(int midiVelocity) const noexcept {
-        static const std::vector<uint16_t> empty;
-        if (midiVelocity < 1 || midiVelocity > 127)
-            return empty;
-        return velocityTakeMap[static_cast<size_t>(midiVelocity - 1)];
-    }
 };
 
 // One tonal profile per microphone slot
