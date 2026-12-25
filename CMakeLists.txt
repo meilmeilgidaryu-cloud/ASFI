@@ -89,7 +89,7 @@ if(SFS_BUILD_STANDALONE)
     target_link_libraries(SampleFreeSynth_Standalone
         PRIVATE sfs_audio sfs_voice sfs_synthesis sfs_measurement sfs_dsp sfs_core sfs_gui)
     if(WIN32)
-        target_link_libraries(SampleFreeSynth_Standalone PRIVATE user32 gdi32)
+        target_link_libraries(SampleFreeSynth_Standalone PRIVATE user32 gdi32 shell32 ole32)
     endif()
 endif()
 
