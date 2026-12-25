@@ -374,11 +374,13 @@ public:
                     if (j.velocityMax < j.velocityMin)
                         std::swap(j.velocityMin, j.velocityMax);
                     j.measuredVelocity = ref.hasVelocityMapping
-                        ? toMidiVelocity(j.velocityCenter) : 64;
-                    j.measuredVelocity = static_cast<uint8_t>(std::clamp(
-                        static_cast<int>(j.measuredVelocity),
-                        static_cast<int>(j.velocityMin),
-                        static_cast<int>(j.velocityMax)));
+                        ? toMidiVelocity(j.velocityCenter) : 0;
+                    if (ref.hasVelocityMapping) {
+                        j.measuredVelocity = static_cast<uint8_t>(std::clamp(
+                            static_cast<int>(j.measuredVelocity),
+                            static_cast<int>(j.velocityMin),
+                            static_cast<int>(j.velocityMax)));
+                    }
                     j.hasExplicitVelocityMapping = ref.hasExplicitVelocityMapping;
                     j.hasVelocityHint = ref.hasVelocityMapping &&
                                         !ref.hasExplicitVelocityMapping;
