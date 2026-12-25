@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 
 namespace sfs::vst3 {
 namespace {
@@ -45,16 +46,25 @@ Steinberg::tresult PLUGIN_API SampleFreeSynthProcessor::terminate() {
 
 Steinberg::tresult PLUGIN_API SampleFreeSynthProcessor::setActive(
     Steinberg::TBool state) {
-    return AudioEffect::setActive(state);
+    const auto result = AudioEffect::setActive(state);
+    if (result == Steinberg::kResultOk && !state)
+        engine_.reset();
+    return result;
 }
 
 Steinberg::tresult PLUGIN_API SampleFreeSynthProcessor::setupProcessing(
     Steinberg::Vst::ProcessSetup& setup) {
-    if (setup.sampleRate <= 0.0 || setup.maxSamplesPerBlock <= 0)
+    if (!std::isfinite(setup.sampleRate) || setup.sampleRate < 8000.0 ||
+        setup.sampleRate > 384000.0 || setup.maxSamplesPerBlock <= 0)
         return Steinberg::kInvalidArgument;
 
+    const auto result = AudioEffect::setupProcessing(setup);
+    if (result != Steinberg::kResultOk)
+        return result;
+
     engine_.prepare(setup.sampleRate, setup.maxSamplesPerBlock);
-    return AudioEffect::setupProcessing(setup);
+    return engine_.isPrepared()
+        ? Steinberg::kResultOk : Steinberg::kInvalidArgument;
 }
 
 Steinberg::tresult PLUGIN_API SampleFreeSynthProcessor::canProcessSampleSize(
@@ -187,29 +197,33 @@ Steinberg::tresult PLUGIN_API SampleFreeSynthProcessor::process(
             cursor.pointIndex = 0;
             advanceParameter(cursor);
             if (cursor.valid)
-                cursor.sampleOffset = std::min(cursor.sampleOffset, data.numSamples);
+                cursor.sampleOffset = std::clamp<Steinberg::int32>(
+                    cursor.sampleOffset, 0, data.numSamples);
         }
     }
 
     const int32 eventCount = data.inputEvents
         ? data.inputEvents->getEventCount() : 0;
     int32 eventIndex = 0;
+    int32 currentOffset = 0;
     Event nextEvent{};
     bool hasEvent = false;
     auto loadNextEvent = [&]() {
         hasEvent = false;
         while (data.inputEvents && eventIndex < eventCount) {
             if (data.inputEvents->getEvent(eventIndex++, nextEvent) == kResultOk) {
-                nextEvent.sampleOffset = std::clamp<int32>(
+                const int32 requestedOffset = std::clamp<int32>(
                     nextEvent.sampleOffset, 0, data.numSamples);
+                // Hosts normally order MIDI events by sample position. Be
+                // defensive with malformed lists: never rewind the render
+                // cursor or render an audio range twice.
+                nextEvent.sampleOffset = std::max(currentOffset, requestedOffset);
                 hasEvent = true;
                 break;
             }
         }
     };
     loadNextEvent();
-
-    int32 currentOffset = 0;
     for (;;) {
         int32 nextOffset = data.numSamples;
         if (hasEvent)
@@ -235,8 +249,13 @@ Steinberg::tresult PLUGIN_API SampleFreeSynthProcessor::process(
                 engine_.setParameter(engineIndex,
                                      static_cast<float>(cursor.value));
                 advanceParameter(cursor);
-                if (cursor.valid)
-                    cursor.sampleOffset = std::min(cursor.sampleOffset, data.numSamples);
+                if (cursor.valid) {
+                    const int32 requestedOffset = std::clamp<Steinberg::int32>(
+                        cursor.sampleOffset, 0, data.numSamples);
+                    // Out-of-order points are applied at the current cursor
+                    // rather than moving backwards and re-rendering samples.
+                    cursor.sampleOffset = std::max(currentOffset, requestedOffset);
+                }
                 consumedAnything = true;
             }
         }
