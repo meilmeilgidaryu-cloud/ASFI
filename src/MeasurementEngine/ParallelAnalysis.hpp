@@ -26,6 +26,9 @@ struct ParallelNoteJob {
     int groupId = 0;
     bool velocityRangeKnown = false;
     float explicitMicDelayMs = 0.0f;
+    float micAzimuthDegrees = 0.0f;
+    float micElevationDegrees = 0.0f;
+    bool micDirectionMeasured = false;
     std::string takeId;
     std::string micName;
 };
@@ -105,6 +108,9 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
                             take.samplePath = jobs[i].path;
                             take.micName = jobs[i].micName;
                             take.micSlot = static_cast<int>(jobs[i].mic);
+                            take.micAzimuthDegrees = jobs[i].micAzimuthDegrees;
+                            take.micElevationDegrees = jobs[i].micElevationDegrees;
+                            take.micDirectionMeasured = jobs[i].micDirectionMeasured;
                             take.velocityRangeKnown = jobs[i].velocityRangeKnown;
                             take.fundamentalHz = analysis.fundamentalHz;
                             take.inharmonicityB = analysis.inharmonicityB;
