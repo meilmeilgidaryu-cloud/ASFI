@@ -267,7 +267,17 @@ WavData loadMediaFoundationAudio(const std::string& path) {
             }
 
             try {
-                audio.samples.reserve(audio.samples.size() + frames);
+                const size_t required = audio.samples.size() + frames;
+                if (required > audio.samples.capacity()) {
+                    const size_t maximum = audio.samples.max_size();
+                    size_t grown = audio.samples.capacity();
+                    if (grown == 0)
+                        grown = 4096;
+                    else if (grown <= maximum / 2)
+                        grown *= 2;
+                    const size_t targetCapacity = std::max(required, grown);
+                    audio.samples.reserve(targetCapacity);
+                }
                 for (size_t frame = 0; frame < frames; ++frame) {
                     double sum = 0.0;
                     double weightSum = 0.0;
