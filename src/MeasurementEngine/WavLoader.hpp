@@ -19,13 +19,46 @@
 namespace sfs {
 
 struct WavData {
-    std::vector<float> samples; // Mono float samples.
+    std::vector<float> samples; // Mono fold-down used by spectral analysis.
+    std::vector<float> leftSamples;
+    std::vector<float> rightSamples;
+    bool hasStereoChannels = false;
     int sampleRate = 44100;
     int numChannels = 1;
     int bitsPerSample = 16;
     size_t numFrames = 0;
     bool valid = false;
     std::string error;
+
+    // Populate stereo metadata only when the decoder preserved front L/R.
+    void applyStereoFeatures(KeyProfile& key) const noexcept {
+        if (!hasStereoChannels || leftSamples.size() != samples.size() ||
+            rightSamples.size() != samples.size() || samples.empty())
+            return;
+        double leftEnergy = 0.0, rightEnergy = 0.0;
+        double midEnergy = 0.0, sideEnergy = 0.0;
+        for (size_t i = 0; i < samples.size(); ++i) {
+            const double left = leftSamples[i];
+            const double right = rightSamples[i];
+            const double mid = 0.5 * (left + right);
+            const double side = 0.5 * (right - left);
+            leftEnergy += left * left;
+            rightEnergy += right * right;
+            midEnergy += mid * mid;
+            sideEnergy += side * side;
+        }
+        const double totalEnergy = leftEnergy + rightEnergy;
+        if (!std::isfinite(totalEnergy) || totalEnergy < 1.0e-12)
+            return;
+        key.stereoPosition = static_cast<float>(
+            std::clamp((rightEnergy - leftEnergy) / totalEnergy, -1.0, 1.0));
+        const double stereoEnergy = midEnergy + sideEnergy;
+        key.stereoWidth = stereoEnergy > 1.0e-12
+            ? static_cast<float>(std::clamp(
+                std::sqrt(sideEnergy / stereoEnergy), 0.0, 1.0))
+            : 0.0f;
+        key.hasStereoMeasurement = true;
+    }
 };
 
 WavData loadFlacAudio(const std::string& path);
@@ -373,6 +406,17 @@ public:
         wav.numFrames = frames;
 
         wav.samples.resize(frames);
+        bool hasFrontLeftRight = channels >= 2;
+        if (channelMask != 0) {
+            hasFrontLeftRight =
+                (channelMask & (uint32_t{1} << 0)) != 0 &&
+                (channelMask & (uint32_t{1} << 1)) != 0;
+        }
+        if (hasFrontLeftRight) {
+            wav.leftSamples.resize(frames);
+            wav.rightSamples.resize(frames);
+            wav.hasStereoChannels = true;
+        }
         input.clear();
         input.seekg(dataPosition, std::ios::beg);
         if (!input) {
@@ -406,6 +450,8 @@ public:
                     raw.data() + frame * static_cast<size_t>(blockAlign);
                 double sum = 0.0;
                 double weightSum = 0.0;
+                double leftSample = 0.0;
+                double rightSample = 0.0;
 
                 for (size_t channel = 0; channel < channels; ++channel) {
                     const uint8_t* sampleData =
@@ -463,14 +509,12 @@ public:
                                  integerScale;
                     }
 
-                    double channelWeight = 1.0;
-                    if (channelMask != 0) {
-                        // WAVE extensible channel order follows the ascending
-                        // speaker-mask bits. Ignore LFE during tonal analysis
-                        // and attenuate center/surround channels before a
-                        // normalized mono fold-down.
+                    int speakerBit = -1;
+                    if (channelMask == 0) {
+                        if (channel == 0) leftSample = sample;
+                        else if (channel == 1) rightSample = sample;
+                    } else {
                         unsigned int ordinal = 0;
-                        int speakerBit = -1;
                         for (int bit = 0; bit < 32; ++bit) {
                             if ((channelMask & (uint32_t{1} << bit)) != 0) {
                                 if (ordinal == channel) {
@@ -480,6 +524,16 @@ public:
                                 ++ordinal;
                             }
                         }
+                        if (speakerBit == 0) leftSample = sample;
+                        else if (speakerBit == 1) rightSample = sample;
+                    }
+
+                    double channelWeight = 1.0;
+                    if (channelMask != 0) {
+                        // WAVE extensible channel order follows the ascending
+                        // speaker-mask bits. Ignore LFE during tonal analysis
+                        // and attenuate center/surround channels before a
+                        // normalized mono fold-down.
                         switch (speakerBit) {
                             case 3: channelWeight = 0.0; break; // LFE
                             case 2: case 4: case 5: case 6: case 7:
@@ -499,6 +553,14 @@ public:
                 const float output = static_cast<float>(mono);
                 wav.samples[frameOffset + frame] =
                     std::isfinite(output) ? output : 0.0f;
+                if (wav.hasStereoChannels) {
+                    const float left = static_cast<float>(leftSample);
+                    const float right = static_cast<float>(rightSample);
+                    wav.leftSamples[frameOffset + frame] =
+                        std::isfinite(left) ? left : 0.0f;
+                    wav.rightSamples[frameOffset + frame] =
+                        std::isfinite(right) ? right : 0.0f;
+                }
             }
 
             frameOffset += framesThisRead;
@@ -745,6 +807,11 @@ private:
         audio.bitsPerSample = sampleBits;
         audio.numFrames = frames;
         audio.samples.resize(frames);
+        if (channels >= 2) {
+            audio.leftSamples.resize(frames);
+            audio.rightSamples.resize(frames);
+            audio.hasStereoChannels = true;
+        }
         input.clear();
         input.seekg(samplePosition, std::ios::beg);
         if (!input) {
@@ -775,6 +842,8 @@ private:
             for (size_t frame = 0; frame < framesThisRead; ++frame) {
                 const uint8_t* frameData = raw.data() + frame * blockAlign;
                 double sum = 0.0;
+                double leftSample = 0.0;
+                double rightSample = 0.0;
                 for (size_t channel = 0; channel < channels; ++channel) {
                     const uint8_t* source = frameData + channel * bytesPerSample;
                     double sample = 0.0;
@@ -828,12 +897,22 @@ private:
                         }
                         sample = static_cast<double>(signedValue) / integerScale;
                     }
+                    if (channel == 0) leftSample = sample;
+                    else if (channel == 1) rightSample = sample;
                     sum += sample;
                 }
                 const float mono = static_cast<float>(
                     sum / static_cast<double>(channels));
                 audio.samples[frameOffset + frame] =
                     std::isfinite(mono) ? mono : 0.0f;
+                if (audio.hasStereoChannels) {
+                    const float left = static_cast<float>(leftSample);
+                    const float right = static_cast<float>(rightSample);
+                    audio.leftSamples[frameOffset + frame] =
+                        std::isfinite(left) ? left : 0.0f;
+                    audio.rightSamples[frameOffset + frame] =
+                        std::isfinite(right) ? right : 0.0f;
+                }
             }
             frameOffset += framesThisRead;
         }
