@@ -97,6 +97,7 @@ enum class RtMessageType : uint8_t {
     Sustain,
     AllNotesOff,
     Param,
+    PitchBend,
     ProfileReload
 };
 
