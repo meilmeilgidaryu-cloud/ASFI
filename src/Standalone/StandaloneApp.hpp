@@ -111,6 +111,7 @@ public:
             audioCpuLoad_.store(audio_.getCpuLoad(), std::memory_order_relaxed);
         };
 
+        audioSettings_.deviceId = "default";
         audioSettings_.sampleRate = 48000;
         audioSettings_.bufferSize = 256;
         audioFormatCallback_ = [this](int sampleRate, int /*bufferFrames*/) {
