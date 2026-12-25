@@ -19,7 +19,7 @@
 ## Next development milestones
 
 1. **Physical Windows hardware validation:** test the WASAPI stream on real endpoints, including device removal/recovery, sample formats, underruns, shutdown, latency, and selected-device switching.
-2. **MIDI behavior:** apply pitch bend to active voices, test multiple channels and controllers, handle input-device disconnects, and add hardware-independent raw-message decoder tests.
+2. **MIDI behavior:** verify pitch-bend range, multiple channels and controllers on real hardware, handle input-device disconnects, and add hardware-independent raw-message decoder tests.
 3. **Measurement correctness:** add WAV/AIFF test fixtures, parser/measurement edge cases, deterministic profile round-trips, and numerical reference tests.
 4. **Realtime safety:** audit allocations, locks, and unbounded operations in the audio callback. Current voice selection, mic blending, sympathetic-resonance updates, and parallel rendering still need a measured RT-safety pass.
 5. **Instrument UI and plugin host:** complete the standalone interaction layer and add a real VST3 processor/controller wrapper with host validation.
