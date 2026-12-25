@@ -596,7 +596,7 @@ int main() {
     for (const char* filename : namedTakeFiles) {
         reportTestStage((std::string("parse filename: ") + filename).c_str());
         const auto singleTake =
-            KontaktMapper::parsePath((namedTakeDir / filename).string());
+            KontaktMapper::parseSamplePath((namedTakeDir / filename).string());
         assert(singleTake.valid);
         reportTestStage("parsed filename successfully");
     }
