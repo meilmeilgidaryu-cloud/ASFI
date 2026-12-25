@@ -254,25 +254,110 @@ public:
                 "No usable WAV samples or SFZ regions were found in the selected library.");
         }
 
-        // Separate noise / release / pedal dedicated samples
+        // Separate dedicated event recordings from pitched sustain samples.
         std::vector<KontaktSampleRef> noiseRefs, releaseRefs, pedalRefs, hammerNoiseRefs;
-        for (const auto& s : allSamples) {
+        std::array<std::vector<KontaktSampleRef>, kNumAcousticEvents> eventRefs;
+        for (const auto& sample : allSamples) {
             if (cancellationRequested())
                 throw std::runtime_error("Measurement cancelled");
-            if (s.articulation == KontaktArticulation::Noise) {
-                std::string low = s.rawName;
-                for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-                if (low.find("hammer") != std::string::npos || low.find("knock") != std::string::npos)
-                    hammerNoiseRefs.push_back(s);
-                else if (low.find("pedal") != std::string::npos)
-                    pedalRefs.push_back(s);
-                else
-                    noiseRefs.push_back(s);
-            } else if (s.articulation == KontaktArticulation::Release)
-                releaseRefs.push_back(s);
-            else if (s.articulation == KontaktArticulation::Pedal ||
-                     s.articulation == KontaktArticulation::SoftPedal)
-                pedalRefs.push_back(s);
+            const size_t keyPress = static_cast<size_t>(AcousticEventKind::KeyPress);
+            const size_t keyRelease = static_cast<size_t>(AcousticEventKind::KeyRelease);
+            const size_t hammer = static_cast<size_t>(AcousticEventKind::Hammer);
+            const size_t action = static_cast<size_t>(AcousticEventKind::Action);
+            const size_t damper = static_cast<size_t>(AcousticEventKind::Damper);
+            const size_t pedalDown = static_cast<size_t>(AcousticEventKind::PedalDown);
+            const size_t pedalUp = static_cast<size_t>(AcousticEventKind::PedalUp);
+            const size_t mechanical = static_cast<size_t>(AcousticEventKind::Mechanical);
+            switch (sample.articulation) {
+                case KontaktArticulation::KeyPress:
+                    eventRefs[keyPress].push_back(sample);
+                    break;
+                case KontaktArticulation::KeyRelease:
+                case KontaktArticulation::Release:
+                    eventRefs[keyRelease].push_back(sample);
+                    releaseRefs.push_back(sample);
+                    break;
+                case KontaktArticulation::Hammer:
+                    eventRefs[hammer].push_back(sample);
+                    hammerNoiseRefs.push_back(sample);
+                    break;
+                case KontaktArticulation::Action:
+                    eventRefs[action].push_back(sample);
+                    break;
+                case KontaktArticulation::Damper:
+                    eventRefs[damper].push_back(sample);
+                    pedalRefs.push_back(sample);
+                    break;
+                case KontaktArticulation::PedalDown:
+                    eventRefs[pedalDown].push_back(sample);
+                    pedalRefs.push_back(sample);
+                    break;
+                case KontaktArticulation::PedalUp:
+                    eventRefs[pedalUp].push_back(sample);
+                    pedalRefs.push_back(sample);
+                    break;
+                case KontaktArticulation::Pedal:
+                case KontaktArticulation::SoftPedal:
+                    eventRefs[pedalDown].push_back(sample);
+                    pedalRefs.push_back(sample);
+                    break;
+                case KontaktArticulation::Noise: {
+                    std::string low = sample.rawName;
+                    for (char& c : low)
+                        c = static_cast<char>(std::tolower(
+                            static_cast<unsigned char>(c)));
+                    if (low.find("hammer") != std::string::npos ||
+                        low.find("knock") != std::string::npos) {
+                        hammerNoiseRefs.push_back(sample);
+                        eventRefs[hammer].push_back(sample);
+                    } else if (low.find("pedal") != std::string::npos ||
+                               low.find("damper") != std::string::npos) {
+                        pedalRefs.push_back(sample);
+                        eventRefs[mechanical].push_back(sample);
+                    } else {
+                        noiseRefs.push_back(sample);
+                        eventRefs[mechanical].push_back(sample);
+                    }
+                    break;
+                }
+                default:
+                    break;
+            }
+        }
+
+        for (size_t eventIndex = 0; eventIndex < kNumAcousticEvents;
+             ++eventIndex) {
+            p.eventProfiles[eventIndex] =
+                learnEventFromSamples(eventRefs[eventIndex]);
+        }
+
+        // Collect metadata declared by sample names/folders or SFZ opcodes.
+        std::map<std::string, MicrophoneProfile> microphoneDescriptors;
+        for (const auto& sample : allSamples) {
+            const bool hasMicEvidence =
+                sample.mic != KontaktMicPosition::Unknown ||
+                !sample.micName.empty() || !sample.micType.empty() ||
+                !sample.micPositionName.empty() ||
+                !sample.micOrientation.empty() ||
+                sample.micDistanceMeters > 0.0f;
+            if (!hasMicEvidence)
+                continue;
+            const MicSlot slot = kontaktMicToSlot(sample.mic);
+            const std::string identity = !sample.micName.empty()
+                ? sample.micName
+                : (!sample.micType.empty() ? sample.micType : micSlotName(slot));
+            auto& descriptor = microphoneDescriptors[identity];
+            descriptor.name = identity;
+            if (descriptor.microphoneType.empty())
+                descriptor.microphoneType = sample.micType;
+            if (descriptor.position.empty())
+                descriptor.position = !sample.micPositionName.empty()
+                    ? sample.micPositionName : micSlotName(slot);
+            if (descriptor.orientation.empty())
+                descriptor.orientation = sample.micOrientation;
+            if (descriptor.distanceMeters <= 0.0f &&
+                sample.micDistanceMeters > 0.0f)
+                descriptor.distanceMeters = sample.micDistanceMeters;
         }
 
         // Learn noise models
