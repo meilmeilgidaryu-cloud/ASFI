@@ -1,5 +1,13 @@
 cmake_minimum_required(VERSION 3.25)
 project(SampleFreeSynth VERSION 0.1.0 LANGUAGES CXX)
+
+# ASFI is a Windows-only instrument. Its standalone audio/MIDI backend is
+# implemented with WASAPI, Win32, and WinMM and is validated with MSVC.
+if(NOT WIN32)
+    message(FATAL_ERROR
+        "ASFI is Windows-only. Configure with Windows 10/11 x64 and Visual Studio 2022 (MSVC).")
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -95,7 +103,7 @@ if(SFS_BUILD_STANDALONE)
     endif()
 endif()
 
-message(STATUS "SampleFreeSynth ${PROJECT_VERSION} – WASAPI stream + Win32 GUI + Audio Measurement (WAV/AIFF/FLAC)")
+message(STATUS "ASFI ${PROJECT_VERSION} – Windows-only WASAPI + Win32 GUI + WinMM MIDI")
 
 
 # Optional AVX-512 (off by default — not all CI runners support it)

@@ -8,7 +8,7 @@
 - Add the missing single-sample voice renderer and share it between scalar and block rendering.
 - Keep each active voice's `KeyProfile` in stable `VoiceManager` storage; the previous local temporary left `Voice` with a dangling pointer.
 - Store cache-line-padded atomic worker counters in a non-relocating array.
-- Add `SFS_BUILD_TESTS`, a CTest smoke-test target, and Linux/Windows CI test steps.
+- Add `SFS_BUILD_TESTS`, a CTest smoke-test target, and Windows/MSVC CI test steps.
 - Implement an event-driven WASAPI shared-mode render path, honor the selected endpoint ID, detect the endpoint mix sample rate, and convert common extensible float/PCM formats.
 - Initialize the synthesis engine at the actual WASAPI mix rate before starting its render thread.
 - Implement WinMM MIDI input open/close and decode Note On, Note Off, Control Change, and Pitch Bend messages.
@@ -25,19 +25,11 @@
 5. **Instrument UI and plugin host:** complete the standalone interaction layer, add a custom VST3 editor, and validate the processor/controller in Steinberg's VST3 validator and real DAWs.
 6. **Perceptual validation:** compare measured profiles and synthesized output across register, velocity, pedal, release, and microphone blends.
 
-Recent GitHub Actions runs have passed on Linux/GCC and Windows/MSVC Debug and Release configurations. Those CI jobs validate compilation and smoke tests; they do not replace physical audio/MIDI device testing.
+The supported CI matrix is Windows/MSVC Debug and Release on GitHub-hosted Windows runners. CI validates compilation, unit tests, and VST3 packaging; it does not replace physical audio/MIDI device testing.
 
 ## Local validation
 
-Portable smoke build:
-
-```bash
-cmake -S . -B build -DSFS_BUILD_STANDALONE=ON -DSFS_BUILD_VST3=ON -DSFS_ENABLE_AVX2=OFF -DSFS_ENABLE_AVX512=OFF -DSFS_BUILD_TESTS=ON
-cmake --build build --parallel
-ctest --test-dir build --output-on-failure
-```
-
-Windows/MSVC release build:
+Windows 10/11 x64 with Visual Studio 2022 (MSVC):
 
 ```bash
 cmake --preset windows-msvc-release
@@ -45,5 +37,5 @@ cmake --build --preset windows-msvc-release --config Release
 ctest --preset windows-msvc-release --build-config Release
 ```
 
-The Linux build validates the VST3 module and portable code paths. It does not validate WASAPI, Win32 UI,
-MSVC-specific SIMD code generation, or runtime behavior in a real plugin host.
+All supported builds target Windows 10/11 x64. Physical WASAPI endpoint behavior, Win32 UI interaction,
+MSVC SIMD code generation, and runtime behavior in a real plugin host still require validation on Windows.
