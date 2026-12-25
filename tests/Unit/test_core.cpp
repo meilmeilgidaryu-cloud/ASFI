@@ -275,6 +275,7 @@ int main() {
                                  std::filesystem::file_size(truncatedPath) - 1);
     const WavData truncatedWav = WavLoader::load(truncatedPath.string());
     assert(!truncatedWav.valid);
+    reportTestStage("completed: basic WAV/AIFF/AIFC/FLAC fixtures");
 
     // WAVE_FORMAT_EXTENSIBLE PCM24 with validBitsPerSample==0 uses the
     // container bit depth and sign-extends 24-bit negative samples correctly.
@@ -502,6 +503,7 @@ int main() {
     // section tags on one line. Control/global/group opcodes are inherited by
     // regions, quoted sample paths may contain spaces, and note ranges map to
     // their midpoint when no explicit pitch center is supplied.
+    reportTestStage("starting: multi-region SFZ fixtures");
     const auto layeredSfzPath = sfzDir / "layered-piano.sfz";
     {
         std::ofstream out(layeredSfzPath);
@@ -526,6 +528,7 @@ int main() {
     }
     const auto layeredRegions =
         SfzParser::parse(layeredSfzPath.string(), sfzDir.string());
+    reportTestStage("completed: multi-region SFZ parse");
     assert(layeredRegions.size() == 6);
     assert(layeredRegions[0].midiNote == 60);
     assert(layeredRegions[0].groupId == 17);
@@ -586,7 +589,9 @@ int main() {
         out.write("fixture", 7);
         assert(out.good());
     }
+    reportTestStage("starting: named Take and event scan");
     const auto namedTakes = KontaktMapper::scanLibrary(namedTakeDir.string());
+    reportTestStage("completed: named Take and event scan");
     assert(namedTakes.size() == 11);
     for (const auto& take : namedTakes)
         assert(take.midiNote == 60);
