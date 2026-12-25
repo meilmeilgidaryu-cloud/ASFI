@@ -280,6 +280,7 @@ public:
             event.hasVelocityHint = sample.hasVelocityMapping &&
                                     !sample.hasExplicitVelocityMapping;
             event.microphone = kontaktMicToSlot(sample.mic);
+            event.hasMicrophoneMapping = sample.mic != KontaktMicPosition::Unknown;
             const auto eventKey = std::make_tuple(
                 static_cast<int>(eventType), sample.midiNote,
                 static_cast<int>(event.measuredVelocity));
@@ -353,6 +354,7 @@ public:
                     ParallelNoteJob j;
                     j.midiNote = midi;
                     j.mic = slot;
+                    j.hasMicrophoneMapping = ref.mic != KontaktMicPosition::Unknown;
                     j.path = ref.path;
                     j.velocityCenter = 0.5f * (ref.velocityMin + ref.velocityMax);
                     j.velocityMin = ref.hasVelocityMapping
@@ -428,6 +430,7 @@ public:
                 take.roundRobinIndex = r.roundRobinIndex;
                 take.groupId = r.groupId;
                 take.microphone = r.mic;
+                take.hasMicrophoneMapping = r.hasMicrophoneMapping;
                 take.sourcePath = r.sourcePath;
                 take.parameters = r.key;
                 p.velocityTakes[static_cast<size_t>(takeKeyIndex)].push_back(
