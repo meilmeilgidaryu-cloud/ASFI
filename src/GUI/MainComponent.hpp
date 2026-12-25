@@ -227,7 +227,7 @@ private:
             {"decay",           "Decay",            0.1f, 10.0f, 2.0f, 2.0f, "s"},
             {"release",         "Release",          0.01f, 2.0f, 0.12f, 0.12f, "s"},
             {"inharmonicity",   "Inharmonicity",    0.0f, 2.0f, 1.0f, 1.0f, "x"},
-            {"detune",          "Detune",           0.0f, 20.0f, 3.0f, 3.0f, "cents"},
+            {"detune",          "Tuning Offset",    -20.0f, 20.0f, 3.0f, 3.0f, "cents"},
             {"resonance",       "Resonance",        0.0f, 1.0f, 0.35f, 0.35f, ""},
             {"sympathetic",     "Sympathetic",      0.0f, 1.0f, 0.35f, 0.35f, ""},
             {"hammer_noise",    "Hammer Noise",     0.0f, 1.0f, 0.4f, 0.4f, ""},
