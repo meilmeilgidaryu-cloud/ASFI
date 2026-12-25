@@ -518,11 +518,14 @@ int main() {
                "<region> sample=E4.wav pitch_keycenter=65 trigger=release // trailing comment\n"
                "<region> sample=Pedal_Down.wav label=pedal_down\n"
                "<region> sample=\"Grand Piano/Note Attack F4.wav\" key=65 "
-               "trigger=attack\n";
+               "trigger=attack\n"
+               "<region> sample=\"Grand Piano/Mic Distance G4.wav\" key=67 "
+               "mic_type=DPA mic_position=Room mic_distance_m=1.25 "
+               "mic_delay=1.25\n";
     }
     const auto layeredRegions =
         SfzParser::parse(layeredSfzPath.string(), sfzDir.string());
-    assert(layeredRegions.size() == 5);
+    assert(layeredRegions.size() == 6);
     assert(layeredRegions[0].midiNote == 60);
     assert(layeredRegions[0].groupId == 17);
     assert(layeredRegions[0].roundRobin == 2);
@@ -553,6 +556,11 @@ int main() {
     assert(layeredRegions[3].articulation == KontaktArticulation::PedalDown);
     assert(layeredRegions[4].midiNote == 65);
     assert(layeredRegions[4].articulation == KontaktArticulation::Sustain);
+    assert(layeredRegions[5].midiNote == 67);
+    assert(layeredRegions[5].micType == "DPA");
+    assert(layeredRegions[5].micPositionName == "Room");
+    assert(std::abs(layeredRegions[5].micDistanceMeters - 1.25f) < 1e-6f);
+    assert(std::abs(layeredRegions[5].explicitMicDelayMs - 1.25f) < 1e-5f);
     const auto discoveredSfz = SfzParser::findSfzFiles(wavTestDir.string());
     assert(discoveredSfz.size() == 2);
 
