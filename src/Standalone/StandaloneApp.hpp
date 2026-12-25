@@ -27,6 +27,7 @@ private:
         float progress = 0.0f;
         int keysCompleted = 0;
         bool complete = false;
+        bool cancelled = false;
         std::string status;
     };
 
@@ -210,6 +211,9 @@ public:
                 window_.setMeasureCallback([this](const std::string& path) {
                     startMeasurementAsync(path);
                 });
+                window_.setCancelMeasureCallback([this]() {
+                    cancelMeasurement();
+                });
                 hasGui_ = true;
             }
         }
@@ -231,6 +235,8 @@ public:
         measurementThread_ = std::thread([this, path]() {
             try {
                 auto measured = measurement_.measureLibrary(path, "Measured – " + path);
+                if (measurement_.cancellationRequested())
+                    throw std::runtime_error("Measurement cancelled");
                 auto newProfile =
                     std::make_shared<InstrumentProfile>(std::move(measured));
                 const std::string completedStatus =
@@ -257,8 +263,12 @@ public:
                 measurementUiQueue_.tryPush(std::move(message));
             } catch (const std::exception& error) {
                 MeasurementUiMessage message;
-                message.status = std::string("Measurement failed: ") + error.what();
+                const bool cancelled = measurement_.cancellationRequested();
+                message.status = cancelled
+                    ? "Measurement cancelled by user."
+                    : std::string("Measurement failed: ") + error.what();
                 message.complete = true;
+                message.cancelled = cancelled;
                 message.progress = 0.0f;
                 measurementUiQueue_.tryPush(std::move(message));
             } catch (...) {
@@ -269,6 +279,14 @@ public:
             }
             measuring_.store(false, std::memory_order_release);
         });
+    }
+
+    void cancelMeasurement() {
+        if (!measuring_.load(std::memory_order_acquire))
+            return;
+        gui_.cancelMeasurement();
+        gui_.statusText = "Cancelling measurement...";
+        measurement_.requestCancel();
     }
 
     void shutdown() {
@@ -508,7 +526,9 @@ private:
             gui_.measurement().phase = measurementMessage.complete
                 ? (measurementMessage.progress >= 1.0f
                     ? MeasurementStudioState::Phase::Done
-                    : MeasurementStudioState::Phase::Error)
+                    : measurementMessage.cancelled
+                        ? MeasurementStudioState::Phase::Cancelled
+                        : MeasurementStudioState::Phase::Error)
                 : MeasurementStudioState::Phase::Analyzing;
             gui_.measurement().addLog(measurementMessage.status);
             if (measurementMessage.complete)
