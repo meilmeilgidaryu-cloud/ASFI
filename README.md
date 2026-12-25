@@ -69,8 +69,7 @@ repository runs. CI does not provide a dependable physical audio endpoint, so WA
 device changes, MIDI hardware, and latency still require testing on real Windows hardware.
 
 The project remains an evolving prototype, not a production-ready commercial instrument.
-The Win32 interface is still a prototype, pitch-bend messages are decoded but not yet applied
-to active voices, realtime-safety work remains (including allocations in some voice and
+The Win32 interface is still a prototype, pitch-bend messages are applied to active resonators and the waveguide using a two-semitone default range, realtime-safety work remains (including allocations in some voice and
 measurement paths), the VST3 processor/controller is not yet a complete host-loadable plugin,
 and broad perceptual validation is still outstanding.
 
