@@ -108,8 +108,11 @@ public:
 
     KeyProfile blendedKey(int midiNote) const {
         if (!profile_) return KeyProfile{};
-        if (!profile_->hasMicProfiles)
-            return profile_->getKey(midiNote);
+        if (!profile_->hasMicProfiles) {
+            KeyProfile key = profile_->getKey(midiNote);
+            applyPerformanceScales_(key);
+            return key;
+        }
 
         KeyProfile out;
         float wsum = 0.0f;
@@ -140,12 +143,16 @@ public:
                 wsum += w;
             }
         }
-        if (out.partials.empty())
-            return profile_->getKey(midiNote);
+        if (out.partials.empty()) {
+            out = profile_->getKey(midiNote);
+            applyPerformanceScales_(out);
+            return out;
+        }
         float maxA = 0.0f;
         for (auto& pr : out.partials) maxA = std::max(maxA, pr.amplitude);
         if (maxA > 1e-9f)
             for (auto& pr : out.partials) pr.amplitude /= maxA;
+        applyPerformanceScales_(out);
         return out;
     }
 
@@ -158,9 +165,16 @@ public:
         blendedKeyInto_(ev.midiNote, voiceKeys_[idx]);
         sustainHeldVoices_[idx] = false;
         sustainReleaseVelocity_[idx] = 0.5f;
+        NoteOnEvent adjustedEvent = ev;
+        adjustedEvent.detuneCents += detuneCents_;
         voices_[idx].setPitchBend(pitchBendSemitones_);
         voices_[idx].setBrightness(brightness_);
-        voices_[idx].noteOn(ev, voiceKeys_[idx], profile_->soundboardModes, masterGain_);
+        voices_[idx].setResonanceScale(resonanceScale_);
+        voices_[idx].setHammerNoiseGain(hammerNoiseGain_);
+        voices_[idx].setMechanicalNoiseGain(mechanicalNoiseGain_);
+        voices_[idx].setStereoWidth(stereoWidth_);
+        voices_[idx].noteOn(adjustedEvent, voiceKeys_[idx],
+                            profile_->soundboardModes, masterGain_);
         if (ev.midiNote >= 0 && ev.midiNote < static_cast<int>(heldNotes_.size()))
             heldNotes_[static_cast<size_t>(ev.midiNote)] = true;
         ++activeCount_;
@@ -213,6 +227,62 @@ public:
         for (size_t i = 0; i < maxVoices_; ++i)
             voices_[i].setBrightness(brightness_);
     }
+
+    // Time scales are applied to per-voice profile copies. Attack/release
+    // changes also update active envelopes; decay/in­harmonicity changes
+    // affect subsequently triggered notes because resonator coefficients are
+    // initialized at Note On.
+    void setAttackScale(float scale) noexcept {
+        attackScale_ = clamp(scale, 0.2f, 20.0f);
+        refreshActiveVoiceProfiles_();
+    }
+
+    void setDecayTimeScale(float scale) noexcept {
+        decayTimeScale_ = clamp(scale, 0.05f, 5.0f);
+    }
+
+    void setReleaseScale(float scale) noexcept {
+        releaseScale_ = clamp(scale, 0.05f, 20.0f);
+        refreshActiveVoiceProfiles_();
+    }
+
+    void setInharmonicityScale(float scale) noexcept {
+        inharmonicityScale_ = clamp(scale, 0.0f, 2.0f);
+    }
+
+    void setDetuneCents(float cents) noexcept {
+        detuneCents_ = clamp(cents, -20.0f, 20.0f);
+    }
+
+    void setResonanceScale(float scale) noexcept {
+        resonanceScale_ = clamp(scale, 0.0f, 3.0f);
+        for (size_t i = 0; i < maxVoices_; ++i)
+            voices_[i].setResonanceScale(resonanceScale_);
+    }
+
+    void setHammerNoiseGain(float gain) noexcept {
+        hammerNoiseGain_ = clamp(gain, 0.0f, 3.0f);
+        for (size_t i = 0; i < maxVoices_; ++i)
+            voices_[i].setHammerNoiseGain(hammerNoiseGain_);
+    }
+
+    void setMechanicalNoiseGain(float gain) noexcept {
+        mechanicalNoiseGain_ = clamp(gain, 0.0f, 3.0f);
+        for (size_t i = 0; i < maxVoices_; ++i)
+            voices_[i].setMechanicalNoiseGain(mechanicalNoiseGain_);
+    }
+
+    void setStereoWidth(float width) noexcept {
+        stereoWidth_ = clamp(width, 0.0f, 1.0f);
+        for (size_t i = 0; i < maxVoices_; ++i)
+            voices_[i].setStereoWidth(stereoWidth_);
+    }
+
+    float attackScale() const noexcept { return attackScale_; }
+    float decayTimeScale() const noexcept { return decayTimeScale_; }
+    float releaseScale() const noexcept { return releaseScale_; }
+    float inharmonicityScale() const noexcept { return inharmonicityScale_; }
+    float detuneCents() const noexcept { return detuneCents_; }
 
     // Block render: SIMD clear + optional parallel voice chunks + scaleAdd mix
     void processBlock(float* left, float* right, size_t nFrames) {
@@ -301,6 +371,7 @@ private:
 
         if (!profile_->hasMicProfiles) {
             copyKeyProfileInto_(profile_->getKey(midiNote), out);
+            applyPerformanceScales_(out);
             return;
         }
 
@@ -354,6 +425,7 @@ private:
 
         if (out.partials.empty()) {
             copyKeyProfileInto_(profile_->getKey(midiNote), out);
+            applyPerformanceScales_(out);
             return;
         }
 
@@ -363,6 +435,39 @@ private:
         if (maxAmplitude > 1e-9f) {
             for (auto& partial : out.partials)
                 partial.amplitude /= maxAmplitude;
+        }
+        applyPerformanceScales_(out);
+    }
+
+    void applyPerformanceScales_(KeyProfile& key) const noexcept {
+        key.attackTime = clamp(key.attackTime * attackScale_, 0.0005f, 1.0f);
+        key.releaseTime = clamp(key.releaseTime * releaseScale_, 0.01f, 10.0f);
+
+        const float originalB = std::max(key.inharmonicityB, 0.0f);
+        const float adjustedB = originalB * inharmonicityScale_;
+        for (size_t i = 0; i < key.partials.size(); ++i) {
+            auto& partial = key.partials[i];
+            partial.decayRate = clamp(partial.decayRate / decayTimeScale_,
+                                      0.01f, 2000.0f);
+            if (originalB > 1.0e-9f) {
+                const int harmonic = static_cast<int>(i + 1);
+                const float baseRatio = inharmonicPartialFreq(
+                    1.0f, originalB, harmonic);
+                const float adjustedRatio = inharmonicPartialFreq(
+                    1.0f, adjustedB, harmonic);
+                if (baseRatio > 1.0e-9f)
+                    partial.frequencyRatio *= adjustedRatio / baseRatio;
+            }
+        }
+        key.inharmonicityB = adjustedB;
+    }
+
+    void refreshActiveVoiceProfiles_() noexcept {
+        if (!profile_ || !voices_ || !voiceKeys_)
+            return;
+        for (size_t voice = 0; voice < maxVoices_; ++voice) {
+            if (voices_[voice].isActive())
+                blendedKeyInto_(voices_[voice].midiNote(), voiceKeys_[voice]);
         }
     }
 
@@ -425,6 +530,15 @@ private:
     float brightness_ = 0.5f;
     float pitchBendSemitones_ = 0.0f;
     float sympatheticGainScale_ = 1.0f;
+    float attackScale_ = 1.0f;
+    float decayTimeScale_ = 1.0f;
+    float releaseScale_ = 1.0f;
+    float inharmonicityScale_ = 1.0f;
+    float detuneCents_ = 3.0f;
+    float resonanceScale_ = 1.0f;
+    float hammerNoiseGain_ = 1.0f;
+    float mechanicalNoiseGain_ = 1.0f;
+    float stereoWidth_ = 0.75f;
     float sustainPedal_ = 0.0f;
 
     std::vector<size_t> activeIdx_;
