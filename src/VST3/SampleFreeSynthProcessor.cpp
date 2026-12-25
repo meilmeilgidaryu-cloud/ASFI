@@ -80,6 +80,8 @@ bool SampleFreeSynthProcessor::advanceParameter(ParameterCursor& cursor) noexcep
         Steinberg::Vst::ParamValue value = 0.0;
         const auto result = cursor.queue->getPoint(cursor.pointIndex++, offset, value);
         if (result == Steinberg::kResultTrue) {
+            if (!std::isfinite(value))
+                continue;
             cursor.sampleOffset = std::max<Steinberg::int32>(0, offset);
             cursor.value = std::clamp(value, 0.0, 1.0);
             cursor.valid = true;
@@ -97,10 +99,12 @@ void SampleFreeSynthProcessor::applyEvent(
 
     switch (event.type) {
     case Event::kNoteOnEvent:
-        self.engine_.handleNoteOn(event.noteOn.pitch, event.noteOn.velocity);
+        self.engine_.handleNoteOn(
+            std::clamp<int>(event.noteOn.pitch, 0, 127), event.noteOn.velocity);
         break;
     case Event::kNoteOffEvent:
-        self.engine_.handleNoteOff(event.noteOff.pitch, event.noteOff.velocity);
+        self.engine_.handleNoteOff(
+            std::clamp<int>(event.noteOff.pitch, 0, 127), event.noteOff.velocity);
         break;
     case Event::kLegacyMIDICCOutEvent: {
         const auto& midi = event.midiCCOut;
@@ -280,7 +284,7 @@ Steinberg::tresult PLUGIN_API SampleFreeSynthProcessor::setState(
     Steinberg::IBStreamer streamer(state, kLittleEndian);
     std::array<float, PluginProcessor::kNumParams> values{};
     for (float& value : values) {
-        if (!streamer.readFloat(value))
+        if (!streamer.readFloat(value) || !std::isfinite(value))
             return Steinberg::kResultFalse;
     }
     engine_.setState(reinterpret_cast<const Steinberg::uint8*>(values.data()),
