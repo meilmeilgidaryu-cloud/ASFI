@@ -11,6 +11,7 @@
 #include "Core/Types.hpp"
 #include <thread>
 #include <chrono>
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <vector>
@@ -171,9 +172,12 @@ public:
         }
         auto adevs = audio_.enumerateDevices();
         if (audio_.isHardwareActive()) {
-            gui_.audioDeviceName = adevs.empty()
-                ? "WASAPI output active"
-                : adevs[0].name;
+            const auto defaultDevice = std::find_if(
+                adevs.begin(), adevs.end(),
+                [](const AudioDeviceInfo& device) { return device.isDefault; });
+            gui_.audioDeviceName = defaultDevice != adevs.end()
+                ? defaultDevice->name
+                : (adevs.empty() ? "WASAPI output active" : adevs.front().name);
         } else {
             gui_.audioDeviceName = "Offline render (no active WASAPI output)";
             gui_.statusText = "Initialized – no active audio output device";
