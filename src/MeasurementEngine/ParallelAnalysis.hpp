@@ -41,8 +41,9 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
     const size_t total = jobs.size();
     if (total == 0) return results;
 
-    for (size_t i = 0; i < total; ++i) {
-        pool.enqueue([&, i]() noexcept {
+    try {
+        for (size_t i = 0; i < total; ++i) {
+            pool.enqueue([&, i]() noexcept {
             ParallelNoteResult result;
             result.midiNote = jobs[i].midiNote;
             result.mic = jobs[i].mic;
@@ -91,9 +92,17 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
                 result.score = 0.0f;
             }
 
-            results[i] = std::move(result);
-            done.fetch_add(1, std::memory_order_release);
-        });
+                results[i] = std::move(result);
+                done.fetch_add(1, std::memory_order_release);
+            });
+        }
+    } catch (...) {
+        // Earlier jobs capture references to this function's result storage.
+        // Join every successfully submitted job before propagating a queue
+        // allocation/conversion failure, otherwise their references would
+        // outlive the stack frame.
+        pool.wait();
+        throw;
     }
 
     // The progress callback belongs to the thread that invoked measurement,
