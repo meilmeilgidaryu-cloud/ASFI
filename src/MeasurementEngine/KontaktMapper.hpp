@@ -152,19 +152,24 @@ public:
 
         if (has("close") || has("spot") || has("near")) {
             ref.mic = KontaktMicPosition::Close;
-            ref.micPositionName = "Close";
+            if (ref.micPositionName.empty())
+                ref.micPositionName = "Close";
         } else if (has("player") || has("performer") || has("bench")) {
             ref.mic = KontaktMicPosition::Player;
-            ref.micPositionName = "Player";
+            if (ref.micPositionName.empty())
+                ref.micPositionName = "Player";
         } else if (has("ambient") || has("far") || has("overhead")) {
             ref.mic = KontaktMicPosition::Ambient;
-            ref.micPositionName = "Ambient";
+            if (ref.micPositionName.empty())
+                ref.micPositionName = "Ambient";
         } else if (has("room") || has("hall") || has("space")) {
             ref.mic = KontaktMicPosition::Room;
-            ref.micPositionName = "Room";
+            if (ref.micPositionName.empty())
+                ref.micPositionName = "Room";
         } else if (has("mid") || has("medium")) {
             ref.mic = KontaktMicPosition::Medium;
-            ref.micPositionName = "Medium";
+            if (ref.micPositionName.empty())
+                ref.micPositionName = "Medium";
         }
 
         static constexpr const char* micTypes[] = {
@@ -172,10 +177,12 @@ public:
             "sennheiser", "shure", "telefunken", "lewy", "ribbon",
             "condenser", "dynamic", "electret", "tube", "contact"
         };
-        for (const char* type : micTypes) {
-            if (has(type)) {
-                ref.micType = type;
-                break;
+        if (ref.micType.empty()) {
+            for (const char* type : micTypes) {
+                if (has(type)) {
+                    ref.micType = type;
+                    break;
+                }
             }
         }
 
@@ -184,10 +191,12 @@ public:
             "figure8", "fig-8", "fig8", "bidirectional",
             "front", "rear", "upward", "downward", "up", "down"
         };
-        for (const char* orientation : orientations) {
-            if (has(orientation)) {
-                ref.micOrientation = orientation;
-                break;
+        if (ref.micOrientation.empty()) {
+            for (const char* orientation : orientations) {
+                if (has(orientation)) {
+                    ref.micOrientation = orientation;
+                    break;
+                }
             }
         }
 
@@ -197,7 +206,8 @@ public:
             R"((?:micdist|distance|dist)[_\-= ]?(\d+(?:\.\d+)?)(mm|cm|m))",
             std::regex::icase);
         std::smatch distanceMatch;
-        if (std::regex_search(low, distanceMatch, distanceRegex)) {
+        if (ref.micDistanceMeters <= 0.0f &&
+            std::regex_search(low, distanceMatch, distanceRegex)) {
             try {
                 float distance = std::stof(distanceMatch[1].str());
                 const std::string unit = distanceMatch[2].str();
@@ -215,7 +225,8 @@ public:
             R"((?:micdelay|delay)[_\-= ]?(-?\d+(?:\.\d+)?)ms)",
             std::regex::icase);
         std::smatch delayMatch;
-        if (std::regex_search(low, delayMatch, delayRegex)) {
+        if (std::abs(ref.explicitMicDelayMs) <= 1.0e-6f &&
+            std::regex_search(low, delayMatch, delayRegex)) {
             try {
                 const float delay = std::stof(delayMatch[1].str());
                 if (std::isfinite(delay) && std::abs(delay) <= 500.0f)
@@ -229,7 +240,8 @@ public:
             R"((?:mic)?(?:azimuth|az|angle)[_\-= ]?(-?\d+(?:\.\d+)?)deg)",
             std::regex::icase);
         std::smatch azimuthMatch;
-        if (std::regex_search(low, azimuthMatch, azimuthRegex)) {
+        if (!ref.micDirectionMeasured &&
+            std::regex_search(low, azimuthMatch, azimuthRegex)) {
             try {
                 const float angle = std::stof(azimuthMatch[1].str());
                 if (std::isfinite(angle) && std::abs(angle) <= 360.0f) {
@@ -245,7 +257,8 @@ public:
             R"((?:mic)?(?:elevation|elev|el)[_\-= ]?(-?\d+(?:\.\d+)?)deg)",
             std::regex::icase);
         std::smatch elevationMatch;
-        if (std::regex_search(low, elevationMatch, elevationRegex)) {
+        if (!ref.micDirectionMeasured &&
+            std::regex_search(low, elevationMatch, elevationRegex)) {
             try {
                 const float angle = std::stof(elevationMatch[1].str());
                 if (std::isfinite(angle) && std::abs(angle) <= 90.0f) {
