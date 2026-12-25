@@ -33,7 +33,7 @@ public:
             if (base.empty()) base = ".";
         }
         for (char& ch : base)
-            if (ch == '\\\\') ch = '/';
+            if (ch == '\\') ch = '/';
 
         auto parseInteger = [](const std::string& text, int& value) noexcept {
             if (text.empty()) return false;
