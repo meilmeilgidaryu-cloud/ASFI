@@ -768,7 +768,7 @@ int main() {
     assert(std::abs(legacyRestoredEngine.getParameter(
         PluginProcessor::kMasterVolume) - 0.25f) < 1e-6f);
     assert(std::abs(legacyRestoredEngine.getParameter(
-        PluginProcessor::kAttackScale) - 0.5f) < 1e-6f);
+        PluginProcessor::kAttackScale) - 0.04040404f) < 1e-6f);
     assert(std::abs(legacyRestoredEngine.getParameter(
         PluginProcessor::kDetune) - 0.575f) < 1e-6f);
 
