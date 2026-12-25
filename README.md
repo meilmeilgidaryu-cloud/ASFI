@@ -151,8 +151,11 @@ Instrument profile binary format v2 persists the new take/event data and the
 per-microphone key data. The loader continues to accept v1 profiles and
 populates their original single-key representation.
 
-Known measurement limits: the input loader currently folds audio to mono, so
-the new stereo-position/width fields are not yet populated by measurement.
+WAV and AIFF decoders preserve front-left/front-right channels alongside the
+mono analysis signal. Per-key stereo position is derived from the left/right
+energy balance; width is derived from the side-to-mid energy ratio. Other
+decoder paths (including FLAC and Media Foundation fallback) do not yet expose
+stereo channels and therefore leave the stereo-measurement flag unset.
 Sample-library event labels also do not provide raw MIDI pedal-controller
 curves or note-off controller velocities; those require separate captured
 MIDI/audio event recordings. These limits remain visible rather than being
