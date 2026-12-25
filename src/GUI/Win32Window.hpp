@@ -72,9 +72,11 @@ public:
     using NoteFn = std::function<void(int note, float vel)>;
     using NoteOffFn = std::function<void(int note)>;
     using MeasureFn = std::function<void(const std::string& path)>;
+    using CancelMeasureFn = std::function<void()>;
     void setNoteOnCallback(NoteFn cb) { noteOnCb_ = std::move(cb); }
     void setNoteOffCallback(NoteOffFn cb) { noteOffCb_ = std::move(cb); }
     void setMeasureCallback(MeasureFn cb) { measureCb_ = std::move(cb); }
+    void setCancelMeasureCallback(CancelMeasureFn cb) { cancelMeasureCb_ = std::move(cb); }
 
 private:
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -167,18 +169,23 @@ private:
 
         // Measurement Studio panel
         y += 8;
+        const auto measurementPhase = component_->measurement().phase;
+        const bool measurementActive =
+            measurementPhase == MeasurementStudioState::Phase::SelectingLibrary ||
+            measurementPhase == MeasurementStudioState::Phase::Mapping ||
+            measurementPhase == MeasurementStudioState::Phase::Analyzing;
         text(L"Measurement Studio", 15, RGB(180, 140, 255));
-        text(L"Phase: " + toWide(phaseName(component_->measurement().phase)), 13);
+        text(L"Phase: " + toWide(phaseName(measurementPhase)), 13);
         text(L"Progress: " + std::to_wstring((int)(component_->measurement().progress * 100)) + L"%", 13);
         drawMeterBar(hdc, 14, y, 300, 8, component_->measurement().progress, RGB(140, 100, 220));
         y += 16;
         text(L"Msg: " + toWide(component_->measurement().statusMessage), 12, RGB(160,160,180));
 
-        // Buttons
+        // The measure control becomes a cancel control while work is active.
         y += 10;
         measureBtn_ = {14, y, 160, y + 28};
         openFolderBtn_ = {170, y, 320, y + 28};
-        drawButton(hdc, measureBtn_, L"Measure Folder");
+        drawButton(hdc, measureBtn_, measurementActive ? L"Cancel Measure" : L"Measure Folder");
         drawButton(hdc, openFolderBtn_, L"Set Path (M key)");
         y += 36;
 
@@ -236,10 +243,18 @@ private:
         }
         if (vk == VK_ESCAPE) { PostQuitMessage(0); return; }
         if (vk == 'M') {
-            // Trigger measure with last path or default
-            std::string path = component_->measurement().libraryPath;
-            if (path.empty()) path = ".";
-            if (measureCb_) measureCb_(path);
+            const auto phase = component_->measurement().phase;
+            const bool active =
+                phase == MeasurementStudioState::Phase::SelectingLibrary ||
+                phase == MeasurementStudioState::Phase::Mapping ||
+                phase == MeasurementStudioState::Phase::Analyzing;
+            if (active) {
+                if (cancelMeasureCb_) cancelMeasureCb_();
+            } else {
+                std::string path = component_->measurement().libraryPath;
+                if (path.empty()) path = ".";
+                if (measureCb_) measureCb_(path);
+            }
             requestRedraw();
             return;
         }
@@ -283,12 +298,21 @@ private:
                 return;
             }
         }
-        // Measure button
+        // Measure / cancel button
         if (x >= measureBtn_.left && x <= measureBtn_.right &&
             y >= measureBtn_.top && y <= measureBtn_.bottom) {
-            std::string path = component_->measurement().libraryPath.empty()
-                ? "." : component_->measurement().libraryPath;
-            if (measureCb_) measureCb_(path);
+            const auto phase = component_->measurement().phase;
+            const bool active =
+                phase == MeasurementStudioState::Phase::SelectingLibrary ||
+                phase == MeasurementStudioState::Phase::Mapping ||
+                phase == MeasurementStudioState::Phase::Analyzing;
+            if (active) {
+                if (cancelMeasureCb_) cancelMeasureCb_();
+            } else {
+                std::string path = component_->measurement().libraryPath.empty()
+                    ? "." : component_->measurement().libraryPath;
+                if (measureCb_) measureCb_(path);
+            }
             requestRedraw();
         }
     }
@@ -359,6 +383,7 @@ private:
     NoteFn noteOnCb_;
     NoteOffFn noteOffCb_;
     MeasureFn measureCb_;
+    CancelMeasureFn cancelMeasureCb_;
 
     struct Hit { RECT r; int id; };
     std::vector<Hit> paramHitRects_;
