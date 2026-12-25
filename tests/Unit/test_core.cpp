@@ -591,6 +591,26 @@ int main() {
         out.write("fixture", 7);
         assert(out.good());
     }
+    // Probe metadata tokens in increasing complexity before scanning the
+    // directory. This makes Windows CRT fast-fail reports attributable to one
+    // exact annotation rather than the whole recursive scan.
+    const std::array<const char*, 7> metadataProbes{{
+        "C4.wav",
+        "C4_vel64_RR1.wav",
+        "C4_vel64_RR1_Neumann.wav",
+        "C4_vel64_RR1_Neumann_Close.wav",
+        "C4_vel64_RR1_Neumann_Close_dist25cm.wav",
+        "C4_vel64_RR1_Neumann_Close_dist25cm_az_45deg.wav",
+        "C4_vel64_RR1_Neumann_Close_dist25cm_az_45deg_el_-10deg.wav"
+    }};
+    for (const char* probe : metadataProbes) {
+        reportTestStage((std::string("metadata probe: ") + probe).c_str());
+        const auto parsed =
+            KontaktMapper::parseSamplePath((namedTakeDir / probe).string());
+        assert(parsed.valid);
+        reportTestStage("metadata probe passed");
+    }
+
     // Parse each synthetic filename independently before recursive discovery
     // so a malformed token cannot obscure which Take/event mapping fails.
     for (const char* filename : namedTakeFiles) {
