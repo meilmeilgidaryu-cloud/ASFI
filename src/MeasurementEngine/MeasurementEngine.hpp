@@ -540,9 +540,11 @@ public:
             matchedMicGroups;
 
         for (auto& r : results) {
-            if (!r.ok) continue;
-            const std::string micIdentity = !r.take.micName.empty()
-                ? r.take.micName : micSlotName(r.mic);
+            // An unidentified source can still provide its per-Take stereo
+            // metrics, but must not become a fabricated "Close" microphone.
+            if (!r.ok || r.take.micName.empty())
+                continue;
+            const std::string micIdentity = r.take.micName;
 
             // Compare microphone coloration and relative timing only between
             // matching key/velocity/RR/group recordings. This prevents one
