@@ -136,16 +136,21 @@ Velocity provenance is explicit. SFZ `lovel`/`hivel` ranges are retained as
 source-defined MIDI velocity bounds. Filename tags such as `vel64`, `layer_3`,
 or dynamic markings such as `mf` are stored as inferred hints, not represented
 as exact physical velocity measurements. When no mapping is present, the take
-is marked unmapped and retains the full 1–127 fallback interval; the software
-does not claim that the sample was recorded at every velocity in that range.
+is marked unmapped, its measured-velocity field remains zero (unmeasured), and
+its analysis interval retains the full 1–127 fallback range; the software does
+not claim that the sample was recorded at every velocity in that range.
 
 Release, hammer/action, damper, sustain-pedal, soft-pedal, staccato, harmonic,
 and other mechanical recordings are kept as separate event records. Their
 source identity and audio feature measurements are persisted independently.
 Pitch-bearing event recordings can additionally retain partial, envelope,
 inharmonicity, and decay analysis. The analysis now separates onset delay from
-attack rise time and estimates eight frequency-band decay slopes from the
-harmonic CQT representation.
+attack rise time, estimates eight frequency-band decay slopes, and identifies
+non-harmonic resonance candidates. Per-key body-mode candidates are stored
+with the take; frequencies recurring across multiple independent note/take
+analyses are promoted into the instrument-level soundboard-mode profile. Each
+candidate's Q is estimated from its local half-power bandwidth, and its decay
+time is fitted from its post-peak spectral envelope.
 
 Instrument profile binary format v2 persists the new take/event data and the
 per-microphone key data. The loader continues to accept v1 profiles and
@@ -153,7 +158,9 @@ populates their original single-key representation.
 
 WAV and AIFF decoders preserve front-left/front-right channels alongside the
 mono analysis signal. Per-key stereo position is derived from the left/right
-energy balance; width is derived from the side-to-mid energy ratio. Other
+energy balance; width is derived from the side-to-mid energy ratio. Resonance
+modes are spectral estimates from the available sample recordings, not
+calibrated measurements from a dedicated impulse-response capture. Other
 decoder paths (including FLAC and Media Foundation fallback) do not yet expose
 stereo channels and therefore leave the stereo-measurement flag unset.
 Sample-library event labels also do not provide raw MIDI pedal-controller
