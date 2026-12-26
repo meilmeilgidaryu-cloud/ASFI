@@ -744,7 +744,7 @@ private:
     }
 
     std::filesystem::path saveMeasuredPreset_(
-        const InstrumentProfile& profile, bool replaceVcsLProfile) const {
+        const InstrumentProfile& profile, bool replaceVcsLProfile) {
         std::lock_guard<std::mutex> lock(presetFileMutex_);
         std::error_code error;
         std::filesystem::create_directories(presetDirectory_, error);
