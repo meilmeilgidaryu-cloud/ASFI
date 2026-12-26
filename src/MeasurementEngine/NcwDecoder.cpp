@@ -211,7 +211,9 @@ float toNormalizedSample(int32_t sample,
 
 WavData loadNcwAudio(const std::string& path) {
     WavData audio;
-    std::ifstream input(std::filesystem::u8path(path), std::ios::binary);
+    const std::u8string utf8Path(
+        reinterpret_cast<const char8_t*>(path.data()), path.size());
+    std::ifstream input(std::filesystem::path(utf8Path), std::ios::binary);
     if (!input) {
         audio.error = "Cannot open NCW file: " + path;
         return audio;
