@@ -512,31 +512,36 @@ public:
             }
         };
         std::map<SampleEventType, uint32_t> eventTakeCounters;
+        const size_t eventTakeTotal = static_cast<size_t>(std::count_if(
+            allSamples.begin(), allSamples.end(),
+            [&](const KontaktSampleRef& sample) {
+                return eventTypeFor(sample) != SampleEventType::Unknown;
+            }));
         emitProgress_(0.15f, "Analyzing individual event Takes",
-                      "Decoding each recording and measuring transient, decay and stereo features",
-                      0, allSamples.size(), 0);
+                      "Decoding each key, hammer, action, damper and pedal recording",
+                      0, eventTakeTotal, 0);
         auto eventTakeLastReport = std::chrono::steady_clock::now();
         size_t eventSamplesCompleted = 0;
         for (const auto& sample : allSamples) {
             if (cancellationRequested())
                 throw std::runtime_error("Measurement cancelled");
-            ++eventSamplesCompleted;
-            if (progressDue_(eventTakeLastReport, eventSamplesCompleted,
-                             allSamples.size())) {
-                std::string detail = sampleFileName_(sample.path);
-                if (sample.midiNote >= 0)
-                    detail = midiNoteName_(sample.midiNote) + " | " + detail;
-                detail += " | event audio / tonal / stereo analysis";
-                emitProgress_(stageProgress_(0.15f, 0.23f,
-                                             eventSamplesCompleted,
-                                             allSamples.size()),
-                              "Analyzing individual event Takes",
-                              detail, eventSamplesCompleted,
-                              allSamples.size(), 0);
-            }
             const SampleEventType eventType = eventTypeFor(sample);
             if (eventType == SampleEventType::Unknown)
                 continue;
+            ++eventSamplesCompleted;
+            if (progressDue_(eventTakeLastReport, eventSamplesCompleted,
+                             eventTakeTotal)) {
+                std::string detail = sampleFileName_(sample.path);
+                if (sample.midiNote >= 0)
+                    detail = midiNoteName_(sample.midiNote) + " | " + detail;
+                detail += " | transient / tonal / stereo analysis";
+                emitProgress_(stageProgress_(0.15f, 0.23f,
+                                             eventSamplesCompleted,
+                                             eventTakeTotal),
+                              "Analyzing individual event Takes",
+                              detail, eventSamplesCompleted,
+                              eventTakeTotal, 0);
+            }
 
             SampleEventProfile event;
             event.eventType = eventType;
