@@ -131,6 +131,17 @@ jobs:
         }
         Copy-Item -LiteralPath $factoryPreview -Destination $factoryPresetDirectory
 
+        @"
+        ASFI VCSL Kawai Grand uses the original measured PCM recordings.
+        Download the separate ASFI-Kawai-Grand-Sample-Content artifact and
+        extract its Samples folder beside SampleFreeSynth_Standalone.exe.
+        Required folder:
+          SampleFreeSynth_Standalone.exe
+          Samples/VCSL Kawai Grand/*.wav
+        The standalone preset loader reports an explicit error when required
+        source recordings are missing; it does not silently substitute the
+        synthetic fallback for the Kawai factory instrument.
+        "@ | Set-Content -Path (Join-Path $stage "SAMPLE_CONTENT.txt")
 
         # Bundle the matching MSVC 14.x runtime for systems without a separately
         # installed Visual C++ Redistributable. Copy the complete x64 CRT set so
@@ -166,3 +177,33 @@ jobs:
         name: SampleFreeSynth-Windows-${{ matrix.config }}
         path: artifacts/**
         if-no-files-found: error
+
+    - name: Stage VCSL Kawai Grand PCM content
+      if: matrix.config == 'Release'
+      shell: pwsh
+      run: |
+        $vcslRoot = Join-Path $env:RUNNER_TEMP "VCSL"
+        $sampleDirectory = Join-Path $vcslRoot "Chordophones/Zithers/Grand Piano, Kawai"
+        $contentRoot = Join-Path $env:GITHUB_WORKSPACE "sample-content"
+        $destination = Join-Path $contentRoot "Samples/VCSL Kawai Grand"
+        New-Item -ItemType Directory -Force -Path $destination | Out-Null
+        Copy-Item -LiteralPath (Join-Path $sampleDirectory "*") -Destination $destination -Recurse -Force
+        Copy-Item -LiteralPath "third_party/VCSL-KAWAI-NOTICE.txt" -Destination $contentRoot
+        $sampleCount = @(Get-ChildItem -LiteralPath $destination -File -Recurse -Filter "*.wav").Count
+        Write-Host "Staged original Kawai PCM recordings: $sampleCount"
+        if ($sampleCount -lt 200) {
+          throw "Kawai sample content staging is incomplete ($sampleCount WAV files)"
+        }
+        $sampleBytes = (Get-ChildItem -LiteralPath $destination -File -Recurse |
+          Measure-Object -Property Length -Sum).Sum
+        Write-Host "Original sample content bytes: $sampleBytes"
+
+    - name: Upload separate Kawai PCM content
+      if: matrix.config == 'Release'
+      uses: actions/upload-artifact@v4
+      with:
+        name: ASFI-Kawai-Grand-Sample-Content
+        path: sample-content/**
+        if-no-files-found: error
+        retention-days: 90
+        compression-level: 0
