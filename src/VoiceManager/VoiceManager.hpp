@@ -498,6 +498,11 @@ private:
                                              kMaxPartialsPerVoice);
         destination.partials.assign(source.partials.begin(),
                                     source.partials.begin() + partialCount);
+        destination.unisonPartials.clear();
+        if (source.unisonPartials.size() >= partialCount)
+            destination.unisonPartials.assign(
+                source.unisonPartials.begin(),
+                source.unisonPartials.begin() + partialCount);
         const size_t modeCount = std::min(source.bodyModes.size(), kMaxModes);
         destination.bodyModes.assign(source.bodyModes.begin(),
                                      source.bodyModes.begin() + modeCount);
@@ -685,6 +690,12 @@ private:
                 take.partials.begin() +
                     std::min(take.partials.size(), kMaxPartialsPerVoice));
         }
+        destination.unisonPartials.clear();
+        if (take.unisonPartials.size() >= destination.partials.size() &&
+            !destination.partials.empty())
+            destination.unisonPartials.assign(
+                take.unisonPartials.begin(),
+                take.unisonPartials.begin() + destination.partials.size());
         if (!take.bodyModes.empty()) {
             destination.bodyModes.assign(
                 take.bodyModes.begin(),
@@ -951,6 +962,8 @@ private:
                 // Take spectra from different microphone captures need not
                 // have identical partial ordering or even identical measured
                 // peaks. Merge by frequency, retaining distinct partials.
+                // A multi-mic blend has no single valid per-string phase.
+                out.unisonPartials.clear();
                 for (const auto& sourcePartial : micScratch->partials) {
                     if (!std::isfinite(sourcePartial.frequencyRatio) ||
                         sourcePartial.frequencyRatio <= 0.0f ||
