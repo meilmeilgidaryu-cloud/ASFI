@@ -92,11 +92,20 @@ public:
         soa_.setFrequencyRatio(pitchBendRatio_);
 
         modal_.setModes(globalModes.empty() ? key.bodyModes : globalModes);
-        waveguide_.setFrequency(f0);
-        waveguide_.setDecay(1.5f + 2.0f * (1.0f - velocity_));
+        // A measured Take already contains the recorded string harmonics and
+        // their measured decay. Adding the generic Karplus-Strong loop on top
+        // duplicates the fundamental with an unrelated phase/decay and creates
+        // metallic beating. Reserve this synthetic fallback for keys without
+        // a measured velocity Take.
+        waveguide_.reset();
+        if (!key.hasMeasuredVelocityTake) {
+            waveguide_.setFrequency(f0);
+            waveguide_.setDecay(1.5f + 2.0f * (1.0f - velocity_));
+        }
 
         modal_.excite(force * 0.2f);
-        waveguide_.excite(force * 0.15f);
+        if (!key.hasMeasuredVelocityTake)
+            waveguide_.excite(force * 0.15f);
 
         mech_.triggerKeyOn(velocity_, key.keyOffNoiseGain * 2.0f);
         residualBank_.applyBandEnergy(key.residual.bandEnergy, sampleRate_);
