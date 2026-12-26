@@ -1387,6 +1387,44 @@ int main() {
         assert(std::abs(parallelRight[frame] + 15.0f) < 1e-5f);
     }
 
+    // Repeated blocks exercise worker wakeups across rapidly reused generations.
+    for (size_t block = 0; block < 128; ++block) {
+        parallelLeft.fill(0.0f);
+        parallelRight.fill(0.0f);
+        parallelRenderer.render(
+            renderIndices.data(), renderIndices.size(),
+            parallelLeft.data(), parallelRight.data(), parallelLeft.size(),
+            [block](size_t voice, float* left, float* right, size_t frames) {
+                const float value = static_cast<float>(voice + 1) +
+                                    static_cast<float>(block) * 0.001f;
+                std::fill_n(left, frames, value);
+                std::fill_n(right, frames, -value);
+            });
+        const float expected = 15.0f + static_cast<float>(block) * 0.005f;
+        for (size_t frame = 0; frame < parallelLeft.size(); ++frame) {
+            assert(std::abs(parallelLeft[frame] - expected) < 1e-4f);
+            assert(std::abs(parallelRight[frame] + expected) < 1e-4f);
+        }
+    }
+
+    // A callback-thread failure must still wait for all dispatched workers
+    // before returning control to the caller.
+    bool parallelMainFailureReported = false;
+    try {
+        parallelRenderer.render(
+            renderIndices.data(), renderIndices.size(),
+            parallelLeft.data(), parallelRight.data(), parallelLeft.size(),
+            [](size_t voice, float* left, float* right, size_t frames) {
+                if (voice == 0)
+                    throw std::runtime_error("simulated callback-thread failure");
+                std::fill_n(left, frames, 1.0f);
+                std::fill_n(right, frames, -1.0f);
+            });
+    } catch (const std::runtime_error&) {
+        parallelMainFailureReported = true;
+    }
+    assert(parallelMainFailureReported);
+
     // Worker exceptions must be surfaced instead of silently dropping voices.
     ParallelVoiceRenderer failingParallelRenderer(parallelConfig);
     bool parallelWorkerFailureReported = false;
