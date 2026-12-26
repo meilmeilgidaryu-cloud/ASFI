@@ -14,6 +14,7 @@
 #include <array>
 #include <vector>
 #include <memory>
+#include <limits>
 #include <algorithm>
 
 namespace sfs {
@@ -51,6 +52,7 @@ public:
         micBlendScratch_.bodyModes.reserve(kMaxModes);
         activeIdx_.reserve(kMaxPolyphony);
         sympatheticFrequencies_.reserve(SympatheticResonance::kMaxSympathetic);
+        sympatheticDecayRates_.reserve(SympatheticResonance::kMaxSympathetic);
         heldNotes_.fill(false);
         sustainHeldVoices_.fill(false);
         sustainReleaseVelocity_.fill(0.5f);
@@ -1368,6 +1370,42 @@ private:
         voices_[q].forceOff();
         return q;
     }
+    static float sympatheticDecayForKey_(const KeyProfile& key) noexcept {
+        // Use the measured damping of the partial closest to the fundamental.
+        // A harmonic/upper partial has a different decay and must not stand in
+        // for the open string when its fundamental is present.
+        const Partial* fundamental = nullptr;
+        float bestRatioError = std::numeric_limits<float>::max();
+        for (const auto& partial : key.partials) {
+            if (!std::isfinite(partial.frequencyRatio) ||
+                partial.frequencyRatio < 0.85f ||
+                partial.frequencyRatio > 1.15f ||
+                !std::isfinite(partial.amplitude) || partial.amplitude <= 0.0f ||
+                !std::isfinite(partial.decayRate) ||
+                partial.decayRate < 0.35f || partial.decayRate > 45.0f ||
+                !std::isfinite(partial.confidence) || partial.confidence < 0.05f)
+                continue;
+            const float ratioError = std::abs(partial.frequencyRatio - 1.0f);
+            if (ratioError < bestRatioError) {
+                bestRatioError = ratioError;
+                fundamental = &partial;
+            }
+        }
+        if (fundamental)
+            return fundamental->decayRate;
+
+        // Sparse profiles may not contain a separable fundamental partial.
+        // In that case, use the first measured broadband envelope stage if it
+        // is valid; otherwise use the sympathetic bank's conservative fallback.
+        if (key.decay.numStages > 0) {
+            const float measuredRate = key.decay.stages[0].rate;
+            if (std::isfinite(measuredRate) &&
+                measuredRate >= 0.35f && measuredRate <= 45.0f)
+                return measuredRate;
+        }
+        return 4.0f;
+    }
+
     void updateSympatheticFromProfile() {
         if (!profile_) {
             // Never leave a previous profile's resonators sounding after the
@@ -1375,6 +1413,7 @@ private:
             sympathetic_.setPedalAmount(0.0f);
             sympathetic_.reset();
             sympatheticFrequencies_.clear();
+            sympatheticDecayRates_.clear();
             return;
         }
 
@@ -1385,10 +1424,11 @@ private:
             return;
 
         sympatheticFrequencies_.clear();
+        sympatheticDecayRates_.clear();
 
         // Sustain-held notes remain acoustically open after the physical key
-        // is released. Include their pitches in the sympathetic bank until
-        // the pedal is lifted; deduplicate pitches from overlapping voices.
+        // is released. Include their measured pitch and damping until the
+        // pedal is lifted. Duplicate pitches are collected only once.
         std::array<bool, 128> soundingNotes = heldNotes_;
         for (size_t voice = 0; voices_ && voice < maxVoices_; ++voice) {
             if (!sustainHeldVoices_[voice] || !voices_[voice].isActive())
@@ -1402,13 +1442,16 @@ private:
              note < soundingNotes.size() &&
              sympatheticFrequencies_.size() < SympatheticResonance::kMaxSympathetic;
              ++note) {
-            if (!soundingNotes[note]) continue;
-            sympatheticFrequencies_.push_back(
-                profile_->getKey(static_cast<int>(note)).fundamentalHz);
+            if (!soundingNotes[note])
+                continue;
+            const auto& key = profile_->getKey(static_cast<int>(note));
+            sympatheticFrequencies_.push_back(key.fundamentalHz);
+            sympatheticDecayRates_.push_back(sympatheticDecayForKey_(key));
         }
         sympathetic_.setPedalAmount(sustainPedal_);
-        sympathetic_.updateOpenStrings(sympatheticFrequencies_,
-                                        profile_->pedal.sympatheticGain * sympatheticGainScale_);
+        sympathetic_.updateOpenStrings(
+            sympatheticFrequencies_, sympatheticDecayRates_,
+            profile_->pedal.sympatheticGain * sympatheticGainScale_);
     }
 
     std::unique_ptr<Voice[]> voices_;
@@ -1430,6 +1473,7 @@ private:
     std::array<float, kMaxPolyphony> attackScaleAtVoiceStart_{};
     std::array<float, kMaxPolyphony> releaseScaleAtVoiceStart_{};
     std::vector<float> sympatheticFrequencies_;
+    std::vector<float> sympatheticDecayRates_;
     float sampleRate_ = 48000.0f;
     size_t maxVoices_ = kDefaultPolyphony;
     size_t activeCount_ = 0;
