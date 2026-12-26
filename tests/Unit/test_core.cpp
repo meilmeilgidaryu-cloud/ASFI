@@ -2150,8 +2150,11 @@ int main() {
     const KeyProfile transposedNeighbor = velocityManager.blendedKey(61, 112);
     assert(std::abs(transposedNeighbor.fundamentalHz / midiNoteToHz(61) - 1.0f) <
            1e-4f);
-    assert(std::abs(transposedNeighbor.partials[1].frequencyRatio - 3.0f) <
-           1e-5f);
+    // Once the two microphone Takes are blended, partials are combined and
+    // sorted by the synthesis bank. Validate the preserved spectral components
+    // by ratio, not by assuming a particular vector slot remains the third harmonic.
+    assert(hasPartialRatio(transposedNeighbor, 3.0f));
+    assert(hasPartialRatio(transposedNeighbor, 5.0f));
 
     // The selected multi-stage envelope must measurably shape a rendered note.
     KeyProfile stronglyDecayingKey = hardVelocityKey;
