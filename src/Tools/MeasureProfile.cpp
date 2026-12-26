@@ -124,11 +124,13 @@ bool makeSamplePathsPortable(sfs::InstrumentProfile& profile,
     const auto convert = [&](std::string& storedPath) {
         if (storedPath.empty())
             return true;
-        auto source = std::filesystem::weakly_canonical(
-            std::filesystem::u8path(storedPath), error);
+        auto sourcePath = std::filesystem::u8path(storedPath);
+        if (!sourcePath.is_absolute())
+            sourcePath = root / sourcePath;
+        auto source = std::filesystem::weakly_canonical(sourcePath, error);
         if (error) {
             error.clear();
-            source = std::filesystem::u8path(storedPath).lexically_normal();
+            source = sourcePath.lexically_normal();
         }
         auto relative = source.lexically_relative(root);
         if (relative.empty() || relative.is_absolute())
