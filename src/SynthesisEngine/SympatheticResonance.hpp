@@ -417,8 +417,8 @@ private:
         }
     }
 
-    // Allocate the full 88-note resonator banks in prepare(), not inline in
-    // VoiceManager/MainComponent objects. All audio-path access remains
+    // Allocate the full piano unison-string banks in prepare(), not inline
+    // in VoiceManager/MainComponent objects. All audio-path access remains
     // allocation-free after preparation.
     std::unique_ptr<ComplexResonator[]> resonators_;
     std::unique_ptr<ComplexResonator[]> scratchResonators_;
