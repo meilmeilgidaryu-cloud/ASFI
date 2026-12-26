@@ -90,12 +90,9 @@ public:
             // Store the unbent frequency; pitch bend can then retune each lane
             // without resetting its resonator state.
             soa_.setup(written, baseFrequency, decay, amp, sampleRate_);
-            // ResonatorSoA advances before mixing its first sample. Rotate
-            // the initial state by the actual bent frequency so output frame
-            // zero matches the measured phase at the acoustic onset.
-            const float initialStatePhase =
-                p.phase - kTwoPi * frequency / sampleRate_;
-            soa_.excite(written, force * 0.75f, initialStatePhase);
+            // Preserve the measured onset phase after detune and pitch bend.
+            soa_.exciteAtOutputPhase(
+                written, force * 0.75f, p.phase, frequency);
             ++written;
         }
         soa_.count = written;
