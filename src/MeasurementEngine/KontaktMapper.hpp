@@ -318,9 +318,18 @@ public:
         const std::string& rootDir) {
         KontaktAssetInventory inventory;
         std::error_code error;
-        const std::u8string rootUtf8(
-            reinterpret_cast<const char8_t*>(rootDir.data()), rootDir.size());
-        const auto root = std::filesystem::path(rootUtf8);
+        const auto root = std::filesystem::u8path(rootDir);
+        // The diagnostic is only needed when a library scan found no audio
+        // regions. Avoid constructing a recursive iterator for a genuinely
+        // empty root; on Windows this path is commonly under %TEMP%, whose
+        // ancestors can contain many unrelated application directories.
+        std::filesystem::directory_iterator direct(
+            root, std::filesystem::directory_options::skip_permission_denied,
+            error);
+        const std::filesystem::directory_iterator directEnd;
+        if (error || direct == directEnd)
+            return inventory;
+
         std::filesystem::recursive_directory_iterator it(
             root, std::filesystem::directory_options::skip_permission_denied,
             error);
