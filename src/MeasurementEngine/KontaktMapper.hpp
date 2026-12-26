@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <chrono>
 #include <cstdlib>
 #include <iterator>
 #include <filesystem>
@@ -82,12 +83,25 @@ public:
         return parsePath(path);
     }
 
-    static std::vector<KontaktSampleRef> scanLibrary(const std::string& rootDir) {
+    static std::vector<KontaktSampleRef> scanLibrary(
+        const std::string& rootDir,
+        const std::function<void(size_t, const std::string&)>& discoveryProgress = {},
+        const std::function<void(size_t, size_t, const std::string&)>& parseProgress = {}) {
         std::vector<KontaktSampleRef> result;
-        auto wavs = collectWavsRecursive(rootDir);
-        for (const auto& path : wavs) {
+        auto wavs = WavLoader::findAudioFiles(rootDir, discoveryProgress);
+        auto lastParseProgressAt = std::chrono::steady_clock::now();
+        for (size_t index = 0; index < wavs.size(); ++index) {
+            const auto& path = wavs[index];
             auto ref = parsePath(path);
             if (ref.valid) result.push_back(ref);
+
+            const size_t completed = index + 1;
+            const auto now = std::chrono::steady_clock::now();
+            if (parseProgress && (completed == 1 || completed == wavs.size() ||
+                now - lastParseProgressAt >= std::chrono::milliseconds(250))) {
+                parseProgress(completed, wavs.size(), path);
+                lastParseProgressAt = now;
+            }
         }
         std::sort(result.begin(), result.end(), [](const KontaktSampleRef& a, const KontaktSampleRef& b) {
             if (a.midiNote != b.midiNote) return a.midiNote < b.midiNote;
