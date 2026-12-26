@@ -346,6 +346,7 @@ bool saveInstrumentProfile(const InstrumentProfile& profile,
     // V4 append-only sidecar: persist whether each tonal profile's attack
     // timings came from AnalysisPipeline without changing v1-v3 key records.
     const auto writeAttackTimingFlag = [&](const KeyProfile& key) {
+        writePod(key.onsetDelayMs);
         writePod(key.hasMeasuredAttackTiming);
         return out.good();
     };
@@ -361,8 +362,11 @@ bool saveInstrumentProfile(const InstrumentProfile& profile,
         }
     }
     for (const auto& event : profile.sampleEventTakes) {
+        const float onsetDelayMs = event.hasTonalFeatures
+            ? event.tonalFeatures.onsetDelayMs : 0.0f;
         const bool measuredAttack = event.hasTonalFeatures &&
             event.tonalFeatures.hasMeasuredAttackTiming;
+        writePod(onsetDelayMs);
         writePod(measuredAttack);
     }
 
@@ -785,7 +789,13 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
 
     if (version >= 4) {
         const auto readAttackTimingFlag = [&](KeyProfile& key) {
-            return readPod(key.hasMeasuredAttackTiming);
+            if (!readPod(key.onsetDelayMs) ||
+                !readPod(key.hasMeasuredAttackTiming))
+                return false;
+            if (!std::isfinite(key.onsetDelayMs) ||
+                key.onsetDelayMs < 0.0f || key.onsetDelayMs > 250.0f)
+                return false;
+            return true;
         };
         for (int keyIndex = 0; keyIndex < profile.numKeys; ++keyIndex) {
             if (!readAttackTimingFlag(profile.keys[static_cast<size_t>(keyIndex)]))
@@ -799,12 +809,17 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
             }
         }
         for (auto& event : profile.sampleEventTakes) {
+            float onsetDelayMs = 0.0f;
             bool measuredAttack = false;
-            if (!readPod(measuredAttack) ||
+            if (!readPod(onsetDelayMs) || !readPod(measuredAttack) ||
+                !std::isfinite(onsetDelayMs) || onsetDelayMs < 0.0f ||
+                onsetDelayMs > 250.0f ||
                 (measuredAttack && !event.hasTonalFeatures))
                 return false;
-            if (event.hasTonalFeatures)
+            if (event.hasTonalFeatures) {
+                event.tonalFeatures.onsetDelayMs = onsetDelayMs;
                 event.tonalFeatures.hasMeasuredAttackTiming = measuredAttack;
+            }
         }
     }
 
