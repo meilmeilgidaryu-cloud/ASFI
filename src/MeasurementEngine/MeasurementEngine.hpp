@@ -993,6 +993,7 @@ public:
                     j.midiNote = midi;
                     j.mic = slot;
                     j.path = ref.path;
+                    j.pitchTuneCents = ref.pitchTuneCents;
                     j.midiVelocityMin = ref.midiVelocityMin;
                     j.midiVelocityMax = ref.midiVelocityMax;
                     j.velocityRangeKnown = ref.velocityRangeKnown;

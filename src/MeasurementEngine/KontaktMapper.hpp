@@ -98,6 +98,9 @@ struct KontaktSampleRef {
     int midiNote = -1;
     float velocityMin = 0.0f;
     float velocityMax = 1.0f;
+    // SFZ region tuning offset; applies to this sample after its physical
+    // frequency/inharmonicity has been measured.
+    float pitchTuneCents = 0.0f;
     int roundRobin = 0;
     int groupId = 0;
     int midiVelocityMin = 1;

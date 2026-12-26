@@ -36,6 +36,13 @@
 int main() {
     using namespace sfs;
 
+    // SFZ tune is in cents and transpose is converted from semitones.
+    assert(std::abs(sfzPitchAdjustmentRatio(81.0f) -
+                    std::exp2(81.0f / 1200.0f)) < 1.0e-7f);
+    assert(std::abs(sfzPitchAdjustmentRatio(-1200.0f) - 0.5f) < 1.0e-7f);
+    assert(sfzPitchAdjustmentRatio(std::numeric_limits<float>::quiet_NaN()) ==
+           1.0f);
+
     // HPSS complementary masks reconstruct the original magnitude field.
     {
         std::vector<std::vector<float>> magnitudes(24,
@@ -1005,6 +1012,7 @@ int main() {
                "<region>\n"
                "sample=\"C4 close.wav\"\n"
                "key=60\n"
+               "tune=81\n"
                "lovel=20\n"
                "hivel=120\n"
                "<region>\n"
@@ -1014,6 +1022,7 @@ int main() {
     const auto parsedRegions = SfzParser::parse(sfzPath.string(), sfzDir.string());
     assert(parsedRegions.size() == 1);
     assert(parsedRegions[0].midiNote == 60);
+    assert(std::abs(parsedRegions[0].pitchTuneCents - 81.0f) < 1.0e-6f);
     assert(parsedRegions[0].hasExplicitVelocityMapping);
     assert(!parsedRegions[0].hasVelocityHint);
     assert(std::abs(parsedRegions[0].velocityMin - 20.0f / 127.0f) < 1e-6f);
@@ -1031,8 +1040,8 @@ int main() {
         assert(out.good());
         out << "<control> default_path=\"alternate samples\"\n"
                "<global> lovel=12 hivel=96\n"
-               "<group> group=17 seq_length=3\n"
-               "<region> sample=\"Grand Piano/Sample C4.wav\" key=60 seq_position=2 "
+               "<group> group=17 seq_length=3 transpose=1\n"
+               "<region> sample=\"Grand Piano/Sample C4.wav\" key=60 seq_position=2 tune=81 "
                "mic_type=\"Neumann KM184\" mic_position=\"Close ORTF\" "
                "mic_orientation=cardioid "
                "mic_distance_mm=250 micdelay=0.35ms "
@@ -1068,6 +1077,7 @@ int main() {
     assert(!layeredRegions[0].hasVelocityHint);
     assert(layeredRegions[0].midiVelocityMin == 12);
     assert(layeredRegions[0].midiVelocityMax == 96);
+    assert(std::abs(layeredRegions[0].pitchTuneCents - 181.0f) < 1.0e-6f);
     assert(layeredRegions[0].micType == "Neumann KM184");
     assert(layeredRegions[0].micPositionName == "Close ORTF");
     assert(layeredRegions[0].mic == KontaktMicPosition::Close);
