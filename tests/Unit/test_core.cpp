@@ -2494,6 +2494,15 @@ int main() {
 
     reportTestStage("completed: MIDI");
 
+    // Shared-mode period requests are rounded to an endpoint-supported
+    // fundamental period and remain inside the advertised frame range.
+    assert(resolveWasapiSharedPeriodFrames(256, 48, 128, 480) == 272);
+    assert(resolveWasapiSharedPeriodFrames(64, 48, 128, 480) == 128);
+    assert(resolveWasapiSharedPeriodFrames(6912, 48, 128, 480) == 464);
+    assert(resolveWasapiSharedPeriodFrames(256, 0, 128, 480) == 0);
+    assert(resolveWasapiSharedPeriodFrames(256, 48, 0, 480) == 0);
+    assert(resolveWasapiSharedPeriodFrames(256, 48, 480, 128) == 0);
+
     // WASAPI endpoint failure must still leave a usable offline callback.
     WasapiDevice offlineAudio;
     AudioSettings offlineSettings;

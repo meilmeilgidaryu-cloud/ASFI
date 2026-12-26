@@ -201,7 +201,7 @@ bool WasapiDevice::initialize(const AudioSettings& settings,
     stopEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     bufferEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 
-    if (stopEvent_ && bufferEvent_ && startSharedMode(settings)) {
+    if (stopEvent_ && bufferEvent_ && startAudioStream(settings)) {
         bool scratchReady = false;
         try {
             const size_t capacity = std::max<size_t>(bufferFrameCount_, 256);
@@ -316,7 +316,7 @@ void WasapiDevice::shutdown() {
 }
 
 #ifdef _WIN32
-bool WasapiDevice::startSharedMode(const AudioSettings& settings) {
+bool WasapiDevice::startAudioStream(const AudioSettings& settings) {
     const HRESULT comHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (SUCCEEDED(comHr))
         comInitialized_ = true;
@@ -371,15 +371,92 @@ bool WasapiDevice::startSharedMode(const AudioSettings& settings) {
         expectedBlockAlign != mixFormat_->nBlockAlign)
         return false;
     if (extendedMix && extendedMix->Samples.wValidBitsPerSample != 0 &&
-        (extendedMix->Samples.wValidBitsPerSample > mixBits ||
-         extendedMix->Samples.wValidBitsPerSample == 0))
+        extendedMix->Samples.wValidBitsPerSample > mixBits)
         return false;
 
-    // For shared-mode event-driven streams Windows chooses the engine's
-    // periodicity and buffer size. Both duration parameters must be zero.
-    hr = client_->Initialize(AUDCLNT_SHAREMODE_SHARED,
-                             AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-                             0, 0, mixFormat_, nullptr);
+    // Preserve the endpoint's channel/sample representation while requesting
+    // the selected rate. Windows must confirm this exact format before start.
+    mixFormat_->nSamplesPerSec = static_cast<DWORD>(settings.sampleRate);
+    mixFormat_->nAvgBytesPerSec =
+        mixFormat_->nSamplesPerSec * mixFormat_->nBlockAlign;
+
+    WAVEFORMATEX* closestMatch = nullptr;
+    const AUDCLNT_SHAREMODE shareMode = settings.exclusiveMode
+        ? AUDCLNT_SHAREMODE_EXCLUSIVE : AUDCLNT_SHAREMODE_SHARED;
+    hr = client_->IsFormatSupported(
+        shareMode, mixFormat_,
+        settings.exclusiveMode ? nullptr : &closestMatch);
+    if (closestMatch)
+        CoTaskMemFree(closestMatch);
+    if (hr != S_OK)
+        return false;
+
+    if (settings.exclusiveMode) {
+        // Exclusive mode allows the application to request the endpoint period
+        // directly. Some devices require the period to be frame-aligned; retry
+        // once with the aligned frame count reported by IAudioClient.
+        const auto durationForFrames = [&](uint32_t frames) -> REFERENCE_TIME {
+            const uint64_t numerator =
+                static_cast<uint64_t>(frames) * 10000000ULL +
+                static_cast<uint64_t>(settings.sampleRate / 2);
+            return static_cast<REFERENCE_TIME>(
+                numerator / static_cast<uint64_t>(settings.sampleRate));
+        };
+        REFERENCE_TIME requestedDuration =
+            durationForFrames(static_cast<uint32_t>(settings.bufferSize));
+        hr = client_->Initialize(
+            AUDCLNT_SHAREMODE_EXCLUSIVE,
+            AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+            requestedDuration, requestedDuration, mixFormat_, nullptr);
+        if (hr == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED) {
+            UINT32 alignedFrames = 0;
+            if (SUCCEEDED(client_->GetBufferSize(&alignedFrames)) &&
+                alignedFrames > 0) {
+                requestedDuration = durationForFrames(alignedFrames);
+                hr = client_->Initialize(
+                    AUDCLNT_SHAREMODE_EXCLUSIVE,
+                    AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                    requestedDuration, requestedDuration, mixFormat_, nullptr);
+            }
+        }
+    } else {
+        // On Windows 10+, IAudioClient3 can honour a requested shared-mode
+        // period. Older endpoints fall back to the Windows engine period; the
+        // actual frame count is always returned to the UI for transparency.
+        bool initializedWithClient3 = false;
+        IAudioClient3* client3 = nullptr;
+        if (SUCCEEDED(client_->QueryInterface(
+                __uuidof(IAudioClient3),
+                reinterpret_cast<void**>(&client3))) && client3) {
+            UINT32 defaultPeriod = 0;
+            UINT32 fundamentalPeriod = 0;
+            UINT32 minimumPeriod = 0;
+            UINT32 maximumPeriod = 0;
+            hr = client3->GetSharedModeEnginePeriod(
+                mixFormat_, &defaultPeriod, &fundamentalPeriod,
+                &minimumPeriod, &maximumPeriod);
+            if (SUCCEEDED(hr)) {
+                const uint32_t requestedPeriod =
+                    resolveWasapiSharedPeriodFrames(
+                        static_cast<uint32_t>(settings.bufferSize),
+                        fundamentalPeriod, minimumPeriod, maximumPeriod);
+                if (requestedPeriod != 0) {
+                    hr = client3->InitializeSharedAudioStream(
+                        AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                        requestedPeriod, mixFormat_, nullptr);
+                    initializedWithClient3 = SUCCEEDED(hr);
+                }
+            }
+            client3->Release();
+        }
+
+        if (!initializedWithClient3) {
+            hr = client_->Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                0, 0, mixFormat_, nullptr);
+        }
+    }
     if (FAILED(hr))
         return false;
 
@@ -399,8 +476,8 @@ bool WasapiDevice::startSharedMode(const AudioSettings& settings) {
     if (FAILED(hr) || !renderClient_)
         return false;
 
-    // The caller prepares the DSP using actualSampleRate_ before starting
-    // the client and its render thread.
+    // The caller prepares the DSP using the active endpoint's actual format
+    // before starting the client and its render thread.
     return true;
 }
 
