@@ -1773,20 +1773,26 @@ int main() {
     assert(!transientOnsetAnalysis.partials.empty());
     assert(std::abs(transientOnsetAnalysis.onsetDelayMs -
                     expectedTransientNoteMs) < 0.5f);
+    reportTestStage("completed: transient onset assertions");
 
     // Microphone annotation parsing does not infer a distance from a generic
     // "close" label, but records explicitly named type, angle, distance and delay.
+    reportTestStage("starting: microphone metadata parsing");
     KontaktSampleRef micMetadata;
+    reportTestStage("created: microphone metadata fixture");
     KontaktMapper::inferMicMetadata(
         micMetadata, "Close Neumann KM184 cardioid dist_25cm delay_0.7ms");
+    reportTestStage("completed: microphone metadata parser");
     assert(micMetadata.mic == KontaktMicPosition::Close);
     assert(micMetadata.micType == "neumann");
     assert(micMetadata.micOrientation == "cardioid");
     assert(std::abs(micMetadata.micDistanceMeters - 0.25f) < 1e-6f);
     assert(std::abs(micMetadata.explicitMicDelayMs - 0.7f) < 1e-5f);
+    reportTestStage("completed: microphone metadata assertions");
 
     // MIDI velocities are exact integer buckets and each velocity can resolve
     // multiple round-robin takes while retaining each source sample separately.
+    reportTestStage("starting: velocity take mapping fixtures");
     KeyVelocityTakes velocityKey;
     VelocityTakeProfile quietTake;
     quietTake.midiVelocityMin = 1;
@@ -1826,6 +1832,7 @@ int main() {
     assert(velocityKey.takesForVelocity(0).empty());
     assert(velocityKey.isVelocityMeasured(1));
     assert(velocityKey.isVelocityMeasured(127));
+    reportTestStage("completed: multi-take velocity mapping");
 
     // Sparse exact-velocity samples still resolve every MIDI input, but only
     // the recorded velocity points are labeled as directly measured.
@@ -1890,6 +1897,7 @@ int main() {
     filenameHintOnlyMap.completeMissingVelocities();
     assert(filenameHintOnlyMap.takesForVelocity(64).empty());
     assert(!filenameHintOnlyMap.isVelocityMeasured(64));
+    reportTestStage("completed: sparse and unlayered velocity mapping");
 
     // Version-3 profile serialization round-trips Take variations, event
     // source provenance/tonal features, and the append-only mic/velocity data.
@@ -1900,6 +1908,7 @@ int main() {
     const std::string serializedProfilePathUtf8(
         reinterpret_cast<const char*>(serializedProfilePath8.data()),
         serializedProfilePath8.size());
+    reportTestStage("starting: profile serialization fixture");
     auto serializationSource = createDefaultPianoProfileStorage();
     serializationSource->keyVelocityTakes[39] = velocityKey;
     serializationSource->micKeyVelocityTakes[
@@ -1969,9 +1978,12 @@ int main() {
     unpitchedEvent.hasAudioFeatures = true;
     serializationSource->sampleEventTakes.push_back(unpitchedEvent);
 
+    reportTestStage("prepared: profile serialization fixture");
     assert(saveInstrumentProfile(*serializationSource, serializedProfilePathUtf8));
+    reportTestStage("saved: profile serialization fixture");
     auto serializationLoaded = std::make_unique<InstrumentProfile>();
     assert(loadInstrumentProfile(*serializationLoaded, serializedProfilePathUtf8));
+    reportTestStage("loaded: profile serialization fixture");
     assert(serializationLoaded->keyVelocityTakes[39].takes.size() == 2);
     assert(serializationLoaded->keyVelocityTakes[39].takesForVelocity(1).front() == 0);
     assert(serializationLoaded->keyVelocityTakes[39].takesForVelocity(127).front() == 1);
