@@ -871,8 +871,10 @@ int main() {
     ResonatorSoA phaseAlignedRenderer;
     phaseAlignedRenderer.setup(
         0, renderedPartialFrequency, 0.0f, 1.0f, 48000.0f);
-    phaseAlignedRenderer.excite(
-        0, 0.7f, renderedPhaseFixture.front().phase);
+    const float phaseAlignedInitialState =
+        renderedPhaseFixture.front().phase -
+        kTwoPi * renderedPartialFrequency / 48000.0f;
+    phaseAlignedRenderer.excite(0, 0.7f, phaseAlignedInitialState);
     const float firstRenderedSample = phaseAlignedRenderer.process();
     assert(std::abs(firstRenderedSample -
                     renderedFrequencySine.front()) < 0.01f);
