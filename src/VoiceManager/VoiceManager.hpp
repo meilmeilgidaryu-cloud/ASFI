@@ -493,14 +493,70 @@ private:
         const KeyVelocityTakes& takeSet, int midiVelocity,
         uint16_t& roundRobinCursor, bool advanceRoundRobin) noexcept {
         const auto& candidates = takeSet.takesForVelocity(midiVelocity);
-        if (candidates.empty())
+        if (!candidates.empty()) {
+            const size_t selected = advanceRoundRobin
+                ? static_cast<size_t>(roundRobinCursor++) % candidates.size()
+                : 0;
+            const size_t takeIndex = candidates[selected];
+            if (takeIndex < takeSet.takes.size())
+                return &takeSet.takes[takeIndex];
+        }
+
+        // Some SFZ/filename-derived Takes carry a velocity hint or range but
+        // do not populate every integer MIDI lookup bucket. An empty bucket
+        // must not discard an available acoustic recording and fall back to
+        // the synthetic partial bank. Resolve the nearest measured layer
+        // directly from the immutable Take descriptors; this scan allocates
+        // nothing and is bounded by the small per-key Take count.
+        if (takeSet.takes.empty())
             return nullptr;
-        const size_t selected = advanceRoundRobin
-            ? static_cast<size_t>(roundRobinCursor++) % candidates.size()
-            : 0;
-        const size_t takeIndex = candidates[selected];
-        return takeIndex < takeSet.takes.size()
-            ? &takeSet.takes[takeIndex] : nullptr;
+
+        const auto distanceToTake = [midiVelocity](
+            const VelocityTakeProfile& take) noexcept {
+            if (take.velocityRangeKnown) {
+                const int low = std::clamp(take.midiVelocityMin, 1, 127);
+                const int high = std::clamp(take.midiVelocityMax, low, 127);
+                return midiVelocity < low ? low - midiVelocity
+                    : (midiVelocity > high ? midiVelocity - high : 0);
+            }
+            if (take.midiVelocity > 0)
+                return std::abs(midiVelocity -
+                    std::clamp(take.midiVelocity, 1, 127));
+            if (take.hasVelocityHint) {
+                const int low = std::clamp(take.midiVelocityMin, 1, 127);
+                const int high = std::clamp(take.midiVelocityMax, low, 127);
+                const int center = (low + high) / 2;
+                return std::abs(midiVelocity - center);
+            }
+            // An unlabelled Take is still a real source recording. Use it
+            // rather than silently changing to the synthetic renderer.
+            return 0;
+        };
+
+        int bestDistance = std::numeric_limits<int>::max();
+        size_t bestCount = 0;
+        for (const auto& take : takeSet.takes) {
+            const int distance = distanceToTake(take);
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                bestCount = 1;
+            } else if (distance == bestDistance) {
+                ++bestCount;
+            }
+        }
+        if (bestCount == 0)
+            return nullptr;
+
+        size_t selectedOrdinal = advanceRoundRobin
+            ? static_cast<size_t>(roundRobinCursor++) % bestCount : 0;
+        for (const auto& take : takeSet.takes) {
+            if (distanceToTake(take) != bestDistance)
+                continue;
+            if (selectedOrdinal == 0)
+                return &take;
+            --selectedOrdinal;
+        }
+        return nullptr;
     }
 
     static float relativeTakeLevel_(
