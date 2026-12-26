@@ -51,14 +51,22 @@ inline uint32_t resolveWasapiSharedPeriodFrames(
     if (fundamentalFrames == 0 || minimumFrames == 0 ||
         maximumFrames < minimumFrames)
         return 0;
-    const uint32_t maximumSteps =
-        (maximumFrames - minimumFrames) / fundamentalFrames;
-    const uint32_t bounded = std::min(
-        maximumFrames, std::max(minimumFrames, requestedFrames));
-    const uint64_t distance = static_cast<uint64_t>(bounded - minimumFrames);
-    uint64_t steps = (distance + fundamentalFrames / 2u) / fundamentalFrames;
-    steps = std::min<uint64_t>(steps, maximumSteps);
-    return minimumFrames + static_cast<uint32_t>(steps) * fundamentalFrames;
+
+    // IAudioClient3 requires PeriodInFrames to be an integer multiple of the
+    // fundamental period. The minimum period is a lower bound, not an offset.
+    const uint64_t minMultiple =
+        (static_cast<uint64_t>(minimumFrames) + fundamentalFrames - 1u) /
+        fundamentalFrames;
+    const uint64_t maxMultiple = maximumFrames / fundamentalFrames;
+    if (minMultiple > maxMultiple)
+        return 0;
+
+    const uint64_t roundedMultiple =
+        (static_cast<uint64_t>(requestedFrames) + fundamentalFrames / 2u) /
+        fundamentalFrames;
+    const uint64_t selectedMultiple = std::min(
+        maxMultiple, std::max(minMultiple, roundedMultiple));
+    return static_cast<uint32_t>(selectedMultiple * fundamentalFrames);
 }
 
 // Lock-free snapshot of the most recent WASAPI render activity. Deadline
