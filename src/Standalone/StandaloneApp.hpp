@@ -215,7 +215,10 @@ public:
             [this](const MeasurementProgressInfo& progress) {
                 MeasurementUiMessage message;
                 message.progress = progress;
-                message.complete = progress.overallProgress >= 1.0f;
+                // The engine's final 100% notification is followed by profile
+                // publication in this worker. Only the terminal message below
+                // marks the UI phase complete after that handoff is queued.
+                message.complete = false;
                 message.status = progress.detail;
                 // Measurement runs on one worker thread; the UI thread owns
                 // all MainComponent state and drains this queue.
