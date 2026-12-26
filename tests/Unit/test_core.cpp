@@ -1536,6 +1536,75 @@ int main() {
     }
     reportTestStage("completed: stiff-string partial mapping");
 
+    // A piano note must excite the individual strings in its unison group.
+    // Offsets are note-stable, centered around the measured pitch, and kept
+    // subtle when a source measurement has not supplied string detuning yet.
+    reportTestStage("starting: unison string excitation model");
+    {
+        KeyProfile twoStringKey;
+        twoStringKey.numStrings = 2;
+        std::array<float, 3> twoStringDetunes{};
+        assert(StringExcitationModel::resolveDetunings(
+                   twoStringKey, 48, twoStringDetunes) == 2);
+        assert(std::abs(twoStringDetunes[0] + twoStringDetunes[1]) < 1.0e-6f);
+        assert(std::abs(twoStringDetunes[0] - twoStringDetunes[1]) > 0.5f);
+        assert(std::abs(twoStringDetunes[0] - twoStringDetunes[1]) < 2.0f);
+        std::array<float, 3> repeatedDetunes{};
+        StringExcitationModel::resolveDetunings(
+            twoStringKey, 48, repeatedDetunes);
+        assert(twoStringDetunes == repeatedDetunes);
+        std::array<float, 3> adjacentKeyDetunes{};
+        StringExcitationModel::resolveDetunings(
+            twoStringKey, 49, adjacentKeyDetunes);
+        assert(std::abs(twoStringDetunes[0] - adjacentKeyDetunes[0]) > 1.0e-3f);
+
+        KeyProfile threeStringKey;
+        threeStringKey.numStrings = 3;
+        std::array<float, 3> threeStringDetunes{};
+        assert(StringExcitationModel::resolveDetunings(
+                   threeStringKey, 60, threeStringDetunes) == 3);
+        const float threeStringMean =
+            (threeStringDetunes[0] + threeStringDetunes[1] +
+             threeStringDetunes[2]) / 3.0f;
+        assert(std::abs(threeStringMean) < 1.0e-6f);
+        const auto [minimumDetune, maximumDetune] = std::minmax_element(
+            threeStringDetunes.begin(), threeStringDetunes.end());
+        assert(*maximumDetune - *minimumDetune > 1.0f);
+        assert(std::abs(*minimumDetune) < 1.5f);
+        assert(std::abs(*maximumDetune) < 1.5f);
+
+        // Explicit source detuning takes priority over the procedural unison
+        // fallback and is centered without changing relative string offsets.
+        threeStringKey.stringDetuneCents = {-2.0f, 0.5f, 1.5f};
+        assert(StringExcitationModel::resolveDetunings(
+                   threeStringKey, 60, threeStringDetunes) == 3);
+        assert(std::abs(threeStringDetunes[0] + 2.0f) < 1.0e-6f);
+        assert(std::abs(threeStringDetunes[1] - 0.5f) < 1.0e-6f);
+        assert(std::abs(threeStringDetunes[2] - 1.5f) < 1.0e-6f);
+
+        // Malformed metadata cannot push a string outside the bounded pitch
+        // range, and bass notes with one string remain a single oscillator.
+        threeStringKey.stringDetuneCents = {
+            std::numeric_limits<float>::quiet_NaN(), 100.0f, -100.0f
+        };
+        StringExcitationModel::resolveDetunings(
+            threeStringKey, 60, threeStringDetunes);
+        for (float cents : threeStringDetunes) {
+            assert(std::isfinite(cents));
+            assert(std::abs(cents) <= 25.0f);
+        }
+        KeyProfile bassKey;
+        bassKey.numStrings = 1;
+        bassKey.stringDetuneCents = {5.0f, 0.0f, 0.0f};
+        assert(StringExcitationModel::resolveDetunings(
+                   bassKey, 24, twoStringDetunes) == 1);
+        assert(twoStringDetunes[0] == 0.0f);
+        assert(ResonatorSoA::kMax >= kMaxPartialsPerVoice * 3);
+        const float low = StringExcitationModel::frequencyWithDetuning(440.0f, -1.0f);
+        const float high = StringExcitationModel::frequencyWithDetuning(440.0f, 1.0f);
+        assert(low < 440.0f && high > 440.0f);
+    }
+    reportTestStage("completed: unison string excitation model");
 
     // A persistent non-harmonic peak is recorded as a body resonance mode,
     // separately from the note's harmonic partial series.
