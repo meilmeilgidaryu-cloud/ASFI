@@ -369,8 +369,11 @@ public:
                     const auto makeRelative = [&](std::string& storedPath) {
                         if (storedPath.empty()) return true;
                         std::error_code pathError;
+                        auto sourcePath = std::filesystem::u8path(storedPath);
+                        if (!sourcePath.is_absolute())
+                            sourcePath = root / sourcePath;
                         auto source = std::filesystem::weakly_canonical(
-                            std::filesystem::u8path(storedPath), pathError);
+                            sourcePath, pathError);
                         if (pathError) return false;
                         const auto relative = source.lexically_relative(root);
                         if (relative.empty() || relative.is_absolute())
