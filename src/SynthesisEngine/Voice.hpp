@@ -9,6 +9,7 @@
 #include "DSP/Noise.hpp"
 #include "DSP/Filter.hpp"
 #include "DSP/ParallelFilterBank.hpp"
+#include "StringExcitation.hpp"
 #include "SympatheticResonance.hpp"
 #include "MechanicalNoise.hpp"
 #include <cmath>
@@ -101,38 +102,10 @@ public:
         // we never duplicate those spectra just because the key is physically
         // multi-string. The procedural fallback already has deterministic
         // non-zero stringDetuneCents and therefore uses the same unison path.
-        const size_t declaredStringCount = static_cast<size_t>(
-            std::clamp(key.numStrings, 1, 3));
-        std::array<float, 3> centeredStringDetunes{};
-        float minimumStringDetune = 0.0f;
-        float maximumStringDetune = 0.0f;
-        float meanStringDetune = 0.0f;
-        if (declaredStringCount > 1) {
-            for (size_t stringIndex = 0;
-                 stringIndex < declaredStringCount; ++stringIndex) {
-                const float detune = std::isfinite(
-                    key.stringDetuneCents[stringIndex])
-                    ? clamp(key.stringDetuneCents[stringIndex], -12.0f, 12.0f)
-                    : 0.0f;
-                centeredStringDetunes[stringIndex] = detune;
-                meanStringDetune += detune;
-            }
-            meanStringDetune /= static_cast<float>(declaredStringCount);
-            minimumStringDetune = std::numeric_limits<float>::max();
-            maximumStringDetune = std::numeric_limits<float>::lowest();
-            for (size_t stringIndex = 0;
-                 stringIndex < declaredStringCount; ++stringIndex) {
-                centeredStringDetunes[stringIndex] -= meanStringDetune;
-                minimumStringDetune = std::min(
-                    minimumStringDetune, centeredStringDetunes[stringIndex]);
-                maximumStringDetune = std::max(
-                    maximumStringDetune, centeredStringDetunes[stringIndex]);
-            }
-        }
-        const bool hasResolvedUnison = declaredStringCount > 1 &&
-            maximumStringDetune - minimumStringDetune > 0.08f;
+        std::array<float, StringExcitationModel::kMaximumStrings>
+            centeredStringDetunes{};
         const size_t renderStringCount =
-            hasResolvedUnison ? declaredStringCount : size_t{1};
+            StringExcitationModel::resolveDetunings(key, centeredStringDetunes);
         const size_t partialsPerString = std::min(n, kMaxPartialsPerVoice);
         const float stringGain = 1.0f /
             static_cast<float>(renderStringCount);
@@ -140,10 +113,8 @@ public:
         size_t written = 0;
         for (size_t stringIndex = 0;
              stringIndex < renderStringCount; ++stringIndex) {
-            const float stringDetuneCents = hasResolvedUnison
-                ? centeredStringDetunes[stringIndex] : 0.0f;
             const float stringFrequencyRatio =
-                centsToRatio(stringDetuneCents);
+                centsToRatio(centeredStringDetunes[stringIndex]);
             for (size_t i = 0; i < partialsPerString; ++i) {
                 const auto& p = key.partials[i];
                 if (!std::isfinite(p.frequencyRatio) ||
