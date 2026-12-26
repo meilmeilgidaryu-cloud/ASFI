@@ -705,7 +705,7 @@ int main() {
     }
 
     const auto discoveredSfz = SfzParser::findSfzFiles(wavTestDir.string());
-    assert(discoveredSfz.size() == 2);
+    assert(discoveredSfz.size() == 5);
 
     // Filename-mapped Take layers preserve the note token ahead of velocity,
     // RR and microphone numbers in the same filename.
