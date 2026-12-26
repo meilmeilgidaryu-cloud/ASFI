@@ -604,7 +604,11 @@ public:
 
         fs::path searchRoot = selectedRoot;
         for (size_t depth = 0; depth <= maxAncestorLevels; ++depth) {
-            const auto candidates = findSfzFiles(searchRoot.string());
+            const auto searchRoot8 = searchRoot.u8string();
+            const std::string searchRootUtf8(
+                reinterpret_cast<const char*>(searchRoot8.data()),
+                searchRoot8.size());
+            const auto candidates = findSfzFiles(searchRootUtf8);
             std::vector<std::string> matching;
             for (const auto& sfz : candidates) {
                 const auto regions = parse(sfz);
