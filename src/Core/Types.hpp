@@ -64,21 +64,41 @@ struct MultiStageDecay {
     int numStages = 1;
 
     float evaluate(float t) const noexcept {
-        if (numStages <= 0) return 0.0f;
-        float amp = 1.0f;
-        float prevT = 0.0f;
-        for (int i = 0; i < numStages; ++i) {
-            const auto& s = stages[i];
-            if (t < s.timeSeconds) break;
-            const float dt = std::min(t, (i + 1 < numStages) ? stages[i + 1].timeSeconds : t) - prevT;
-            amp *= std::exp(-s.rate * dt);
-            prevT = s.timeSeconds;
+        if (numStages <= 0 || !std::isfinite(t) || t <= 0.0f)
+            return numStages > 0 ? 1.0f : 0.0f;
+
+        const int count = std::clamp(numStages, 1,
+                                     static_cast<int>(stages.size()));
+        float amplitude = 1.0f;
+        float segmentStart = 0.0f;
+
+        // Each stage's rate is active from its timeSeconds until the next
+        // stage begins. The previous implementation integrated the final
+        // stage once inside the loop and a second time afterwards, causing
+        // the entire late decay slope to be applied twice.
+        for (int index = 0; index < count; ++index) {
+            const auto& stage = stages[static_cast<size_t>(index)];
+            const float start = std::max(
+                segmentStart,
+                std::isfinite(stage.timeSeconds)
+                    ? std::max(0.0f, stage.timeSeconds) : segmentStart);
+            const float rate = std::isfinite(stage.rate)
+                ? std::max(0.0f, stage.rate) : 0.0f;
+            const float nextStart = index + 1 < count
+                ? std::max(start, std::isfinite(
+                    stages[static_cast<size_t>(index + 1)].timeSeconds)
+                    ? stages[static_cast<size_t>(index + 1)].timeSeconds
+                    : start)
+                : t;
+            const float end = std::min(t, nextStart);
+
+            if (end > start)
+                amplitude *= std::exp(-rate * (end - start));
+            if (t <= nextStart)
+                break;
+            segmentStart = nextStart;
         }
-        if (t > stages[numStages - 1].timeSeconds) {
-            const float dt = t - stages[numStages - 1].timeSeconds;
-            amp *= std::exp(-stages[numStages - 1].rate * dt);
-        }
-        return amp;
+        return std::clamp(amplitude, 0.0f, 1.0f);
     }
 };
 
@@ -289,6 +309,10 @@ struct KeyProfile {
     float keyOffNoiseGain = 0.05f;
     float confidence = 1.0f;
 
+    // Runtime-only marker: the selected velocity Take already carries its
+    // measured layer loudness. Do not apply the legacy velocity amplitude
+    // multiplier a second time in the voice renderer.
+    bool hasMeasuredVelocityTake = false;
 };
 
 // One tonal profile per microphone slot

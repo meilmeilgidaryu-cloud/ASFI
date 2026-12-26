@@ -177,11 +177,43 @@ public:
                 avgMag[k] > minimumPeakMagnitude) {
 
                 TrackedPartial p;
-                p.frequency = freqs[k];
-                p.amplitude = avgMag[k];
-                p.harmonicNumber = static_cast<int>(std::round(p.frequency / expectedF0));
+
+                // CQT bins are uniformly spaced in log-frequency. A
+                // three-point parabolic interpolation in log magnitude gives
+                // a sub-bin estimate instead of snapping every piano partial
+                // to one of only 36 bins per octave.
+                const float leftMagnitude =
+                    std::max(avgMag[k - 1], 1.0e-12f);
+                const float centerMagnitude =
+                    std::max(avgMag[k], 1.0e-12f);
+                const float rightMagnitude =
+                    std::max(avgMag[k + 1], 1.0e-12f);
+                const float leftLog = std::log(leftMagnitude);
+                const float centerLog = std::log(centerMagnitude);
+                const float rightLog = std::log(rightMagnitude);
+                const float curvature =
+                    leftLog - 2.0f * centerLog + rightLog;
+                const float fractionalBin = std::abs(curvature) > 1.0e-8f
+                    ? clamp(0.5f * (leftLog - rightLog) / curvature,
+                            -0.5f, 0.5f)
+                    : 0.0f;
+                const float logBinWidth =
+                    std::log(freqs[k + 1] / freqs[k]);
+                p.frequency = freqs[k] *
+                    std::exp(fractionalBin * logBinWidth);
+                p.amplitude = std::exp(
+                    centerLog - 0.25f * (leftLog - rightLog) * fractionalBin);
+                p.harmonicNumber = static_cast<int>(
+                    std::round(p.frequency / expectedF0));
                 if (p.harmonicNumber < 1) p.harmonicNumber = 1;
-                p.confidence = std::min(1.0f, avgMag[k] * 10.0f);
+                const float peakContrast = std::max(
+                    0.0f, centerMagnitude -
+                        0.5f * (leftMagnitude + rightMagnitude));
+                p.confidence = clamp(
+                    std::min(1.0f, p.amplitude * 10.0f) *
+                        (0.5f + 0.5f * peakContrast /
+                            std::max(centerMagnitude, 1.0e-12f)),
+                    0.0f, 1.0f);
                 result.push_back(p);
             }
         }

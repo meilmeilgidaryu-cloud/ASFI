@@ -805,6 +805,30 @@ int main() {
     assert(stereoMetrics.stereoWidth > 0.1f);
     assert(std::abs(stereoMetrics.interChannelDelayMs) < 2.5f);
     assert(stereoMetrics.spectralCentroidHz > 0.0f);
+    const auto measured440 = std::min_element(
+        stereoMetrics.partials.begin(), stereoMetrics.partials.end(),
+        [](const Partial& left, const Partial& right) {
+            return std::abs(left.frequencyRatio - 1.0f) <
+                   std::abs(right.frequencyRatio - 1.0f);
+        });
+    assert(measured440 != stereoMetrics.partials.end());
+    assert(std::abs(measured440->frequencyRatio * 440.0f - 440.0f) < 4.0f);
+
+    // The partial-phase estimator must preserve a known attack phase rather
+    // than leaving every harmonic at the renderer's default phase of zero.
+    constexpr float sourcePhase = 0.73f;
+    std::vector<float> phasedSine(8192);
+    for (size_t i = 0; i < phasedSine.size(); ++i) {
+        const float t = static_cast<float>(i) / 48000.0f;
+        phasedSine[i] = 0.7f * std::cos(
+            2.0f * kPi * 440.0f * t + sourcePhase);
+    }
+    std::vector<PartialRefiner::RefinedPartial> phaseFixture{
+        {440.0f, 1.0f, 0.0f, 1.0f, 1}
+    };
+    PartialRefiner::estimatePhases(
+        phaseFixture, phasedSine.data(), phasedSine.size(), 48000.0f, 0.0f);
+    assert(std::abs(phaseFixture.front().phase - sourcePhase) < 0.05f);
 
     // A persistent non-harmonic peak is recorded as a body resonance mode,
     // separately from the note's harmonic partial series.
@@ -1671,6 +1695,167 @@ int main() {
     for (int block = 0; block < 1024 && manager.activeVoices() > 0; ++block)
         manager.processBlock(left.data(), right.data(), 128);
     assert(manager.activeVoices() == 0);
+
+    // Multi-stage decay segments are continuous and each measured rate is
+    // integrated once. The final stage used to be multiplied twice.
+    MultiStageDecay decayCurve;
+    decayCurve.numStages = 3;
+    decayCurve.stages[0] = {0.0f, 1.0f};
+    decayCurve.stages[1] = {0.1f, 2.0f};
+    decayCurve.stages[2] = {0.5f, 4.0f};
+    assert(std::abs(decayCurve.evaluate(0.1f) - std::exp(-0.1f)) < 1e-5f);
+    assert(std::abs(decayCurve.evaluate(0.2f) - std::exp(-0.3f)) < 1e-5f);
+    assert(std::abs(decayCurve.evaluate(0.6f) -
+                    std::exp(-1.3f)) < 1e-5f);
+
+    // Kawai-style measured profiles must use the actual MIDI velocity Take
+    // and the nearest measured pitch anchor instead of a static/default key.
+    auto measuredTakeStorage = std::make_unique<InstrumentProfile>();
+    auto& measuredTakeProfile = *measuredTakeStorage;
+    measuredTakeProfile.name = "Measured velocity regression";
+    measuredTakeProfile.numKeys = kNumKeys;
+    measuredTakeProfile.lowestMidiNote = kMidiNoteMin;
+    measuredTakeProfile.hasMicProfiles = true;
+    measuredTakeProfile.defaultMicBlend = {0.0f, 1.0f, 0.0f, 0.0f};
+    KeyProfile& measuredAnchor =
+        measuredTakeProfile.getMicKey(MicSlot::Player, 60);
+    measuredAnchor.fundamentalHz = midiNoteToHz(60);
+    measuredAnchor.inharmonicityB = 0.001f;
+    measuredAnchor.attackTime = 0.012f;
+    measuredAnchor.releaseTime = 0.2f;
+    measuredAnchor.decay.numStages = 1;
+    measuredAnchor.decay.stages[0] = {0.0f, 1.0f};
+    measuredAnchor.partials = {
+        {1.0f, 1.0f, 0.0f, 0.01f, 0.0f, 1.0f},
+        {2.0f, 0.5f, 0.0f, 0.01f, 0.0f, 1.0f}
+    };
+
+    auto& measuredTakeSet = measuredTakeProfile.micKeyVelocityTakes[1][60 - kMidiNoteMin];
+    VelocityTakeProfile quietLayer;
+    quietLayer.midiVelocityMin = 1;
+    quietLayer.midiVelocityMax = 63;
+    quietLayer.velocityRangeKnown = true;
+    quietLayer.hasExplicitVelocityMapping = true;
+    quietLayer.fundamentalHz = midiNoteToHz(60);
+    quietLayer.inharmonicityB = 0.001f;
+    quietLayer.attackTime = 0.025f;
+    quietLayer.releaseTime = 0.24f;
+    quietLayer.rmsLevel = 0.004f;
+    quietLayer.partials = {
+        {1.0f, 1.0f, 0.0f, 0.01f, 0.0f, 1.0f},
+        {2.0f, 0.5f, 0.0f, 0.01f, 0.0f, 1.0f}
+    };
+    quietLayer.decay.numStages = 1;
+    quietLayer.decay.stages[0] = {0.0f, 1.0f};
+    quietLayer.confidence = 0.95f;
+    quietLayer.measured = true;
+
+    VelocityTakeProfile strongLayer = quietLayer;
+    strongLayer.midiVelocityMin = 64;
+    strongLayer.midiVelocityMax = 127;
+    strongLayer.attackTime = 0.004f;
+    strongLayer.rmsLevel = 0.016f;
+    strongLayer.partials = {
+        {1.0f, 1.0f, 0.0f, 0.01f, 0.0f, 1.0f},
+        {3.0f, 0.8f, 0.0f, 0.01f, 0.0f, 1.0f}
+    };
+    strongLayer.bandDecayRates = {1.0f, 1.0f, 1.0f, 1.0f,
+                                  9.0f, 9.0f, 9.0f, 9.0f};
+    measuredTakeSet.takes = {quietLayer, strongLayer};
+    measuredTakeSet.midiVelocityMap.resize(127);
+    measuredTakeSet.midiVelocityMeasured.assign(127, 0);
+    for (int velocity = 1; velocity <= 127; ++velocity) {
+        const size_t index = velocity <= 63 ? 0 : 1;
+        measuredTakeSet.midiVelocityMap[static_cast<size_t>(velocity - 1)]
+            .push_back(static_cast<uint16_t>(index));
+        measuredTakeSet.midiVelocityMeasured[static_cast<size_t>(velocity - 1)] = 1;
+    }
+
+    VoiceManager velocityManager;
+    velocityManager.prepare(48000.0f, 8);
+    velocityManager.setProfile(&measuredTakeProfile);
+    const KeyProfile softVelocityKey = velocityManager.blendedKey(60, 32);
+    const KeyProfile hardVelocityKey = velocityManager.blendedKey(60, 112);
+    assert(softVelocityKey.partials.size() == 2);
+    assert(hardVelocityKey.partials.size() == 2);
+    assert(std::abs(softVelocityKey.partials[1].frequencyRatio - 2.0f) < 1e-5f);
+    assert(std::abs(hardVelocityKey.partials[1].frequencyRatio - 3.0f) < 1e-5f);
+    assert(softVelocityKey.hasMeasuredVelocityTake);
+    assert(hardVelocityKey.hasMeasuredVelocityTake);
+    assert(hardVelocityKey.partials[1].amplitude >
+           softVelocityKey.partials[1].amplitude * 1.5f);
+    assert(softVelocityKey.partials[1].amplitude >= 0.12f);
+    assert(hardVelocityKey.attackTime < softVelocityKey.attackTime);
+    assert(hardVelocityKey.partials[1].decayRate >
+           hardVelocityKey.partials[0].decayRate * 5.0f);
+
+    // The playback path must not multiply velocity on top of the sample's
+    // already measured RMS layer. A pianissimo Take remains audible, while
+    // forte is louder but stays within a plausible acoustic dynamic range.
+    const auto renderVelocityRms = [&](float velocity) {
+        velocityManager.allNotesOff();
+        NoteOnEvent note;
+        note.midiNote = 60;
+        note.velocity = velocity;
+        velocityManager.noteOn(note);
+        double energy = 0.0;
+        size_t frames = 0;
+        for (size_t block = 0; block < 32; ++block) {
+            velocityManager.processBlock(left.data(), right.data(), 128);
+            for (size_t frame = 0; frame < 128; ++frame) {
+                energy += 0.5 *
+                    (static_cast<double>(left[frame]) * left[frame] +
+                     static_cast<double>(right[frame]) * right[frame]);
+                ++frames;
+            }
+        }
+        velocityManager.allNotesOff();
+        return std::sqrt(energy / static_cast<double>(frames));
+    };
+    const double softRenderRms = renderVelocityRms(32.0f / 127.0f);
+    const double hardRenderRms = renderVelocityRms(112.0f / 127.0f);
+    assert(softRenderRms > 1.0e-5);
+    assert(hardRenderRms > softRenderRms * 1.25);
+    assert(hardRenderRms < softRenderRms * 12.0);
+
+    // MIDI notes between sparse recorded anchors transpose the nearest
+    // instrument-specific profile rather than falling back to the generic
+    // default piano frequency and spectrum.
+    const KeyProfile transposedNeighbor = velocityManager.blendedKey(61, 112);
+    assert(std::abs(transposedNeighbor.fundamentalHz / midiNoteToHz(61) - 1.0f) <
+           1e-4f);
+    assert(std::abs(transposedNeighbor.partials[1].frequencyRatio - 3.0f) <
+           1e-5f);
+
+    // The selected multi-stage envelope must measurably shape a rendered note.
+    KeyProfile stronglyDecayingKey = hardVelocityKey;
+    stronglyDecayingKey.attackTime = 0.001f;
+    stronglyDecayingKey.decay.numStages = 1;
+    stronglyDecayingKey.decay.stages[0] = {0.0f, 30.0f};
+    stronglyDecayingKey.residual.energy = 0.0f;
+    stronglyDecayingKey.keyOffNoiseGain = 0.0f;
+    auto decayVoiceStorage = std::make_unique<Voice>();
+    auto& decayVoice = *decayVoiceStorage;
+    decayVoice.prepare(48000.0f);
+    decayVoice.setStereoWidth(0.0f);
+    decayVoice.setResonanceScale(0.0f);
+    decayVoice.setMechanicalNoiseGain(0.0f);
+    NoteOnEvent decayNote;
+    decayNote.midiNote = 60;
+    decayNote.velocity = 1.0f;
+    decayVoice.noteOn(decayNote, stronglyDecayingKey, {});
+    std::array<float, 8192> decayLeft{}, decayRight{};
+    decayVoice.processBlock(decayLeft.data(), decayRight.data(), decayLeft.size());
+    double earlyEnergy = 0.0;
+    double lateEnergy = 0.0;
+    for (size_t frame = 1000; frame < 2000; ++frame)
+        earlyEnergy += static_cast<double>(decayLeft[frame]) * decayLeft[frame];
+    for (size_t frame = 7000; frame < 8000; ++frame)
+        lateEnergy += static_cast<double>(decayLeft[frame]) * decayLeft[frame];
+    const double earlyRms = std::sqrt(earlyEnergy / 1000.0);
+    const double lateRms = std::sqrt(lateEnergy / 1000.0);
+    assert(earlyRms > 1e-4);
+    assert(lateRms < earlyRms * 0.03);
 
     // Standalone performance controls must transform the per-note model.
     const KeyProfile baselineKey = p.getKey(60);

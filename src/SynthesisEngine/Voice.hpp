@@ -60,17 +60,23 @@ public:
         soa_.reset();
 
         const float f0 = baseFundamentalHz_ * pitchBendRatio_;
+        const float force = key.hasMeasuredVelocityTake
+            ? 1.0f
+            : std::pow(velocity_, key.hammer.velocityCurve);
         size_t written = 0;
         for (size_t i = 0; i < n; ++i) {
             const auto& p = key.partials[i];
             const float baseFrequency = baseFundamentalHz_ * p.frequencyRatio;
             const float frequency = baseFrequency * pitchBendRatio_;
             if (frequency >= sampleRate_ * 0.49f || frequency < 20.0f) continue;
-            const float amp = p.amplitude * (0.55f + 0.45f * velocity_);
+            const float amp = p.amplitude *
+                (key.hasMeasuredVelocityTake
+                    ? 1.0f : (0.55f + 0.45f * velocity_));
             const float decay = p.decayRate * (1.0f + 0.25f * (1.0f - velocity_));
             // Store the unbent frequency; pitch bend can then retune each lane
             // without resetting its resonator state.
             soa_.setup(written, baseFrequency, decay, amp, sampleRate_);
+            soa_.excite(written, force * 0.75f, p.phase);
             ++written;
         }
         soa_.count = written;
@@ -86,13 +92,20 @@ public:
         soa_.setFrequencyRatio(pitchBendRatio_);
 
         modal_.setModes(globalModes.empty() ? key.bodyModes : globalModes);
-        waveguide_.setFrequency(f0);
-        waveguide_.setDecay(1.5f + 2.0f * (1.0f - velocity_));
+        // A measured Take already contains the recorded string harmonics and
+        // their measured decay. Adding the generic Karplus-Strong loop on top
+        // duplicates the fundamental with an unrelated phase/decay and creates
+        // metallic beating. Reserve this synthetic fallback for keys without
+        // a measured velocity Take.
+        waveguide_.reset();
+        if (!key.hasMeasuredVelocityTake) {
+            waveguide_.setFrequency(f0);
+            waveguide_.setDecay(1.5f + 2.0f * (1.0f - velocity_));
+        }
 
-        float force = std::pow(velocity_, key.hammer.velocityCurve);
-        soa_.excite(force * 0.75f);
         modal_.excite(force * 0.2f);
-        waveguide_.excite(force * 0.15f);
+        if (!key.hasMeasuredVelocityTake)
+            waveguide_.excite(force * 0.15f);
 
         mech_.triggerKeyOn(velocity_, key.keyOffNoiseGain * 2.0f);
         residualBank_.applyBandEnergy(key.residual.bandEnergy, sampleRate_);
@@ -259,7 +272,16 @@ private:
             }
         }
 
-        return sample * gain_ * masterGain_ * velocity_;
+        // The measured multi-stage envelope captures the instrument's
+        // broad-band decay over the full recording. The resonator lanes add
+        // the per-partial damping; applying both layers avoids the static,
+        // indefinitely uniform harmonic spectrum of the first renderer.
+        const float measuredDecay = key_
+            ? clamp(key_->decay.evaluate(age_), 0.0f, 1.0f)
+            : 1.0f;
+        const float velocityGain = key_ && key_->hasMeasuredVelocityTake
+            ? 1.0f : velocity_;
+        return sample * measuredDecay * gain_ * masterGain_ * velocityGain;
     }
     ResonatorSoA soa_;          // SIMD SoA partial bank
     ModalBank modal_;

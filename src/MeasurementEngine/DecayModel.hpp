@@ -22,24 +22,30 @@ public:
 
         // Simple approach: find time constants in different regions
         const size_t N = ampEnvelope.size();
-        const float duration = static_cast<float>(N) / sampleRate;
+        const int stageCount = std::clamp(maxStages, 1, 3);
 
         // Stage 1: early decay (first 100-200 ms)
-        size_t earlyEnd = std::min(N, static_cast<size_t>(sampleRate * 0.15f));
-        float rate1 = estimateRate(ampEnvelope, 0, earlyEnd, sampleRate);
-
-        // Stage 2: mid
-        size_t midStart = earlyEnd;
-        size_t midEnd = std::min(N, static_cast<size_t>(sampleRate * 1.0f));
-        float rate2 = estimateRate(ampEnvelope, midStart, midEnd, sampleRate);
-
-        // Stage 3: late
-        float rate3 = estimateRate(ampEnvelope, midEnd, N, sampleRate);
-
-        model.numStages = 3;
+        const size_t earlyEnd = std::min(
+            N, static_cast<size_t>(sampleRate * 0.15f));
+        const float rate1 = estimateRate(
+            ampEnvelope, 0, earlyEnd, sampleRate);
         model.stages[0] = {0.0f, std::max(rate1, 0.5f)};
-        model.stages[1] = {0.12f, std::max(rate2, 0.3f)};
-        model.stages[2] = {0.8f, std::max(rate3, 0.1f)};
+
+        if (stageCount >= 2) {
+            const size_t midEnd = std::min(
+                N, static_cast<size_t>(sampleRate * 1.0f));
+            const float rate2 = estimateRate(
+                ampEnvelope, earlyEnd, midEnd, sampleRate);
+            model.stages[1] = {0.12f, std::max(rate2, 0.3f)};
+        }
+        if (stageCount >= 3) {
+            const size_t midEnd = std::min(
+                N, static_cast<size_t>(sampleRate * 1.0f));
+            const float rate3 = estimateRate(
+                ampEnvelope, midEnd, N, sampleRate);
+            model.stages[2] = {0.8f, std::max(rate3, 0.1f)};
+        }
+        model.numStages = stageCount;
 
         return model;
     }

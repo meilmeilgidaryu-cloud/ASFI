@@ -455,6 +455,18 @@ struct ResonatorSoA {
         if (index < count) re[index] += impulse;
     }
 
+    // Initialize one partial with its phase measured from the source attack.
+    // The old all-lanes impulse forced every harmonic to phase zero, which
+    // produced a rigid, buzzy waveform even when its frequencies were right.
+    void excite(size_t index, float impulse, float phaseRadians) noexcept {
+        if (index >= count)
+            return;
+        const float phase = std::isfinite(phaseRadians)
+            ? phaseRadians : 0.0f;
+        re[index] += impulse * std::cos(phase);
+        im[index] += impulse * std::sin(phase);
+    }
+
     // Process one sample: advance all resonators, return weighted sum of re
     float process() noexcept {
         stepAll_();
