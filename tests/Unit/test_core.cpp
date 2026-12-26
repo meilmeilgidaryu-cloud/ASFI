@@ -108,8 +108,8 @@ static void runSympatheticDecayRegressionTests() {
     // The sympathetic bank must use the per-key measured decay rates rather
     // than assigning every string the same near-undamped generic tail.
     const std::vector<float> measuredOpenString{440.0f};
-    const std::vector<float> slowMeasuredDecay{1.0f};
-    const std::vector<float> fastMeasuredDecay{24.0f};
+    const std::vector<float> slowMeasuredDecay{0.1f};
+    const std::vector<float> fastMeasuredDecay{90.0f};
     SympatheticResonance slowSympathetic;
     SympatheticResonance fastSympathetic;
     slowSympathetic.prepare(48000.0f);
