@@ -781,6 +781,9 @@ private:
                 }
 
                 const float combinedWeight = accumulatedWeight + weight;
+                out.fundamentalHz =
+                    (out.fundamentalHz * accumulatedWeight +
+                     micScratch->fundamentalHz * weight) / combinedWeight;
                 out.inharmonicityB =
                     (out.inharmonicityB * accumulatedWeight +
                      micScratch->inharmonicityB * weight) / combinedWeight;
@@ -801,6 +804,11 @@ private:
                 // have identical partial ordering or even identical measured
                 // peaks. Merge by frequency, retaining distinct partials.
                 for (const auto& sourcePartial : micScratch->partials) {
+                    if (!std::isfinite(sourcePartial.frequencyRatio) ||
+                        sourcePartial.frequencyRatio <= 0.0f ||
+                        !std::isfinite(sourcePartial.amplitude) ||
+                        sourcePartial.amplitude <= 0.0f)
+                        continue;
                     const float sourceRatio =
                         std::max(0.01f, sourcePartial.frequencyRatio);
                     const float tolerance =
@@ -825,6 +833,10 @@ private:
                 // Preserve microphone-specific body resonances without
                 // duplicating modes that represent the same frequency.
                 for (const auto& sourceMode : micScratch->bodyModes) {
+                    if (!std::isfinite(sourceMode.frequency) ||
+                        sourceMode.frequency <= 0.0f ||
+                        !std::isfinite(sourceMode.gain))
+                        continue;
                     const float tolerance =
                         std::max(3.0f, sourceMode.frequency * 0.002f);
                     auto match = std::find_if(
@@ -852,23 +864,11 @@ private:
                 accumulatedWeight > 0.0f) {
                 out.onsetDelayMs = static_cast<float>(
                     onsetDelaySum / static_cast<double>(accumulatedWeight));
+                // Do not normalize the combined Take spectrum to unit energy:
+                // copyVelocityTakeInto_ has already restored each measured
+                // layer's relative RMS level. Unit-energy normalization here
+                // would erase the soft/forte dynamic range.
                 out.hasMeasuredVelocityTake = true;
-                double totalEnergy = 0.0;
-                for (const auto& partial : out.partials) {
-                    if (std::isfinite(partial.amplitude) &&
-                        partial.amplitude > 0.0f)
-                        totalEnergy += static_cast<double>(partial.amplitude) *
-                                       partial.amplitude;
-                }
-                if (totalEnergy > 1.0e-18) {
-                    const float normalization =
-                        static_cast<float>(1.0 / std::sqrt(totalEnergy));
-                    for (auto& partial : out.partials)
-                        partial.amplitude =
-                            std::isfinite(partial.amplitude)
-                                ? std::max(0.0f, partial.amplitude) * normalization
-                                : 0.0f;
-                }
                 applyPerformanceScales_(out);
                 return;
             }
