@@ -3330,14 +3330,19 @@ int main() {
 
     // Host-independent VST engine adapter: variable and oversized host blocks,
     // mono downmix, parameter updates, note dispatch and serialized state.
+    reportTestStage("starting: cold VST engine construction");
     auto coldPluginEngineStorage = std::make_unique<PluginProcessor>();
+    reportTestStage("completed: cold VST engine construction");
     auto& coldPluginEngine = *coldPluginEngineStorage;
     coldPluginEngine.setParameter(PluginProcessor::kMasterVolume, 0.55f);
+    reportTestStage("completed: cold VST parameter update");
     coldPluginEngine.reset(); // Safe before setupProcessing.
+    reportTestStage("completed: cold VST reset");
     std::array<float, 33> coldOutput;
     coldOutput.fill(1.0f);
     float* coldOutputs[] = {coldOutput.data()};
     coldPluginEngine.process(coldOutputs, 1, static_cast<int>(coldOutput.size()));
+    reportTestStage("completed: cold VST unprepared process");
     for (float sample : coldOutput) assert(sample == 0.0f);
     assert(!coldPluginEngine.isPrepared());
 
