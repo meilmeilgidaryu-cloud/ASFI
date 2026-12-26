@@ -177,10 +177,21 @@ public:
         if (bandMeasurements > 0) {
             const float inverseBandCount =
                 1.0f / static_cast<float>(bandMeasurements);
+            float maximumBandEnergy = 0.0f;
             for (size_t band = 0; band < ns.bandEnergy.size(); ++band) {
                 const float value = bands[band] * inverseBandCount;
                 ns.bandEnergy[band] = std::isfinite(value)
-                    ? std::clamp(value, 0.0f, 1.0f) : 0.0f;
+                    ? std::max(0.0f, value) : 0.0f;
+                maximumBandEnergy = std::max(
+                    maximumBandEnergy, ns.bandEnergy[band]);
+            }
+            // Store a normalized numeric spectral shape, not absolute FFT
+            // scale. This preserves relative band balance across WAV formats
+            // and keeps the persisted profile independent of source level.
+            if (maximumBandEnergy > 1.0e-12f) {
+                const float inverseMaximum = 1.0f / maximumBandEnergy;
+                for (float& value : ns.bandEnergy)
+                    value *= inverseMaximum;
             }
         }
         return ns;
