@@ -79,7 +79,9 @@ public:
         key.partials = std::move(result.partials);
         key.decay = result.decay;
         key.residual = result.residual;
+        key.onsetDelayMs = result.onsetDelayMs;
         key.attackTime = result.attackTime;
+        key.hasMeasuredAttackTiming = true;
         key.confidence = result.confidence;
         key.releaseTime = 0.08f + 0.05f * (1.0f - static_cast<float>(midiNote - 21) / 87.0f);
         key.keyOffNoiseGain = 0.03f + 0.02f * result.percussiveEnergy;
