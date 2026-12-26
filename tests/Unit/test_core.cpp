@@ -919,6 +919,33 @@ int main() {
     assert(resonancePeak != resonanceAnalysis.bodyModes.end());
     assert(std::abs(resonancePeak->frequency - 1500.0f) < 120.0f);
 
+    // Leading sample silence and the measured attack must not be folded into
+    // the decay fit. The broadband decay envelope starts at the 90% attack
+    // point and remains flat before that point in the runtime note clock.
+    constexpr size_t prerollDecayFrames = 16384;
+    constexpr size_t prerollDecayStart = 960;
+    std::vector<float> prerollDecayNote(prerollDecayFrames, 0.0f);
+    for (size_t frame = prerollDecayStart;
+         frame < prerollDecayNote.size(); ++frame) {
+        const float t = static_cast<float>(frame - prerollDecayStart) /
+                        48000.0f;
+        const float amplitude =
+            (1.0f - std::exp(-t * 120.0f)) * std::exp(-t * 1.6f);
+        prerollDecayNote[frame] = amplitude *
+            (0.65f * std::sin(2.0f * kPi * 440.0f * t) +
+             0.22f * std::sin(2.0f * kPi * 880.0f * t + 0.31f) +
+             0.11f * std::sin(2.0f * kPi * 1320.0f * t + 0.57f));
+    }
+    const auto prerollDecayAnalysis = AnalysisPipeline::analyze(
+        prerollDecayNote.data(), prerollDecayNote.size(), 48000.0f, 440.0f);
+    assert(!prerollDecayAnalysis.partials.empty());
+    assert(prerollDecayAnalysis.onsetDelayMs > 10.0f);
+    assert(prerollDecayAnalysis.attackTime > 0.001f);
+    assert(std::abs(prerollDecayAnalysis.decay.stages[0].timeSeconds -
+                    prerollDecayAnalysis.attackTime) < 1.0e-6f);
+    assert(prerollDecayAnalysis.decay.evaluate(
+               prerollDecayAnalysis.attackTime * 0.5f) == 1.0f);
+
     // The same harmonic content at a quiet recorded layer level must remain
     // measurable. Piano sample banks contain much quieter velocity layers and
     // long decays than the synthetic full-scale analysis fixture.
@@ -1990,6 +2017,20 @@ int main() {
     assert(std::abs(decayCurve.evaluate(0.6f) -
                     std::exp(-1.3f)) < 1e-5f);
 
+    // A fitted decay begins at the end of the measured 10%-to-90% attack,
+    // not at the beginning of the source file or the beginning of the note.
+    std::vector<float> exponentialDecayEnvelope(2000);
+    for (size_t frame = 0; frame < exponentialDecayEnvelope.size(); ++frame) {
+        const float t = static_cast<float>(frame) / 1000.0f;
+        exponentialDecayEnvelope[frame] = std::exp(-2.0f * t);
+    }
+    const auto attackOffsetDecay = DecayFitter::fit(
+        exponentialDecayEnvelope, 1000.0f, 3, 0.025f);
+    assert(std::abs(attackOffsetDecay.stages[0].timeSeconds - 0.025f) < 1e-6f);
+    assert(attackOffsetDecay.evaluate(0.020f) == 1.0f);
+    assert(std::abs(attackOffsetDecay.evaluate(0.175f) -
+                    std::exp(-0.3f)) < 0.01f);
+
     // Kawai-style measured profiles must use the actual MIDI velocity Take
     // and the nearest measured pitch anchor instead of a static/default key.
     auto measuredTakeStorage = std::make_unique<InstrumentProfile>();
@@ -2078,6 +2119,18 @@ int main() {
     assert(std::abs(hardVelocityKey.onsetDelayMs - 9.0f) < 1e-6f);
     assert(hardVelocityKey.partials[1].decayRate >
            hardVelocityKey.partials[0].decayRate * 5.0f);
+
+    // Changing the attack scale must move the measured decay start by the
+    // same amount; otherwise the broadband tail begins before the attack ends.
+    measuredTakeSet.takes[0].decay.stages[0] = {0.025f, 1.0f};
+    measuredTakeSet.takes[1].decay.stages[0] = {0.004f, 1.0f};
+    velocityManager.setAttackScale(2.0f);
+    const KeyProfile scaledSoftVelocityKey =
+        velocityManager.blendedKey(60, 32);
+    assert(std::abs(scaledSoftVelocityKey.attackTime - 0.050f) < 1.0e-6f);
+    assert(std::abs(scaledSoftVelocityKey.decay.stages[0].timeSeconds -
+                    scaledSoftVelocityKey.attackTime) < 1.0e-6f);
+    velocityManager.setAttackScale(1.0f);
 
     // Multi-microphone playback must preserve each microphone's measured
     // velocity Take instead of blending only the static per-key best profile.

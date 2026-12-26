@@ -54,6 +54,8 @@ public:
         heldNotes_.fill(false);
         sustainHeldVoices_.fill(false);
         sustainReleaseVelocity_.fill(0.5f);
+        attackScaleAtVoiceStart_.fill(1.0f);
+        releaseScaleAtVoiceStart_.fill(1.0f);
         pitchBendSemitones_ = 0.0f;
         sympathetic_.prepare(sampleRate);
         activeCount_ = 0;
@@ -182,6 +184,8 @@ public:
         // envelope, so do not look these values up from a different static key.
         baseAttackTime_[idx] = voiceKeys_[idx].attackTime;
         baseReleaseTime_[idx] = voiceKeys_[idx].releaseTime;
+        attackScaleAtVoiceStart_[idx] = attackScale_;
+        releaseScaleAtVoiceStart_[idx] = releaseScale_;
         sustainHeldVoices_[idx] = false;
         sustainReleaseVelocity_[idx] = 0.5f;
         NoteOnEvent adjustedEvent = ev;
@@ -967,8 +971,34 @@ private:
         applyPerformanceScales_(out);
     }
 
+    static void setAttackTimePreservingDecayOffset_(
+        KeyProfile& key, float nextAttackTime) noexcept {
+        const float previousAttackTime = std::isfinite(key.attackTime)
+            ? key.attackTime : 0.005f;
+        const float next = clamp(
+            std::isfinite(nextAttackTime) ? nextAttackTime : previousAttackTime,
+            0.0005f, 1.0f);
+        const float offsetDelta = next - previousAttackTime;
+        if (key.hasMeasuredAttackTiming &&
+            key.decay.numStages > 0 &&
+            std::isfinite(offsetDelta) &&
+            std::abs(offsetDelta) > 1.0e-8f) {
+            const int count = std::clamp(
+                key.decay.numStages, 0,
+                static_cast<int>(key.decay.stages.size()));
+            for (int index = 0; index < count; ++index) {
+                auto& stage = key.decay.stages[static_cast<size_t>(index)];
+                if (std::isfinite(stage.timeSeconds))
+                    stage.timeSeconds = std::max(
+                        0.0f, stage.timeSeconds + offsetDelta);
+            }
+        }
+        key.attackTime = next;
+    }
+
     void applyPerformanceScales_(KeyProfile& key) const noexcept {
-        key.attackTime = clamp(key.attackTime * attackScale_, 0.0005f, 1.0f);
+        setAttackTimePreservingDecayOffset_(
+            key, key.attackTime * attackScale_);
         key.releaseTime = clamp(key.releaseTime * releaseScale_, 0.01f, 10.0f);
 
         const float originalB = std::max(key.inharmonicityB, 0.0f);
@@ -1005,10 +1035,17 @@ private:
 
             // Attack/release controls only alter envelope timing. Do not
             // rebuild/copy every partial and modal profile on the audio thread.
-            voiceKeys_[voice].attackTime = clamp(
-                baseAttackTime_[voice] * attackScale_, 0.0005f, 1.0f);
+            const float attackScaleAtStart = std::max(
+                attackScaleAtVoiceStart_[voice], 1.0e-4f);
+            setAttackTimePreservingDecayOffset_(
+                voiceKeys_[voice],
+                baseAttackTime_[voice] * attackScale_ / attackScaleAtStart);
+            const float releaseScaleAtStart = std::max(
+                releaseScaleAtVoiceStart_[voice], 1.0e-4f);
             voiceKeys_[voice].releaseTime = clamp(
-                baseReleaseTime_[voice] * releaseScale_, 0.01f, 10.0f);
+                baseReleaseTime_[voice] * releaseScale_ /
+                    releaseScaleAtStart,
+                0.01f, 10.0f);
             voices_[voice].refreshEnvelopeCoefficients();
         }
     }
@@ -1097,6 +1134,8 @@ private:
     std::array<float, kMaxPolyphony> sustainReleaseVelocity_{};
     std::array<float, kMaxPolyphony> baseAttackTime_{};
     std::array<float, kMaxPolyphony> baseReleaseTime_{};
+    std::array<float, kMaxPolyphony> attackScaleAtVoiceStart_{};
+    std::array<float, kMaxPolyphony> releaseScaleAtVoiceStart_{};
     std::vector<float> sympatheticFrequencies_;
     float sampleRate_ = 48000.0f;
     size_t maxVoices_ = kDefaultPolyphony;
