@@ -53,8 +53,11 @@ public:
         updateEnvelopeCoefficients_();
         const float onsetDelayMs = std::isfinite(key.onsetDelayMs)
             ? clamp(key.onsetDelayMs, 0.0f, 250.0f) : 0.0f;
-        onsetDelayFramesRemaining_ = static_cast<size_t>(std::ceil(
-            onsetDelayMs * 0.001f * std::max(sampleRate_, 1.0f)));
+        const double onsetDelayFrames =
+            static_cast<double>(onsetDelayMs) * 0.001 *
+            static_cast<double>(std::max(sampleRate_, 1.0f));
+        onsetDelayFramesRemaining_ = static_cast<size_t>(
+            std::ceil(onsetDelayFrames));
         pendingKeyOnNoiseGain_ = key.keyOffNoiseGain * 2.0f;
         pendingKeyOnTrigger_ = onsetDelayFramesRemaining_ > 0;
         if (!pendingKeyOnTrigger_) {
