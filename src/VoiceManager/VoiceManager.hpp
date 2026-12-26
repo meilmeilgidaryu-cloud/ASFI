@@ -437,6 +437,7 @@ private:
         destination.releaseTime = source.releaseTime;
         destination.keyOffNoiseGain = source.keyOffNoiseGain;
         destination.confidence = source.confidence;
+        destination.hasMeasuredVelocityTake = false;
 
         const size_t partialCount = std::min(source.partials.size(),
                                              kMaxPartialsPerVoice);
