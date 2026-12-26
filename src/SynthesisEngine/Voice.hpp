@@ -380,11 +380,16 @@ private:
             // Refresh every 16 frames (0.33 ms at 48 kHz) to keep callback
             // cost low while avoiding audible block-rate gain steps.
             if (partialEnvelopeUpdateCountdown_ == 0) {
+                size_t envelopeKnot = 0;
+                float envelopeBlend = 0.0f;
+                PartialAmplitudeEnvelope::locate(
+                    age_, envelopeKnot, envelopeBlend);
                 for (size_t lane = 0; lane < soa_.count; ++lane) {
                     const size_t partialIndex = partialIndex_[lane];
                     const float residual = partialIndex <
                             key_->partialEnvelopes.size()
-                        ? key_->partialEnvelopes[partialIndex].evaluate(age_)
+                        ? key_->partialEnvelopes[partialIndex].evaluateAt(
+                            envelopeKnot, envelopeBlend)
                         : 1.0f;
                     soa_.gain[lane] = partialBaseGain_[lane] * residual;
                 }
