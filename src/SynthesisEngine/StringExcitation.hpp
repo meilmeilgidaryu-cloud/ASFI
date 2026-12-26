@@ -16,37 +16,19 @@ class StringExcitationModel {
 public:
     static constexpr size_t kMaximumStrings = 3;
 
+    // The measurement currently estimates per-string frequency offsets from
+    // upper partials, but each stored Partial still contains one aggregate
+    // amplitude and one aggregate phase for the *mixed* string sound.
+    // Replicating that same phasor across separately detuned oscillators invents
+    // per-string phase relationships and creates artificial chorus/beating.
+    // Keep the measured composite partial intact until independent complex
+    // amplitudes (magnitude + phase) are measured and retained per string.
+    // The tuning offsets remain in KeyProfile as diagnostic/profile metadata.
     static size_t resolveDetunings(
-        const KeyProfile& key,
+        const KeyProfile&,
         std::array<float, kMaximumStrings>& detuningsCents) noexcept {
         detuningsCents.fill(0.0f);
-        const size_t stringCount = static_cast<size_t>(
-            std::clamp(key.numStrings, 1, static_cast<int>(kMaximumStrings)));
-        if (stringCount <= 1)
-            return 1;
-
-        float sum = 0.0f;
-        float minimum = std::numeric_limits<float>::max();
-        float maximum = std::numeric_limits<float>::lowest();
-        for (size_t index = 0; index < stringCount; ++index) {
-            const float raw = key.stringDetuneCents[index];
-            const float safe = std::isfinite(raw)
-                ? std::clamp(raw, -12.0f, 12.0f) : 0.0f;
-            detuningsCents[index] = safe;
-            sum += safe;
-            minimum = std::min(minimum, safe);
-            maximum = std::max(maximum, safe);
-        }
-
-        if (maximum - minimum <= 0.08f) {
-            detuningsCents.fill(0.0f);
-            return 1;
-        }
-
-        const float mean = sum / static_cast<float>(stringCount);
-        for (size_t index = 0; index < stringCount; ++index)
-            detuningsCents[index] -= mean;
-        return stringCount;
+        return 1;
     }
 
     static float frequencyWithDetuning(
