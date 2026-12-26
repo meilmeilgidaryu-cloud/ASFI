@@ -1382,7 +1382,7 @@ private:
                 partial.frequencyRatio > 1.15f ||
                 !std::isfinite(partial.amplitude) || partial.amplitude <= 0.0f ||
                 !std::isfinite(partial.decayRate) ||
-                partial.decayRate < 0.35f || partial.decayRate > 45.0f ||
+                partial.decayRate < 0.05f || partial.decayRate > 120.0f ||
                 !std::isfinite(partial.confidence) || partial.confidence < 0.05f)
                 continue;
             const float ratioError = std::abs(partial.frequencyRatio - 1.0f);
@@ -1400,7 +1400,7 @@ private:
         if (key.decay.numStages > 0) {
             const float measuredRate = key.decay.stages[0].rate;
             if (std::isfinite(measuredRate) &&
-                measuredRate >= 0.35f && measuredRate <= 45.0f)
+                measuredRate >= 0.05f && measuredRate <= 120.0f)
                 return measuredRate;
         }
         return 4.0f;
