@@ -2424,8 +2424,10 @@ int main() {
                .partials.size());
     assert(!savedCloseMicKey.partials.empty());
     assert(std::abs(savedCloseMicKey.partials.back().amplitude - 0.8f) < 1e-6f);
-    assert(savedCloseMicKey.unisonPartials.size() == 1);
-    assert(savedCloseMicKey.unisonPartials[0].measured);
+    assert(savedCloseMicKey.unisonPartials.size() ==
+           serializationSource->micKeys[static_cast<size_t>(MicSlot::Close)][39]
+               .unisonPartials.size());
+    assert(savedCloseMicKey.unisonPartials.back().measured);
     assert(savedCloseMicKey.bodyModes.size() == 1);
     assert(std::abs(savedCloseMicKey.bodyModes[0].frequency - 2400.0f) < 1e-6f);
     assert(serializationLoaded->keyVelocityTakes[39].takes[0].bodyModes.size() == 1);
