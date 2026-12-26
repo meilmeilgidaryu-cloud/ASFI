@@ -787,7 +787,7 @@ private:
 
                 const float combinedWeight = accumulatedWeight + weight;
                 out.hasMeasuredAttackTiming =
-                    out.hasMeasuredAttackTiming || micHasMeasuredAttack;
+                    out.hasMeasuredAttackTiming && micHasMeasuredAttack;
                 out.fundamentalHz =
                     (out.fundamentalHz * accumulatedWeight +
                      micScratch->fundamentalHz * weight) / combinedWeight;
