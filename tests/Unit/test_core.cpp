@@ -157,6 +157,63 @@ static void runSympatheticDecayRegressionTests() {
     assert(preservedTailEnergy > 1.0e-8);
 }
 
+
+#if defined(_MSC_VER)
+__declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static void runSelectiveSympatheticCouplingTests() {
+    using namespace sfs;
+
+    SympatheticResonance bank;
+    bank.prepare(48000.0f);
+    bank.setPedalAmount(1.0f);
+
+    // Every measured piano key is an open-string candidate while the sustain
+    // pedal is fully down, not just the pitches currently held by MIDI.
+    std::vector<float> openStringFrequencies;
+    std::vector<float> openStringDecayRates;
+    std::vector<int> openStringMidiNotes;
+    openStringFrequencies.reserve(kNumKeys);
+    openStringDecayRates.reserve(kNumKeys);
+    openStringMidiNotes.reserve(kNumKeys);
+    for (int midiNote = kMidiNoteMin; midiNote <= kMidiNoteMax; ++midiNote) {
+        const float frequency = 440.0f *
+            std::pow(2.0f, static_cast<float>(midiNote - 69) / 12.0f);
+        openStringMidiNotes.push_back(midiNote);
+        openStringFrequencies.push_back(frequency);
+        openStringDecayRates.push_back(12.0f);
+    }
+    bank.updateOpenStrings(openStringFrequencies, openStringDecayRates,
+                           openStringMidiNotes, 1.0f);
+    assert(bank.activeCount() == kNumKeys);
+
+    // An A4 source has measured partials at its own fundamental, octave and
+    // twelfth. Only the matching A5 and E6 open strings should be excited;
+    // the neighboring B5 string must remain silent.
+    KeyProfile source;
+    source.fundamentalHz = 440.0f;
+    source.partials.push_back({1.0f, 1.0f, 0.1f, 12.0f, 0.0f, 1.0f});
+    source.partials.push_back({2.0f, 0.25f, 0.35f, 18.0f, 0.0f, 0.95f});
+    source.partials.push_back({3.0f, 0.12f, -0.2f, 24.0f, 0.0f, 0.90f});
+    bank.injectFromPartials(source, 69, 440.0f, 0.8f);
+
+    assert(bank.energyForMidiNote(69) == 0.0f);
+    const float octaveEnergy = bank.energyForMidiNote(81);
+    const float twelfthEnergy = bank.energyForMidiNote(88);
+    assert(octaveEnergy > 1.0e-8f);
+    assert(twelfthEnergy > 1.0e-8f);
+    assert(bank.energyForMidiNote(83) == 0.0f);
+
+    // No repeated block-level reinjection: the matched string must decay
+    // naturally after its single event-driven excitation.
+    for (size_t frame = 0; frame < 12000; ++frame)
+        (void)bank.process();
+    assert(bank.energyForMidiNote(81) < octaveEnergy * 0.01f);
+    assert(bank.energyForMidiNote(83) == 0.0f);
+}
+
 int main() {
     using namespace sfs;
 
@@ -3282,6 +3339,7 @@ int main() {
     assert(maxAbsInRange(waveguide220Output, 100, 120) < 1e-7f);
 
     runSympatheticDecayRegressionTests();
+    runSelectiveSympatheticCouplingTests();
 
     reportTestStage("completed: waveguide and sympathetic resonance");
 
