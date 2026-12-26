@@ -33,7 +33,7 @@ public:
     float decayRate() const noexcept { return decayRate_; }
 
     void setGain(float g) noexcept {
-        gain_ = std::isfinite(g) ? std::clamp(g, 0.0f, 4.0f) : 0.0f;
+        gain_ = std::isfinite(g) ? g : 0.0f;
     }
 
     void excite(float impulse) noexcept {
