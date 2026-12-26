@@ -6,6 +6,7 @@
 #include "CQT.hpp"
 #include "HPSS.hpp"
 #include "PartialRefiner.hpp"
+#include "UnisonDetuneEstimator.hpp"
 #include <vector>
 #include <cmath>
 #include <algorithm>
@@ -18,6 +19,9 @@ public:
         float fundamentalHz = 0.0f;
         float inharmonicityB = 0.0001f;
         float confidence = 0.0f;
+        int numStrings = 1;
+        std::array<float, 3> stringDetuneCents{0.0f, 0.0f, 0.0f};
+        bool stringDetuningMeasured = false;
         std::vector<Partial> partials;
         std::vector<ModalResonatorParams> bodyModes;
         MultiStageDecay decay;
@@ -420,6 +424,43 @@ public:
         PartialRefiner::estimateEnginePhases(
             result.partials, samples, numSamples, sampleRate,
             measuredF0, result.onsetDelayMs);
+
+        // String count is a physical piano register estimate; independent
+        // string detuning is enabled only when the source waveform resolves
+        // every string in a sustained upper partial. Otherwise retain the
+        // already-measured composite partial and do not fabricate unison lanes.
+        const int estimatedMidi = static_cast<int>(std::lround(
+            69.0f + 12.0f * std::log2(expectedF0 / 440.0f)));
+        result.numStrings = estimatedMidi < 30 ? 1
+            : (estimatedMidi < 50 ? 2 : 3);
+        if (result.numStrings > 1) {
+            const PartialRefiner::RefinedPartial* unisonProbe = nullptr;
+            float bestProbeScore = 0.0f;
+            for (const auto& partial : refined) {
+                const float ratio = partial.frequency / measuredF0;
+                if (!std::isfinite(ratio) || ratio < 2.5f || ratio > 8.5f ||
+                    partial.frequency >= sampleRate * 0.35f ||
+                    !std::isfinite(partial.amplitude) ||
+                    !std::isfinite(partial.confidence))
+                    continue;
+                const float score = partial.amplitude *
+                    clamp(partial.confidence, 0.0f, 1.0f);
+                if (score > bestProbeScore) {
+                    bestProbeScore = score;
+                    unisonProbe = &partial;
+                }
+            }
+            if (unisonProbe) {
+                const auto unison = UnisonDetuneEstimator::estimate(
+                    samples, numSamples, sampleRate,
+                    unisonProbe->frequency, result.numStrings,
+                    result.onsetDelayMs, result.attackTime);
+                if (unison.measured) {
+                    result.stringDetuneCents = unison.detuneCents;
+                    result.stringDetuningMeasured = true;
+                }
+            }
+        }
 
         const float separationRatio = hEnergy + pEnergy > 1.0e-8f
             ? hEnergy / (hEnergy + pEnergy) : 0.5f;
