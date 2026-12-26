@@ -16,6 +16,7 @@
 #include "MeasurementEngine/WavLoader.hpp"
 #include "MeasurementEngine/SfzParser.hpp"
 #include "VoiceManager/VoiceManager.hpp"
+#include "DSP/StereoPeakLimiter.hpp"
 #include "MIDI/MidiHandler.hpp"
 #include "Audio/WasapiDevice.hpp"
 #include "VST3/PluginProcessor.hpp"
@@ -2015,6 +2016,34 @@ int main() {
     pcmVoice.forceOff();
     assert(!pcmVoice.isActive());
     reportTestStage("completed: original PCM playback and stereo sample parity");
+
+    // The final safety stage must run after effects. It applies one linked
+    // gain to the whole stereo block, keeping the waveform ratio intact.
+    StereoPeakLimiter finalLimiter;
+    finalLimiter.prepare(48000.0f);
+    std::array<float, 16> limiterLeft{}, limiterRight{};
+    for (size_t frame = 0; frame < limiterLeft.size(); ++frame) {
+        limiterLeft[frame] = (frame & 1u) ? -1.8f : 1.4f;
+        limiterRight[frame] = (frame & 1u) ? -0.9f : 0.7f;
+    }
+    finalLimiter.process(limiterLeft.data(), limiterRight.data(),
+                         limiterLeft.size());
+    for (size_t frame = 0; frame < limiterLeft.size(); ++frame) {
+        assert(std::isfinite(limiterLeft[frame]));
+        assert(std::isfinite(limiterRight[frame]));
+        assert(std::abs(limiterLeft[frame]) <= 0.8915f);
+        assert(std::abs(limiterRight[frame]) <= 0.8915f);
+        assert(std::abs(limiterLeft[frame] -
+                        limiterRight[frame] * 2.0f) < 1.0e-5f);
+    }
+    std::array<float, 4> invalidLeft{
+        std::numeric_limits<float>::quiet_NaN(), 1.0f, -1.0f, 0.0f};
+    std::array<float, 4> invalidRight{0.0f, 0.5f, -0.5f, 0.0f};
+    finalLimiter.process(invalidLeft.data(), invalidRight.data(),
+                         invalidLeft.size());
+    for (float sample : invalidLeft)
+        assert(std::isfinite(sample));
+    reportTestStage("completed: post-effect linked output limiting");
 
     // Host-independent VST engine adapter: variable and oversized host blocks,
     // mono downmix, parameter updates, note dispatch and serialized state.
