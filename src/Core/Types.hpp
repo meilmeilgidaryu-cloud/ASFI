@@ -55,8 +55,8 @@ struct Partial {
 };
 
 // Per-string complex phasors for one spectral partial. Frequencies are
-// multipliers of the parent Partial frequency; weights sum to one so the
-// aggregate measured partial keeps its original level when expanded.
+// multipliers of the parent Partial frequency; squared weights sum to one
+// so expanding a normalized partial preserves its total measured energy.
 struct UnisonPartialPhasors {
     std::array<float, 3> frequencyRatios{1.0f, 1.0f, 1.0f};
     std::array<float, 3> amplitudeWeights{1.0f, 0.0f, 0.0f};
