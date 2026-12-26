@@ -54,6 +54,18 @@ struct Partial {
     float confidence     = 1.0f;
 };
 
+// Per-string complex phasors for one spectral partial. Frequencies are
+// multipliers of the parent Partial frequency; squared weights sum to one
+// so expanding a normalized partial preserves its total measured energy.
+struct UnisonPartialPhasors {
+    std::array<float, 3> frequencyRatios{1.0f, 1.0f, 1.0f};
+    std::array<float, 3> amplitudeWeights{1.0f, 0.0f, 0.0f};
+    std::array<float, 3> phaseRadians{0.0f, 0.0f, 0.0f};
+    float confidence = 0.0f;
+    uint8_t stringCount = 1;
+    bool measured = false;
+};
+
 struct DecayStage {
     float timeSeconds = 0.0f;
     float rate        = 1.0f;
@@ -216,6 +228,7 @@ struct VelocityTakeProfile {
     std::array<float, 8> bandDecayRates{};
     std::array<float, 16> spectralBandEnergy{};
     std::vector<Partial> partials;
+    std::vector<UnisonPartialPhasors> unisonPartials;
     std::vector<ModalResonatorParams> bodyModes;
     MultiStageDecay decay;
     NoiseStatistics residual;
@@ -303,6 +316,7 @@ struct KeyProfile {
     std::array<float, 3> stringDetuneCents{0.0f, 0.0f, 0.0f};
 
     std::vector<Partial> partials;
+    std::vector<UnisonPartialPhasors> unisonPartials;
     MultiStageDecay decay;
     NoiseStatistics residual;
     HammerModel hammer;
@@ -407,7 +421,7 @@ struct InstrumentProfile {
     std::string manufacturer;
     std::string model;
     std::string measurementEngineVersion = "0.1.0";
-    std::string formatVersion = "4.0";
+    std::string formatVersion = "5.0";
     uint64_t    profileId = 0;
 
     float sampleRateUsed = 48000.0f;

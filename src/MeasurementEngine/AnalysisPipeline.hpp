@@ -7,6 +7,7 @@
 #include "HPSS.hpp"
 #include "PartialRefiner.hpp"
 #include "UnisonDetuneEstimator.hpp"
+#include "UnisonPartialPhasorEstimator.hpp"
 #include <vector>
 #include <cmath>
 #include <algorithm>
@@ -23,6 +24,7 @@ public:
         std::array<float, 3> stringDetuneCents{0.0f, 0.0f, 0.0f};
         bool stringDetuningMeasured = false;
         std::vector<Partial> partials;
+        std::vector<UnisonPartialPhasors> unisonPartials;
         std::vector<ModalResonatorParams> bodyModes;
         MultiStageDecay decay;
         NoiseStatistics residual;
@@ -584,6 +586,85 @@ public:
                     }
                 }
             }
+        }
+
+        // Estimate each string's complex contribution at every usable partial.
+        // Only retain a complete, well-conditioned fit; otherwise the renderer
+        // keeps the original measured composite partial unchanged.
+        if (result.stringDetuningMeasured && result.numStrings >= 2) {
+            std::vector<UnisonPartialPhasors> perPartial(result.partials.size());
+            std::vector<size_t> candidateIndices;
+            candidateIndices.reserve(result.partials.size());
+            for (size_t partialIndex = 0;
+                 partialIndex < result.partials.size(); ++partialIndex) {
+                const auto& partial = result.partials[partialIndex];
+                if (std::isfinite(partial.frequencyRatio) &&
+                    partial.frequencyRatio >= 0.5f &&
+                    partial.frequencyRatio <= 48.0f &&
+                    std::isfinite(partial.amplitude) &&
+                    partial.amplitude > 0.0f &&
+                    std::isfinite(partial.confidence) &&
+                    partial.confidence >= 0.10f)
+                    candidateIndices.push_back(partialIndex);
+            }
+            // The split search is the expensive part of measurement. Spend
+            // it on the strongest, best-supported partials first, with a
+            // hard cap per note so large SFZ banks remain tractable.
+            std::sort(candidateIndices.begin(), candidateIndices.end(),
+                [&](size_t left, size_t right) {
+                    const auto& a = result.partials[left];
+                    const auto& b = result.partials[right];
+                    return a.amplitude * a.confidence >
+                           b.amplitude * b.confidence;
+                });
+            constexpr size_t kMaximumPhasorFitsPerNote = 12;
+            if (candidateIndices.size() > kMaximumPhasorFitsPerNote)
+                candidateIndices.resize(kMaximumPhasorFitsPerNote);
+
+            bool anyMeasuredPhasor = false;
+            for (const size_t partialIndex : candidateIndices) {
+                const auto& partial = result.partials[partialIndex];
+
+                const float partialFrequency =
+                    measuredF0 * partial.frequencyRatio;
+                // Re-estimate the local split around this exact partial. The
+                // global key split is a consensus from two probe harmonics;
+                // local fitting avoids imposing their small center-frequency
+                // bias on a differently weighted partial.
+                const auto localDetuning = UnisonDetuneEstimator::estimate(
+                    samples, numSamples, sampleRate, partialFrequency,
+                    result.numStrings, result.onsetDelayMs, result.attackTime);
+                if (!localDetuning.measured)
+                    continue;
+                float detuningMismatch = 0.0f;
+                for (size_t stringIndex = 0; stringIndex < 3; ++stringIndex) {
+                    detuningMismatch = std::max(
+                        detuningMismatch,
+                        std::abs(localDetuning.detuneCents[stringIndex] -
+                                 result.stringDetuneCents[stringIndex]));
+                }
+                if (detuningMismatch > 1.5f)
+                    continue;
+
+                const auto fit = UnisonPartialPhasorEstimator::estimate(
+                    samples, numSamples, sampleRate, partialFrequency,
+                    result.numStrings, localDetuning.detuneCents,
+                    result.onsetDelayMs, result.attackTime,
+                    partial.decayRate);
+                if (!fit.measured)
+                    continue;
+
+                auto& stored = perPartial[partialIndex];
+                stored.frequencyRatios = fit.frequencyRatios;
+                stored.amplitudeWeights = fit.amplitudeWeights;
+                stored.phaseRadians = fit.phaseRadians;
+                stored.confidence = fit.confidence;
+                stored.stringCount = static_cast<uint8_t>(fit.stringCount);
+                stored.measured = true;
+                anyMeasuredPhasor = true;
+            }
+            if (anyMeasuredPhasor)
+                result.unisonPartials = std::move(perPartial);
         }
 
         const float separationRatio = hEnergy + pEnergy > 1.0e-8f

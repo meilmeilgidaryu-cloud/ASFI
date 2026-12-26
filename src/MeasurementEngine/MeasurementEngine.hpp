@@ -79,6 +79,7 @@ public:
         key.fundamentalHz = result.fundamentalHz;
         key.inharmonicityB = result.inharmonicityB;
         key.partials = std::move(result.partials);
+        key.unisonPartials = std::move(result.unisonPartials);
         key.decay = result.decay;
         key.residual = result.residual;
         key.onsetDelayMs = result.onsetDelayMs;
@@ -852,6 +853,7 @@ public:
                     key.fundamentalHz = tonal.fundamentalHz;
                     key.inharmonicityB = tonal.inharmonicityB;
                     key.partials = tonal.partials;
+                    key.unisonPartials = tonal.unisonPartials;
                     key.bodyModes = tonal.bodyModes;
                     key.decay = tonal.decay;
                     key.residual = tonal.residual;
@@ -1281,8 +1283,10 @@ public:
             if (r.score > sc || cur.partials.empty()) {
                 if (!cur.partials.empty()) {
                     cur.inharmonicityB = 0.5f * (cur.inharmonicityB + r.key.inharmonicityB);
-                    if (r.key.partials.size() > cur.partials.size())
+                    if (r.key.partials.size() > cur.partials.size()) {
                         cur.partials = r.key.partials;
+                        cur.unisonPartials = r.key.unisonPartials;
+                    }
                     if (r.key.bodyModes.size() > cur.bodyModes.size())
                         cur.bodyModes = r.key.bodyModes;
                     cur.confidence = std::max(cur.confidence, r.key.confidence);
@@ -1367,6 +1371,9 @@ public:
                     blended = best;
                     blendWeightSum = w;
                 } else {
+                    // Complex string phases are microphone-position dependent.
+                    // A multi-mic spectrum blend must use aggregate partials.
+                    blended.unisonPartials.clear();
                     const float combinedMicWeight = blendWeightSum + w;
                     blended.inharmonicityB =
                         (blended.inharmonicityB * blendWeightSum +

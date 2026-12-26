@@ -9,7 +9,7 @@
 namespace sfs {
 
 static constexpr uint32_t kProfileMagic = 0x53465350; // "SFSP"
-static constexpr uint32_t kProfileFormatVersion = 4;
+static constexpr uint32_t kProfileFormatVersion = 5;
 static constexpr uint32_t kMaximumProfileStringBytes = 1u << 20;
 static constexpr uint32_t kMaximumVelocityTakesPerKey = 16384;
 static constexpr uint32_t kMaximumMicrophoneProfiles = 128;
@@ -42,7 +42,7 @@ bool saveInstrumentProfile(const InstrumentProfile& profile,
         !writeString(profile.manufacturer) ||
         !writeString(profile.model) ||
         !writeString(profile.measurementEngineVersion) ||
-        !writeString("4.0"))
+        !writeString("5.0"))
         return false;
 
     writePod(profile.profileId);
@@ -368,6 +368,77 @@ bool saveInstrumentProfile(const InstrumentProfile& profile,
             event.tonalFeatures.hasMeasuredAttackTiming;
         writePod(onsetDelayMs);
         writePod(measuredAttack);
+    }
+
+    // V5 append-only sidecar: preserve independently measured complex string
+    // phasors without changing the established v1-v4 binary record layouts.
+    const auto writeUnisonPhasors = [&](const std::vector<UnisonPartialPhasors>& values,
+                                        size_t expectedPartials) {
+        if (values.size() > kMaxPartialsPerVoice ||
+            (!values.empty() && values.size() != expectedPartials))
+            return false;
+        const uint32_t count = static_cast<uint32_t>(values.size());
+        writePod(count);
+        for (const auto& value : values) {
+            writePod(value.stringCount);
+            writePod(value.confidence);
+            writePod(value.measured);
+            out.write(reinterpret_cast<const char*>(value.frequencyRatios.data()),
+                      sizeof(float) * value.frequencyRatios.size());
+            out.write(reinterpret_cast<const char*>(value.amplitudeWeights.data()),
+                      sizeof(float) * value.amplitudeWeights.size());
+            out.write(reinterpret_cast<const char*>(value.phaseRadians.data()),
+                      sizeof(float) * value.phaseRadians.size());
+            if (!out.good())
+                return false;
+        }
+        return out.good();
+    };
+    for (int keyIndex = 0; keyIndex < numKeys; ++keyIndex) {
+        const auto& key = profile.keys[static_cast<size_t>(keyIndex)];
+        if (!writeUnisonPhasors(key.unisonPartials, key.partials.size()))
+            return false;
+    }
+    for (size_t micIndex = 0; micIndex < kMaxMicSlots; ++micIndex) {
+        for (int keyIndex = 0; keyIndex < numKeys; ++keyIndex) {
+            const auto& key = profile.micKeys[micIndex]
+                [static_cast<size_t>(keyIndex)];
+            if (!writeUnisonPhasors(key.unisonPartials, key.partials.size()))
+                return false;
+        }
+    }
+    const auto writeTakeSetUnison = [&](const KeyVelocityTakes& takeSet) {
+        const size_t count = std::min(
+            takeSet.takes.size(),
+            static_cast<size_t>(kMaximumVelocityTakesPerKey));
+        for (size_t index = 0; index < count; ++index) {
+            const auto& take = takeSet.takes[index];
+            if (!writeUnisonPhasors(take.unisonPartials, take.partials.size()))
+                return false;
+        }
+        return true;
+    };
+    for (int keyIndex = 0; keyIndex < numKeys; ++keyIndex) {
+        if (!writeTakeSetUnison(
+                profile.keyVelocityTakes[static_cast<size_t>(keyIndex)]))
+            return false;
+    }
+    for (size_t micIndex = 0; micIndex < kMaxMicSlots; ++micIndex) {
+        for (int keyIndex = 0; keyIndex < numKeys; ++keyIndex) {
+            if (!writeTakeSetUnison(profile.micKeyVelocityTakes[micIndex]
+                    [static_cast<size_t>(keyIndex)]))
+                return false;
+        }
+    }
+    const std::vector<UnisonPartialPhasors> noUnisonPhasors;
+    for (const auto& event : profile.sampleEventTakes) {
+        if (event.hasTonalFeatures) {
+            if (!writeUnisonPhasors(event.tonalFeatures.unisonPartials,
+                                    event.tonalFeatures.partials.size()))
+                return false;
+        } else if (!writeUnisonPhasors(noUnisonPhasors, 0)) {
+            return false;
+        }
     }
 
     return out.good();
@@ -834,6 +905,104 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
             if (event.hasTonalFeatures) {
                 event.tonalFeatures.onsetDelayMs = onsetDelayMs;
                 event.tonalFeatures.hasMeasuredAttackTiming = measuredAttack;
+            }
+        }
+    }
+
+    if (version >= 5) {
+        const auto readUnisonPhasors = [&](
+            std::vector<UnisonPartialPhasors>& values,
+            size_t expectedPartials) {
+            uint32_t count = 0;
+            if (!readPod(count) || count > kMaxPartialsPerVoice ||
+                (count != 0 && count != expectedPartials))
+                return false;
+            values.resize(count);
+            for (auto& value : values) {
+                if (!readPod(value.stringCount) ||
+                    !readPod(value.confidence) ||
+                    !readPod(value.measured))
+                    return false;
+                in.read(reinterpret_cast<char*>(value.frequencyRatios.data()),
+                        sizeof(float) * value.frequencyRatios.size());
+                in.read(reinterpret_cast<char*>(value.amplitudeWeights.data()),
+                        sizeof(float) * value.amplitudeWeights.size());
+                in.read(reinterpret_cast<char*>(value.phaseRadians.data()),
+                        sizeof(float) * value.phaseRadians.size());
+                if (!in.good() || value.stringCount < 1 ||
+                    value.stringCount > 3 ||
+                    !std::isfinite(value.confidence) ||
+                    value.confidence < 0.0f || value.confidence > 1.0f)
+                    return false;
+                for (size_t index = 0; index < 3; ++index) {
+                    if (!std::isfinite(value.frequencyRatios[index]) ||
+                        !std::isfinite(value.amplitudeWeights[index]) ||
+                        !std::isfinite(value.phaseRadians[index]) ||
+                        value.amplitudeWeights[index] < 0.0f ||
+                        value.amplitudeWeights[index] > 1.0f ||
+                        std::abs(value.phaseRadians[index]) > 3.1426f)
+                        return false;
+                }
+                if (value.measured) {
+                    if (value.stringCount < 2 || value.confidence < 0.68f)
+                        return false;
+                    float weightEnergy = 0.0f;
+                    for (size_t index = 0; index < value.stringCount; ++index) {
+                        if (value.frequencyRatios[index] < 0.98f ||
+                            value.frequencyRatios[index] > 1.02f ||
+                            value.amplitudeWeights[index] <= 0.0f)
+                            return false;
+                        weightEnergy += value.amplitudeWeights[index] *
+                                        value.amplitudeWeights[index];
+                    }
+                    if (std::abs(weightEnergy - 1.0f) > 0.02f)
+                        return false;
+                }
+            }
+            return in.good();
+        };
+
+        for (int keyIndex = 0; keyIndex < profile.numKeys; ++keyIndex) {
+            auto& key = profile.keys[static_cast<size_t>(keyIndex)];
+            if (!readUnisonPhasors(key.unisonPartials, key.partials.size()))
+                return false;
+        }
+        for (size_t micIndex = 0; micIndex < kMaxMicSlots; ++micIndex) {
+            for (int keyIndex = 0; keyIndex < profile.numKeys; ++keyIndex) {
+                auto& key = profile.micKeys[micIndex][static_cast<size_t>(keyIndex)];
+                if (!readUnisonPhasors(key.unisonPartials, key.partials.size()))
+                    return false;
+            }
+        }
+        const auto readTakeSetUnison = [&](KeyVelocityTakes& takeSet) {
+            for (auto& take : takeSet.takes) {
+                if (!readUnisonPhasors(
+                        take.unisonPartials, take.partials.size()))
+                    return false;
+            }
+            return true;
+        };
+        for (int keyIndex = 0; keyIndex < profile.numKeys; ++keyIndex) {
+            if (!readTakeSetUnison(
+                    profile.keyVelocityTakes[static_cast<size_t>(keyIndex)]))
+                return false;
+        }
+        for (size_t micIndex = 0; micIndex < kMaxMicSlots; ++micIndex) {
+            for (int keyIndex = 0; keyIndex < profile.numKeys; ++keyIndex) {
+                if (!readTakeSetUnison(profile.micKeyVelocityTakes[micIndex]
+                        [static_cast<size_t>(keyIndex)]))
+                    return false;
+            }
+        }
+        for (auto& event : profile.sampleEventTakes) {
+            if (event.hasTonalFeatures) {
+                if (!readUnisonPhasors(event.tonalFeatures.unisonPartials,
+                                       event.tonalFeatures.partials.size()))
+                    return false;
+            } else {
+                std::vector<UnisonPartialPhasors> discarded;
+                if (!readUnisonPhasors(discarded, 0))
+                    return false;
             }
         }
     }

@@ -17,6 +17,8 @@
 #include "MeasurementEngine/WavLoader.hpp"
 #include "MeasurementEngine/SfzParser.hpp"
 #include "MeasurementEngine/VelocityPitchDiagnostics.hpp"
+#include "MeasurementEngine/UnisonPartialPhasorEstimator.hpp"
+#include "MeasurementEngine/UnisonPartialPhasorEstimator.hpp"
 #include "VoiceManager/VoiceManager.hpp"
 #include "SynthesisEngine/Voice.hpp"
 #include "MIDI/MidiHandler.hpp"
@@ -1721,6 +1723,60 @@ int main() {
         assert(singleString.detuneCents[2] == 0.0f);
     }
 
+    // A controlled synthetic partial must recover independent per-string
+    // onset magnitudes and phases, not just the shared frequency offsets.
+    {
+        constexpr float sampleRate = 48000.0f;
+        constexpr float centerFrequency = 1760.0f;
+        constexpr size_t frames = 120000;
+        const std::array<float, 3> detunes{-2.4f, 0.0f, 2.4f};
+        const std::array<float, 3> amplitudes{0.45f, 0.40f, 0.35f};
+        const std::array<float, 3> phases{0.20f, -0.80f, 1.10f};
+        std::vector<float> signal(frames, 0.0f);
+        for (size_t frame = 0; frame < frames; ++frame) {
+            const float time = static_cast<float>(frame) / sampleRate;
+            const float envelope = std::exp(-0.18f * time);
+            for (size_t stringIndex = 0; stringIndex < 3; ++stringIndex) {
+                const float frequency =
+                    centerFrequency * centsToRatio(detunes[stringIndex]);
+                signal[frame] += envelope * amplitudes[stringIndex] *
+                    std::cos(kTwoPi * frequency * time + phases[stringIndex]);
+            }
+        }
+
+        const auto fit = UnisonPartialPhasorEstimator::estimate(
+            signal.data(), signal.size(), sampleRate, centerFrequency, 3,
+            detunes, 0.0f, 0.005f, 0.18f);
+        assert(fit.measured);
+        assert(fit.stringCount == 3);
+        const float amplitudeNorm = std::sqrt(
+            amplitudes[0] * amplitudes[0] +
+            amplitudes[1] * amplitudes[1] +
+            amplitudes[2] * amplitudes[2]);
+        for (size_t stringIndex = 0; stringIndex < 3; ++stringIndex) {
+            const float expectedWeight = amplitudes[stringIndex] / amplitudeNorm;
+            assert(std::abs(fit.amplitudeWeights[stringIndex] -
+                            expectedWeight) < 0.035f);
+            const float phaseError = std::remainder(
+                fit.phaseRadians[stringIndex] - phases[stringIndex],
+                2.0f * kPi);
+            assert(std::abs(phaseError) < 0.18f);
+            assert(std::abs(fit.frequencyRatios[stringIndex] -
+                            centsToRatio(detunes[stringIndex])) < 1.0e-6f);
+        }
+
+        std::vector<float> oneString(frames, 0.0f);
+        for (size_t frame = 0; frame < frames; ++frame) {
+            const float time = static_cast<float>(frame) / sampleRate;
+            oneString[frame] =
+                0.7f * std::cos(kTwoPi * centerFrequency * time + 0.4f);
+        }
+        const auto rejected = UnisonPartialPhasorEstimator::estimate(
+            oneString.data(), oneString.size(), sampleRate, centerFrequency,
+            3, detunes, 0.0f, 0.005f, 0.0f);
+        assert(!rejected.measured);
+    }
+
     // Verify the complete analysis path can recover unison offsets from a
     // multi-string piano note, not just from a pre-isolated synthetic partial.
     {
@@ -1756,47 +1812,59 @@ int main() {
         for (size_t stringIndex = 0; stringIndex < 3; ++stringIndex)
             assert(std::abs(analysis.stringDetuneCents[stringIndex] -
                             cents[stringIndex]) < 0.65f);
+        assert(analysis.unisonPartials.size() == analysis.partials.size());
+        assert(std::any_of(analysis.unisonPartials.begin(),
+                           analysis.unisonPartials.end(),
+                           [](const UnisonPartialPhasors& value) {
+                               return value.measured;
+                           }));
     }
 
-    // The analysis may estimate the split tuning of multiple piano strings,
-    // but the retained Partial is still one aggregate complex phasor. Do not
-    // fan it out into independently detuned oscillators until per-string
-    // amplitude and phase have also been measured.
+    // Measured tuning metadata alone is not enough to create individual
+    // strings. Only a matching, normalized per-partial complex phasor enables
+    // multi-lane synthesis; incomplete/corrupt data falls back to one lane.
     {
         KeyProfile unresolvedKey;
         unresolvedKey.numStrings = 3;
-        std::array<float, StringExcitationModel::kMaximumStrings> detunes{};
-        assert(StringExcitationModel::resolveDetunings(
-                   unresolvedKey, detunes) == 1);
-        assert(detunes[0] == 0.0f && detunes[1] == 0.0f && detunes[2] == 0.0f);
+        unresolvedKey.stringDetuneCents = {-2.4f, 0.0f, 2.4f};
+        unresolvedKey.partials.push_back(
+            {1.0f, 0.8f, 0.2f, 2.0f, 0.01f, 0.9f});
+        assert(StringExcitationModel::resolvePartialPhasors(
+                   unresolvedKey, 0) == nullptr);
 
-        KeyProfile measuredUnisonKey;
-        measuredUnisonKey.numStrings = 3;
-        measuredUnisonKey.stringDetuneCents = {-2.4f, 0.0f, 2.4f};
-        assert(StringExcitationModel::resolveDetunings(
-                   measuredUnisonKey, detunes) == 1);
-        assert(detunes[0] == 0.0f && detunes[1] == 0.0f && detunes[2] == 0.0f);
-        // Measurement metadata is preserved; only unsupported synthetic
-        // per-string phase relationships are withheld from the renderer.
-        assert(measuredUnisonKey.numStrings == 3);
-        assert(std::abs(measuredUnisonKey.stringDetuneCents[0] + 2.4f) < 1.0e-6f);
-        assert(std::abs(measuredUnisonKey.stringDetuneCents[2] - 2.4f) < 1.0e-6f);
-
-        KeyProfile bassUnisonKey;
-        bassUnisonKey.numStrings = 1;
-        bassUnisonKey.stringDetuneCents = {4.0f, 0.0f, 0.0f};
-        assert(StringExcitationModel::resolveDetunings(
-                   bassUnisonKey, detunes) == 1);
-        assert(detunes[0] == 0.0f);
-
-        KeyProfile malformedUnisonKey;
-        malformedUnisonKey.numStrings = 3;
-        malformedUnisonKey.stringDetuneCents = {
-            std::numeric_limits<float>::quiet_NaN(), 100.0f, -100.0f
+        auto& keyPhasors = unresolvedKey.unisonPartials.emplace_back();
+        keyPhasors.frequencyRatios = {
+            centsToRatio(-2.4f), 1.0f, centsToRatio(2.4f)
         };
-        assert(StringExcitationModel::resolveDetunings(
-                   malformedUnisonKey, detunes) == 1);
-        assert(detunes[0] == 0.0f && detunes[1] == 0.0f && detunes[2] == 0.0f);
+        keyPhasors.amplitudeWeights = {
+            0.45f / 0.6964194f, 0.40f / 0.6964194f, 0.35f / 0.6964194f
+        };
+        keyPhasors.phaseRadians = {0.2f, -0.8f, 1.1f};
+        keyPhasors.confidence = 0.92f;
+        keyPhasors.stringCount = 3;
+        keyPhasors.measured = true;
+        const auto* resolved =
+            StringExcitationModel::resolvePartialPhasors(unresolvedKey, 0);
+        assert(resolved != nullptr && resolved->stringCount == 3);
+
+        KeyProfile malformedKey = unresolvedKey;
+        malformedKey.unisonPartials[0].amplitudeWeights = {0.5f, 0.5f, 0.5f};
+        assert(StringExcitationModel::resolvePartialPhasors(
+                   malformedKey, 0) == nullptr);
+
+        KeyProfile lowConfidenceKey = unresolvedKey;
+        lowConfidenceKey.unisonPartials[0].confidence = 0.3f;
+        assert(StringExcitationModel::resolvePartialPhasors(
+                   lowConfidenceKey, 0) == nullptr);
+
+        KeyProfile singleStringKey;
+        singleStringKey.numStrings = 1;
+        singleStringKey.partials = unresolvedKey.partials;
+        singleStringKey.unisonPartials = unresolvedKey.unisonPartials;
+        assert(StringExcitationModel::resolvePartialPhasors(
+                   singleStringKey, 0) == nullptr);
+
+        std::array<float, StringExcitationModel::kMaximumStrings> detunes{};
         assert(ResonatorSoA::kMax == kMaxPartialsPerVoice * 3);
         assert(StringExcitationModel::frequencyWithDetuning(440.0f, -1.0f) <
                440.0f);
@@ -2121,7 +2189,26 @@ int main() {
     // MIDI velocities are exact integer buckets and each velocity can resolve
     // multiple round-robin takes while retaining each source sample separately.
     KeyVelocityTakes velocityKey;
+    const auto makeTestUnisonPhasor = [] {
+        UnisonPartialPhasors phasor;
+        phasor.frequencyRatios = {
+            centsToRatio(-2.4f), 1.0f, centsToRatio(2.4f)
+        };
+        const float norm = std::sqrt(0.40f * 0.40f +
+                                      0.35f * 0.35f +
+                                      0.25f * 0.25f);
+        phasor.amplitudeWeights = {
+            0.40f / norm, 0.35f / norm, 0.25f / norm
+        };
+        phasor.phaseRadians = {0.2f, -0.8f, 1.1f};
+        phasor.confidence = 0.91f;
+        phasor.stringCount = 3;
+        phasor.measured = true;
+        return phasor;
+    };
     VelocityTakeProfile quietTake;
+    quietTake.partials.push_back({1.0f, 0.8f, 0.2f, 2.0f, 0.01f, 0.9f});
+    quietTake.unisonPartials.push_back(makeTestUnisonPhasor());
     quietTake.midiVelocityMin = 1;
     quietTake.midiVelocityMax = 48;
     quietTake.midiVelocity = 24;
@@ -2224,11 +2311,12 @@ int main() {
     assert(filenameHintOnlyMap.takesForVelocity(64).empty());
     assert(!filenameHintOnlyMap.isVelocityMeasured(64));
 
-    // Version-3 profile serialization round-trips Take variations, event
-    // source provenance/tonal features, and the append-only mic/velocity data.
+    // Version-5 profile serialization round-trips Take variations, event
+    // source provenance/tonal features, and the append-only mic/velocity and
+    // measured per-string complex phasor data.
     const auto serializedProfilePath =
         std::filesystem::temp_directory_path() /
-        std::filesystem::u8path(u8"ASFI-계측-프리셋-v3-test.sfsprof");
+        std::filesystem::u8path(u8"ASFI-계측-프리셋-v5-test.sfsprof");
     const auto serializedProfilePath8 = serializedProfilePath.u8string();
     const std::string serializedProfilePathUtf8(
         reinterpret_cast<const char*>(serializedProfilePath8.data()),
@@ -2239,10 +2327,20 @@ int main() {
         static_cast<size_t>(MicSlot::Close)][39] = velocityKey;
     serializationSource->hasMicProfiles = true;
     serializationSource->defaultMicBlend = {0.7f, 0.2f, 0.1f, 0.0f};
+    // Replace the factory's procedural 24-partial fixture with a one-partial
+    // measured profile so the one-entry phasor vector remains index-aligned.
+    serializationSource->keys[39].partials.clear();
+    serializationSource->keys[39].unisonPartials.clear();
     serializationSource->micKeys[static_cast<size_t>(MicSlot::Close)][39] =
         serializationSource->keys[39];
     serializationSource->micKeys[static_cast<size_t>(MicSlot::Close)][39]
         .partials.push_back({1.0f, 0.8f, 0.0f, 2.0f, 0.01f, 0.9f});
+    serializationSource->micKeys[static_cast<size_t>(MicSlot::Close)][39]
+        .unisonPartials.push_back(makeTestUnisonPhasor());
+    serializationSource->keys[39].partials.push_back(
+        {1.0f, 0.75f, 0.15f, 1.8f, 0.01f, 0.92f});
+    serializationSource->keys[39].unisonPartials.push_back(
+        makeTestUnisonPhasor());
     serializationSource->micKeys[static_cast<size_t>(MicSlot::Close)][39]
         .bodyModes.push_back({2400.0f, 0.2f, 18.0f, 5.0f});
     serializationSource->micKeys[static_cast<size_t>(MicSlot::Close)][39]
@@ -2302,6 +2400,12 @@ int main() {
     unpitchedEvent.hasAudioFeatures = true;
     serializationSource->sampleEventTakes.push_back(unpitchedEvent);
 
+    assert(serializationSource->keys[39].partials.size() ==
+           serializationSource->keys[39].unisonPartials.size());
+    assert(serializationSource->micKeys[static_cast<size_t>(MicSlot::Close)][39]
+               .partials.size() ==
+           serializationSource->micKeys[static_cast<size_t>(MicSlot::Close)][39]
+               .unisonPartials.size());
     reportTestStage("starting: profile save/load round trip");
     assert(saveInstrumentProfile(*serializationSource, serializedProfilePathUtf8));
     reportTestStage("completed: profile save; starting profile load");
@@ -2322,6 +2426,18 @@ int main() {
     assert(std::abs(serializationLoaded->keyVelocityTakes[39].takes[0].micAzimuthDegrees - 45.0f) < 1e-6f);
     assert(std::abs(serializationLoaded->keyVelocityTakes[39].takes[0].micElevationDegrees + 10.0f) < 1e-6f);
     assert(serializationLoaded->keys[39].bodyModes.size() == 1);
+    assert(serializationLoaded->keys[39].unisonPartials.size() == 1);
+    assert(serializationLoaded->keys[39].unisonPartials[0].measured);
+    assert(serializationLoaded->keys[39].unisonPartials[0].stringCount == 3);
+    const float serializedPhasorNorm = std::sqrt(
+        0.40f * 0.40f + 0.35f * 0.35f + 0.25f * 0.25f);
+    assert(std::abs(serializationLoaded->keys[39].unisonPartials[0]
+                        .amplitudeWeights[0] - 0.40f / serializedPhasorNorm) <
+           1e-6f);
+    assert(serializationLoaded->keyVelocityTakes[39].takes[0]
+               .unisonPartials.size() == 1);
+    assert(serializationLoaded->keyVelocityTakes[39].takes[0]
+               .unisonPartials[0].measured);
     assert(serializationLoaded->hasMicProfiles);
     assert(std::abs(serializationLoaded->defaultMicBlend.close - 0.7f) < 1e-6f);
     const auto& savedCloseMicKey =
@@ -2331,6 +2447,10 @@ int main() {
                .partials.size());
     assert(!savedCloseMicKey.partials.empty());
     assert(std::abs(savedCloseMicKey.partials.back().amplitude - 0.8f) < 1e-6f);
+    assert(savedCloseMicKey.unisonPartials.size() ==
+           serializationSource->micKeys[static_cast<size_t>(MicSlot::Close)][39]
+               .unisonPartials.size());
+    assert(savedCloseMicKey.unisonPartials.back().measured);
     assert(savedCloseMicKey.bodyModes.size() == 1);
     assert(std::abs(savedCloseMicKey.bodyModes[0].frequency - 2400.0f) < 1e-6f);
     assert(serializationLoaded->keyVelocityTakes[39].takes[0].bodyModes.size() == 1);
@@ -2345,7 +2465,7 @@ int main() {
     assert(std::abs(serializationLoaded->microphones[0].frequencyResponseDb[3] + 2.5f) < 1e-6f);
     assert(serializationLoaded->eventProfiles[
         static_cast<size_t>(AcousticEventKind::Hammer)].measured);
-    assert(serializationLoaded->formatVersion == "4.0");
+    assert(serializationLoaded->formatVersion == "5.0");
     assert(serializationLoaded->keys[39].hasMeasuredAttackTiming);
     assert(std::abs(serializationLoaded->keys[39].onsetDelayMs - 3.25f) < 1e-6f);
     assert(!serializationLoaded->keys[0].hasMeasuredAttackTiming);
@@ -2371,6 +2491,8 @@ int main() {
     assert(loadedReleaseTake.tonalFeatures.hasMeasuredAttackTiming);
     assert(std::abs(loadedReleaseTake.tonalFeatures.onsetDelayMs - 3.25f) < 1e-6f);
     assert(!loadedReleaseTake.tonalFeatures.partials.empty());
+    assert(loadedReleaseTake.tonalFeatures.unisonPartials.size() == 1);
+    assert(loadedReleaseTake.tonalFeatures.unisonPartials[0].measured);
     const auto& loadedMechanicalTake = serializationLoaded->sampleEventTakes[1];
     assert(loadedMechanicalTake.eventType == SampleEventType::MechanicalNoise);
     assert(loadedMechanicalTake.midiNote == -1);
