@@ -73,31 +73,42 @@ struct PartialAmplitudeEnvelope {
     uint8_t validKnots = 0;
     bool measured = false;
 
-    float evaluate(float elapsedSeconds) const noexcept {
-        if (!measured || validKnots < 5 ||
-            !std::isfinite(elapsedSeconds))
-            return 1.0f;
+    static void locate(float elapsedSeconds, size_t& lower,
+                        float& amount) noexcept {
+        lower = 0;
+        amount = 0.0f;
+        if (!std::isfinite(elapsedSeconds) ||
+            elapsedSeconds <= kTimesSeconds[0])
+            return;
+        const float position = std::log2(
+            elapsedSeconds / kTimesSeconds[0]);
+        if (!std::isfinite(position) ||
+            position >= static_cast<float>(kKnotCount - 1)) {
+            lower = kKnotCount - 1;
+            return;
+        }
+        lower = static_cast<size_t>(std::max(0.0f, std::floor(position)));
+        amount = std::clamp(
+            position - static_cast<float>(lower), 0.0f, 1.0f);
+    }
 
+    float evaluateAt(size_t lower, float amount) const noexcept {
+        if (!measured || validKnots < 5)
+            return 1.0f;
         const size_t count = std::min(
             static_cast<size_t>(validKnots), kKnotCount);
-        if (elapsedSeconds <= kTimesSeconds[0])
-            return std::clamp(residualScale[0], 0.25f, 4.0f);
-
-        // The fixed knot grid doubles in time, so one log2 and one index
-        // calculation replace a per-sample linear search through all knots.
-        const float position = std::log2(
-            std::max(elapsedSeconds, kTimesSeconds[0]) / kTimesSeconds[0]);
-        if (!std::isfinite(position))
-            return 1.0f;
-        const size_t lower = static_cast<size_t>(
-            std::max(0.0f, std::floor(position)));
         if (lower >= count - 1)
             return std::clamp(residualScale[count - 1], 0.25f, 4.0f);
-        const float amount = std::clamp(
-            position - static_cast<float>(lower), 0.0f, 1.0f);
         const float a = std::clamp(residualScale[lower], 0.25f, 4.0f);
         const float b = std::clamp(residualScale[lower + 1], 0.25f, 4.0f);
-        return a + (b - a) * amount;
+        return a + (b - a) * std::clamp(amount, 0.0f, 1.0f);
+    }
+
+    float evaluate(float elapsedSeconds) const noexcept {
+        size_t lower = 0;
+        float amount = 0.0f;
+        locate(elapsedSeconds, lower, amount);
+        return evaluateAt(lower, amount);
     }
 };
 
