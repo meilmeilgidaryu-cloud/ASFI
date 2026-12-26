@@ -157,7 +157,8 @@ jobs:
           Where-Object {
             $_.Extension.ToLowerInvariant() -in @(
               ".wav", ".wave", ".rf64", ".aif", ".aiff", ".aifc",
-              ".flac", ".mp3", ".m4a", ".aac", ".wma", ".mp4"
+              ".flac", ".mp3", ".m4a", ".aac", ".wma", ".mp4",
+              ".ogg", ".opus", ".caf", ".snd", ".au", ".pcm", ".raw"
             )
           }
         if ($shippedAudioAssets) {
