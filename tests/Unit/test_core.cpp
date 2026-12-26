@@ -17,6 +17,7 @@
 #include "MeasurementEngine/WavLoader.hpp"
 #include "MeasurementEngine/SfzParser.hpp"
 #include "VoiceManager/VoiceManager.hpp"
+#include "SynthesisEngine/Voice.hpp"
 #include "MIDI/MidiHandler.hpp"
 #include "Audio/WasapiDevice.hpp"
 #include "VST3/PluginProcessor.hpp"
@@ -924,7 +925,9 @@ int main() {
     velocityKey.midiVelocityMap.resize(127);
     velocityKey.midiVelocityMap[0].push_back(0);
     velocityKey.midiVelocityMap[47].push_back(0);
+    quietTake.attackDelayMs = 2.25f;
     VelocityTakeProfile loudTake = quietTake;
+    loudTake.attackDelayMs = 7.5f;
     loudTake.midiVelocityMin = 49;
     loudTake.midiVelocityMax = 127;
     loudTake.midiVelocity = 88;
@@ -1069,6 +1072,10 @@ int main() {
     assert(serializationLoaded->keyVelocityTakes[39].isVelocityMeasured(1));
     assert(serializationLoaded->keyVelocityTakes[39].isVelocityMeasured(127));
     assert(serializationLoaded->keyVelocityTakes[39].takes[1].takeId == "loud-rr2");
+    assert(std::abs(serializationLoaded->keyVelocityTakes[39].takes[0].attackDelayMs -
+                    2.25f) < 1e-6f);
+    assert(std::abs(serializationLoaded->keyVelocityTakes[39].takes[1].attackDelayMs -
+                    7.5f) < 1e-6f);
     assert(serializationLoaded->keyVelocityTakes[39].takes[0].micDirectionMeasured);
     assert(std::abs(serializationLoaded->keyVelocityTakes[39].takes[0].micAzimuthDegrees - 45.0f) < 1e-6f);
     assert(std::abs(serializationLoaded->keyVelocityTakes[39].takes[0].micElevationDegrees + 10.0f) < 1e-6f);
@@ -1842,6 +1849,7 @@ int main() {
     quietLayer.fundamentalHz = midiNoteToHz(60);
     quietLayer.inharmonicityB = 0.001f;
     quietLayer.attackTime = 0.025f;
+    quietLayer.attackDelayMs = 5.0f;
     quietLayer.releaseTime = 0.24f;
     quietLayer.rmsLevel = 0.004f;
     quietLayer.partials = {
@@ -1857,6 +1865,7 @@ int main() {
     strongLayer.midiVelocityMin = 64;
     strongLayer.midiVelocityMax = 127;
     strongLayer.attackTime = 0.004f;
+    strongLayer.attackDelayMs = 9.0f;
     strongLayer.rmsLevel = 0.016f;
     strongLayer.partials = {
         {1.0f, 1.0f, 0.0f, 0.01f, 0.0f, 1.0f},
@@ -1889,6 +1898,12 @@ int main() {
            softVelocityKey.partials[1].amplitude * 1.5f);
     assert(softVelocityKey.partials[1].amplitude >= 0.12f);
     assert(hardVelocityKey.attackTime < softVelocityKey.attackTime);
+    // Sample onset latency and the envelope attack are independent measured
+    // properties: changing one Take must not be folded into the other.
+    assert(std::abs(softVelocityKey.attackTime - 0.025f) < 1e-6f);
+    assert(std::abs(hardVelocityKey.attackTime - 0.004f) < 1e-6f);
+    assert(std::abs(softVelocityKey.onsetDelayMs - 5.0f) < 1e-6f);
+    assert(std::abs(hardVelocityKey.onsetDelayMs - 9.0f) < 1e-6f);
     assert(hardVelocityKey.partials[1].decayRate >
            hardVelocityKey.partials[0].decayRate * 5.0f);
 
@@ -1920,6 +1935,68 @@ int main() {
     assert(softRenderRms > 1.0e-5);
     assert(hardRenderRms > softRenderRms * 1.25);
     assert(hardRenderRms < softRenderRms * 12.0);
+
+    // The selected Take's onset delay is applied before any sample, envelope,
+    // resonator or key-on noise clock advances. Once the delay expires, its
+    // output must exactly match the same Take with zero onset delay.
+    Voice delayedOnsetVoice;
+    delayedOnsetVoice.prepare(48000.0f);
+    delayedOnsetVoice.setStereoWidth(0.0f);
+    delayedOnsetVoice.setMechanicalNoiseGain(0.0f);
+    delayedOnsetVoice.setResonanceScale(0.0f);
+    NoteOnEvent delayedOnsetNote;
+    delayedOnsetNote.midiNote = 60;
+    delayedOnsetNote.velocity = 32.0f / 127.0f;
+    delayedOnsetVoice.noteOn(delayedOnsetNote, softVelocityKey, {});
+
+    KeyProfile immediateOnsetKey = softVelocityKey;
+    immediateOnsetKey.onsetDelayMs = 0.0f;
+    Voice immediateOnsetVoice;
+    immediateOnsetVoice.prepare(48000.0f);
+    immediateOnsetVoice.setStereoWidth(0.0f);
+    immediateOnsetVoice.setMechanicalNoiseGain(0.0f);
+    immediateOnsetVoice.setResonanceScale(0.0f);
+    immediateOnsetVoice.noteOn(delayedOnsetNote, immediateOnsetKey, {});
+
+    constexpr size_t measuredDelayFrames = 240; // 5 ms at 48 kHz
+    std::array<float, measuredDelayFrames> delayedSilenceL{};
+    std::array<float, measuredDelayFrames> delayedSilenceR{};
+    delayedOnsetVoice.processBlock(
+        delayedSilenceL.data(), delayedSilenceR.data(), measuredDelayFrames);
+    for (size_t frame = 0; frame < measuredDelayFrames; ++frame) {
+        assert(delayedSilenceL[frame] == 0.0f);
+        assert(delayedSilenceR[frame] == 0.0f);
+    }
+
+    std::array<float, 96> delayedSignalL{}, delayedSignalR{};
+    std::array<float, 96> immediateSignalL{}, immediateSignalR{};
+    delayedOnsetVoice.processBlock(
+        delayedSignalL.data(), delayedSignalR.data(), delayedSignalL.size());
+    immediateOnsetVoice.processBlock(
+        immediateSignalL.data(), immediateSignalR.data(), immediateSignalL.size());
+    bool delayedSignalAudible = false;
+    for (size_t frame = 0; frame < delayedSignalL.size(); ++frame) {
+        assert(std::abs(delayedSignalL[frame] - immediateSignalL[frame]) < 1e-7f);
+        assert(std::abs(delayedSignalR[frame] - immediateSignalR[frame]) < 1e-7f);
+        delayedSignalAudible = delayedSignalAudible ||
+            std::abs(delayedSignalL[frame]) > 1e-8f ||
+            std::abs(delayedSignalR[frame]) > 1e-8f;
+    }
+    assert(delayedSignalAudible);
+
+    // A very short MIDI note released before the recorded onset must not
+    // emerge later as a phantom delayed note.
+    Voice cancelledOnsetVoice;
+    cancelledOnsetVoice.prepare(48000.0f);
+    cancelledOnsetVoice.setMechanicalNoiseGain(0.0f);
+    cancelledOnsetVoice.noteOn(delayedOnsetNote, softVelocityKey, {});
+    cancelledOnsetVoice.noteOff();
+    assert(!cancelledOnsetVoice.isActive());
+    std::array<float, 64> cancelledL{}, cancelledR{};
+    cancelledOnsetVoice.processBlock(
+        cancelledL.data(), cancelledR.data(), cancelledL.size());
+    for (float sample : cancelledL) assert(sample == 0.0f);
+    for (float sample : cancelledR) assert(sample == 0.0f);
 
     // MIDI notes between sparse recorded anchors transpose the nearest
     // instrument-specific profile rather than falling back to the generic
