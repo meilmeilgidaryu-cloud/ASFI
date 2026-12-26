@@ -1442,6 +1442,33 @@ int main() {
         parallelWorkerFailureReported = true;
     }
     assert(parallelWorkerFailureReported);
+
+    // Sparse blocks leave several persistent worker slots idle. Every slot
+    // must still acknowledge each dispatch before its shared context is reused.
+    ParallelRenderConfig sparseConfig;
+    sparseConfig.maxWorkers = 4;
+    sparseConfig.minVoicesForParallel = 1;
+    sparseConfig.useParallelReduce = false;
+    ParallelVoiceRenderer sparseRenderer(sparseConfig);
+    const std::array<size_t, 2> sparseIndices{0, 1};
+    for (size_t block = 0; block < 128; ++block) {
+        parallelLeft.fill(0.0f);
+        parallelRight.fill(0.0f);
+        sparseRenderer.render(
+            sparseIndices.data(), sparseIndices.size(),
+            parallelLeft.data(), parallelRight.data(), parallelLeft.size(),
+            [block](size_t voice, float* left, float* right, size_t frames) {
+                const float value = static_cast<float>(voice + 1) +
+                                    static_cast<float>(block) * 0.001f;
+                std::fill_n(left, frames, value);
+                std::fill_n(right, frames, -value);
+            });
+        const float expected = 3.0f + static_cast<float>(block) * 0.002f;
+        for (size_t frame = 0; frame < parallelLeft.size(); ++frame) {
+            assert(std::abs(parallelLeft[frame] - expected) < 1e-4f);
+            assert(std::abs(parallelRight[frame] + expected) < 1e-4f);
+        }
+    }
     reportTestStage("completed: thread pool and parallel renderer");
 
     std::array<float, 2048> silentSamples{};
