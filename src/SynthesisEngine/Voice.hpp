@@ -103,27 +103,37 @@ public:
         // non-zero stringDetuneCents and therefore uses the same unison path.
         const size_t declaredStringCount = static_cast<size_t>(
             std::clamp(key.numStrings, 1, 3));
+        std::array<float, 3> centeredStringDetunes{};
         float minimumStringDetune = 0.0f;
         float maximumStringDetune = 0.0f;
+        float meanStringDetune = 0.0f;
         if (declaredStringCount > 1) {
-            minimumStringDetune = maximumStringDetune =
-                std::isfinite(key.stringDetuneCents[0])
-                    ? key.stringDetuneCents[0] : 0.0f;
-            for (size_t stringIndex = 1;
+            for (size_t stringIndex = 0;
                  stringIndex < declaredStringCount; ++stringIndex) {
                 const float detune = std::isfinite(
                     key.stringDetuneCents[stringIndex])
-                    ? key.stringDetuneCents[stringIndex] : 0.0f;
-                minimumStringDetune = std::min(minimumStringDetune, detune);
-                maximumStringDetune = std::max(maximumStringDetune, detune);
+                    ? clamp(key.stringDetuneCents[stringIndex], -12.0f, 12.0f)
+                    : 0.0f;
+                centeredStringDetunes[stringIndex] = detune;
+                meanStringDetune += detune;
+            }
+            meanStringDetune /= static_cast<float>(declaredStringCount);
+            minimumStringDetune = std::numeric_limits<float>::max();
+            maximumStringDetune = std::numeric_limits<float>::lowest();
+            for (size_t stringIndex = 0;
+                 stringIndex < declaredStringCount; ++stringIndex) {
+                centeredStringDetunes[stringIndex] -= meanStringDetune;
+                minimumStringDetune = std::min(
+                    minimumStringDetune, centeredStringDetunes[stringIndex]);
+                maximumStringDetune = std::max(
+                    maximumStringDetune, centeredStringDetunes[stringIndex]);
             }
         }
         const bool hasResolvedUnison = declaredStringCount > 1 &&
             maximumStringDetune - minimumStringDetune > 0.08f;
         const size_t renderStringCount =
             hasResolvedUnison ? declaredStringCount : size_t{1};
-        const size_t partialsPerString = std::min(
-            n, ResonatorSoA::kMax / renderStringCount);
+        const size_t partialsPerString = std::min(n, kMaxPartialsPerVoice);
         const float stringGain = 1.0f /
             static_cast<float>(renderStringCount);
 
@@ -131,8 +141,7 @@ public:
         for (size_t stringIndex = 0;
              stringIndex < renderStringCount; ++stringIndex) {
             const float stringDetuneCents = hasResolvedUnison
-                ? clamp(key.stringDetuneCents[stringIndex], -12.0f, 12.0f)
-                : 0.0f;
+                ? centeredStringDetunes[stringIndex] : 0.0f;
             const float stringFrequencyRatio =
                 centsToRatio(stringDetuneCents);
             for (size_t i = 0; i < partialsPerString; ++i) {
