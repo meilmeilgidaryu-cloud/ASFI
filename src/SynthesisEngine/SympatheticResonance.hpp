@@ -3,6 +3,7 @@
 #include "Core/Types.hpp"
 #include "DSP/ComplexResonator.hpp"
 #include <array>
+#include <memory>
 #include <vector>
 
 namespace sfs {
@@ -16,7 +17,13 @@ public:
     void prepare(float sampleRate) {
         sampleRate_ = std::isfinite(sampleRate) && sampleRate > 1.0f
             ? std::clamp(sampleRate, 8000.0f, 384000.0f) : 48000.0f;
-        for (auto& r : resonators_) r.reset();
+        if (!resonators_)
+            resonators_ = std::make_unique<ComplexResonator[]>(kMaxSympathetic);
+        if (!scratchResonators_)
+            scratchResonators_ =
+                std::make_unique<ComplexResonator[]>(kMaxSympathetic);
+        for (size_t i = 0; i < kMaxSympathetic; ++i)
+            resonators_[i].reset();
         frequencies_.fill(0.0f);
         decayRates_.fill(kFallbackDecayRate);
         midiNotes_.fill(-1);
@@ -156,7 +163,10 @@ public:
     }
 
     void reset() noexcept {
-        for (size_t i = 0; i < active_; ++i) resonators_[i].reset();
+        if (!resonators_)
+            return;
+        for (size_t i = 0; i < active_; ++i)
+            resonators_[i].reset();
     }
 
 private:
@@ -228,7 +238,15 @@ private:
 
         // Note additions/removals can shift indices. Match by pitch so
         // unchanged strings keep their oscillation state across list reorders.
-        const auto previousResonators = resonators_;
+        // Keep both resonator banks in preallocated heap storage. VoiceManager
+        // is embedded in UI/audio objects and may also be stack-constructed by
+        // host tests; an 88-string inline bank plus this temporary copy bloats
+        // those stack frames. Copy only live states into the preallocated
+        // scratch bank, so a MIDI/control refresh does not allocate.
+        if (!resonators_ || !scratchResonators_)
+            return;
+        for (size_t old = 0; old < active_; ++old)
+            scratchResonators_[old] = resonators_[old];
         const auto previousFrequencies = frequencies_;
         const auto previousDecayRates = decayRates_;
         const auto previousMidiNotes = midiNotes_;
@@ -250,7 +268,7 @@ private:
                     (nextMidiNotes[i] < 0 || previousMidiNotes[old] < 0) &&
                     std::abs(oldFrequency - frequency) <= tolerance;
                 if (sameMidi || legacyFrequencyMatch) {
-                    resonators_[i] = previousResonators[old];
+                    resonators_[i] = scratchResonators_[old];
                     reused[old] = true;
                     matchedOld = old;
                     break;
@@ -283,7 +301,11 @@ private:
         active_ = nextCount;
     }
 
-    std::array<ComplexResonator, kMaxSympathetic> resonators_{};
+    // Allocate the full 88-note resonator banks in prepare(), not inline in
+    // VoiceManager/MainComponent objects. All audio-path access remains
+    // allocation-free after preparation.
+    std::unique_ptr<ComplexResonator[]> resonators_;
+    std::unique_ptr<ComplexResonator[]> scratchResonators_;
     std::array<float, kMaxSympathetic> frequencies_{};
     std::array<float, kMaxSympathetic> decayRates_{};
     std::array<int, kMaxSympathetic> midiNotes_{};
