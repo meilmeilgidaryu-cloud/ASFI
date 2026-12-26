@@ -277,7 +277,6 @@ struct VelocityTakeProfile {
     std::vector<Partial> partials;
     std::vector<UnisonPartialPhasors> unisonPartials;
     std::vector<PartialAmplitudeEnvelope> partialEnvelopes;
-    std::vector<PartialAmplitudeEnvelope> partialEnvelopes;
     std::vector<ModalResonatorParams> bodyModes;
     MultiStageDecay decay;
     NoiseStatistics residual;
@@ -366,6 +365,7 @@ struct KeyProfile {
 
     std::vector<Partial> partials;
     std::vector<UnisonPartialPhasors> unisonPartials;
+    std::vector<PartialAmplitudeEnvelope> partialEnvelopes;
     MultiStageDecay decay;
     NoiseStatistics residual;
     HammerModel hammer;
