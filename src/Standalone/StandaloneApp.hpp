@@ -1098,7 +1098,12 @@ private:
         const AudioPerformanceSnapshot& audioStats,
         const ParallelRenderTimingSnapshot& parallelStats) {
 #ifdef _WIN32
-        if (!audio_.isHardwareActive() || audioStats.callbackCount == 0)
+        const bool hasAudioActivity =
+            audioStats.callbackCount > 0 ||
+            audioStats.noFramesAvailableWakeups > 0 ||
+            audioStats.getBufferFailures > 0 ||
+            audioStats.releaseBufferFailures > 0;
+        if (!hasAudioActivity)
             return;
 
         const auto now = std::chrono::steady_clock::now();
@@ -1108,9 +1113,27 @@ private:
                 std::chrono::milliseconds(250))
             return;
         // WASAPI statistics reset when the output endpoint is reopened.
-        if (audioStats.callbackCount < lastAudioDiagnosticsCsvCallbackCount_)
+        if (audioStats.callbackCount < lastAudioDiagnosticsCsvCallbackCount_ ||
+            audioStats.noFramesAvailableWakeups <
+                lastAudioDiagnosticsCsvNoFrameWakeups_ ||
+            audioStats.getBufferFailures <
+                lastAudioDiagnosticsCsvGetBufferFailures_ ||
+            audioStats.releaseBufferFailures <
+                lastAudioDiagnosticsCsvReleaseBufferFailures_) {
+            // A new WASAPI stream resets its counters. Start the next CSV
+            // segment from that stream's counters without truncating history.
             lastAudioDiagnosticsCsvCallbackCount_ = 0;
-        if (audioStats.callbackCount == lastAudioDiagnosticsCsvCallbackCount_)
+            lastAudioDiagnosticsCsvNoFrameWakeups_ = 0;
+            lastAudioDiagnosticsCsvGetBufferFailures_ = 0;
+            lastAudioDiagnosticsCsvReleaseBufferFailures_ = 0;
+        }
+        if (audioStats.callbackCount == lastAudioDiagnosticsCsvCallbackCount_ &&
+            audioStats.noFramesAvailableWakeups ==
+                lastAudioDiagnosticsCsvNoFrameWakeups_ &&
+            audioStats.getBufferFailures ==
+                lastAudioDiagnosticsCsvGetBufferFailures_ &&
+            audioStats.releaseBufferFailures ==
+                lastAudioDiagnosticsCsvReleaseBufferFailures_)
             return;
 
         if (!audioDiagnosticsCsv_.is_open()) {
@@ -1190,6 +1213,12 @@ private:
                 1000000.0) << '\n';
         audioDiagnosticsCsv_.flush();
         lastAudioDiagnosticsCsvCallbackCount_ = audioStats.callbackCount;
+        lastAudioDiagnosticsCsvNoFrameWakeups_ =
+            audioStats.noFramesAvailableWakeups;
+        lastAudioDiagnosticsCsvGetBufferFailures_ =
+            audioStats.getBufferFailures;
+        lastAudioDiagnosticsCsvReleaseBufferFailures_ =
+            audioStats.releaseBufferFailures;
         lastAudioDiagnosticsWrite_ = now;
 #else
         (void)audioStats;
@@ -1214,6 +1243,9 @@ private:
     std::ofstream audioDiagnosticsCsv_;
     std::chrono::steady_clock::time_point lastAudioDiagnosticsWrite_{};
     uint64_t lastAudioDiagnosticsCsvCallbackCount_ = 0;
+    uint64_t lastAudioDiagnosticsCsvNoFrameWakeups_ = 0;
+    uint64_t lastAudioDiagnosticsCsvGetBufferFailures_ = 0;
+    uint64_t lastAudioDiagnosticsCsvReleaseBufferFailures_ = 0;
     WasapiDevice audio_;
     MidiHandler midi_;
     FDNReverb reverb_;
