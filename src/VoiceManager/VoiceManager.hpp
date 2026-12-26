@@ -672,6 +672,7 @@ private:
             return;
         }
 
+        int selectedMicCount = 0;
         MicSlot selectedMic = MicSlot::Close;
         float selectedMicWeight = -1.0f;
         const MicSlot slots[4] = {
@@ -683,6 +684,7 @@ private:
             const float weight = micBlend_.weight(slot);
             if (weight < 1.0e-4f)
                 continue;
+            ++selectedMicCount;
             const size_t micIndex = static_cast<size_t>(slot);
             const int sourceIndex = micSourceKeyIndex_[micIndex][targetIndex];
             if (sourceIndex < 0)
@@ -703,10 +705,15 @@ private:
         // replacing it with the synthetic partial bank.
         if (selectedMicWeight > 0.0f &&
             copyMicKeyForNote_(selectedMic, midiNote, midiVelocity,
-                               out, advanceRoundRobin) &&
-            out.runtimePcmAudio) {
-            applyPerformanceScales_(out);
-            return;
+                               out, advanceRoundRobin)) {
+            // Preserve the exact Take-based parametric fallback for the
+            // single-mic path used by profiles and tests that have not yet
+            // attached source PCM. Multi-mic configurations still require a
+            // real source asset before taking the dominant-mic PCM shortcut.
+            if (out.runtimePcmAudio || selectedMicCount == 1) {
+                applyPerformanceScales_(out);
+                return;
+            }
         }
 
         // Multi-microphone blends retain the independent per-mic measured
