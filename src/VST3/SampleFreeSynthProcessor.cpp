@@ -99,7 +99,7 @@ bool SampleFreeSynthProcessor::advanceParameter(ParameterCursor& cursor) noexcep
 
 void SampleFreeSynthProcessor::applyEvent(
     SampleFreeSynthProcessor& self,
-    const Steinberg::Vst::Event& event) noexcept {
+    const Steinberg::Vst::Event& event) {
     using namespace Steinberg;
     using namespace Steinberg::Vst;
 
