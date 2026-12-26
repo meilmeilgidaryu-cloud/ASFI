@@ -473,6 +473,8 @@ private:
         destination.keyOffNoiseGain = source.keyOffNoiseGain;
         destination.confidence = source.confidence;
         destination.hasMeasuredVelocityTake = false;
+        destination.runtimePcmAudio = nullptr;
+        destination.samplePitchRatio = 1.0f;
 
         const size_t partialCount = std::min(source.partials.size(),
                                              kMaxPartialsPerVoice);
@@ -551,6 +553,8 @@ private:
         destination.residual = take.residual;
         destination.confidence = take.confidence;
         destination.hasMeasuredVelocityTake = true;
+        destination.runtimePcmAudio = take.runtimePcmAudio;
+        destination.samplePitchRatio = pitchRatio;
 
         const float layerGain = relativeTakeLevel_(takeSet, take);
         for (auto& partial : destination.partials)
