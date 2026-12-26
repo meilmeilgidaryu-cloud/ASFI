@@ -188,7 +188,7 @@ struct PedalModel {
 struct PcmAudio {
     uint32_t sampleRate = 44100;
     uint8_t channels = 1;
-    std::vector<int16_t> interleaved;
+    std::vector<float> interleaved;
 
     size_t frameCount() const noexcept {
         return channels > 0
