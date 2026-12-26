@@ -76,7 +76,10 @@ struct MeasurementStudioState {
     int lastProgressLogBucket = -1;
     std::string lastProgressLogStage;
     std::chrono::steady_clock::time_point lastProgressAt{};
+    std::chrono::steady_clock::time_point lastProgressLogAt{};
+    std::chrono::steady_clock::time_point lastProgressWatchdogLogAt{};
     bool hasProgressTimestamp = false;
+    bool hasProgressLogTimestamp = false;
     std::vector<std::string> logLines;
     bool cancelRequested = false;
 
@@ -96,6 +99,29 @@ struct MeasurementStudioState {
             result += logLines[i];
         }
         return result;
+    }
+
+    // Preserve stage transitions and 10% milestones, while exposing
+    // per-file progress during long stages without flooding the log.
+    bool shouldAppendProgressLog(
+        const std::string& stage, float overallProgress,
+        std::chrono::steady_clock::time_point now) {
+        const float boundedProgress = std::clamp(overallProgress, 0.0f, 1.0f);
+        const int progressBucket =
+            static_cast<int>(boundedProgress * 10.0f);
+        const bool stageChanged = stage != lastProgressLogStage;
+        const bool milestoneReached =
+            progressBucket > lastProgressLogBucket;
+        const bool heartbeatDue = hasProgressLogTimestamp &&
+            now - lastProgressLogAt >= std::chrono::seconds(3);
+        if (!stageChanged && !milestoneReached && !heartbeatDue)
+            return false;
+
+        lastProgressLogStage = stage;
+        lastProgressLogBucket = progressBucket;
+        lastProgressLogAt = now;
+        hasProgressLogTimestamp = true;
+        return true;
     }
 };
 
@@ -244,6 +270,9 @@ public:
         measurement_.activeWorkers = 0;
         measurement_.hasProgressTimestamp = false;
         measurement_.lastProgressAt = {};
+        measurement_.lastProgressLogAt = {};
+        measurement_.lastProgressWatchdogLogAt = {};
+        measurement_.hasProgressLogTimestamp = false;
         measurement_.lastProgressLogBucket = -1;
         measurement_.lastProgressLogStage.clear();
         measurement_.filesFound = 0;
