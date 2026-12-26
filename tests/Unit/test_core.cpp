@@ -9,6 +9,7 @@
 #include "Core/InstrumentProfile.hpp"
 #include "GUI/MainComponent.hpp"
 #include "DSP/ComplexResonator.hpp"
+#include "DSP/ParallelFilterBank.hpp"
 #include "DSP/DigitalWaveguide.hpp"
 #include "MeasurementEngine/InharmonicityEstimator.hpp"
 #include "MeasurementEngine/MeasurementEngine.hpp"
@@ -85,6 +86,15 @@ int main() {
     assert(p.numKeys == 88);
     assert(p.keys[0].fundamentalHz > 20.0f);
     assert(!p.keys[40].partials.empty());
+
+    // Residual EQ bands are unity-referenced peaking filters. Applying them
+    // must not sum eight copies of the same dry signal and create +9 dB gain.
+    ParallelBiquadBank residualEqFixture;
+    residualEqFixture.setupResidualBands(48000.0f);
+    float residualEqOutput = 0.0f;
+    for (int frame = 0; frame < 256; ++frame)
+        residualEqOutput = residualEqFixture.processCascade(0.25f);
+    assert(std::abs(residualEqOutput - 0.25f) < 1.0e-5f);
 
     // WAV reader: chunk padding, stereo downmix, recursive discovery, and
     // strict detection of truncated RIFF payloads.
