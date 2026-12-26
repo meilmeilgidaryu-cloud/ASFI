@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Core/InstrumentProfile.hpp"
+#include "Audio/PcmSampleLoader.hpp"
 #include "VoiceManager/VoiceManager.hpp"
 #include "Core/SpscQueue.hpp"
 #include "Audio/WasapiDevice.hpp"
@@ -45,6 +46,16 @@ private:
         std::string sfzFile;
         std::string profileName;
         bool isVcslKawai = false;
+    };
+
+    struct PresetLoadMessage {
+        std::shared_ptr<InstrumentProfile> profile;
+        std::string name;
+        std::string status;
+        int selectedIndex = 0;
+        size_t loadedFiles = 0;
+        size_t missingReferences = 0;
+        bool success = false;
     };
 
 public:
@@ -333,6 +344,58 @@ public:
                     newProfile->model = "Grand Piano, Kawai";
                 }
 
+                // Decode and retain source PCM before handing the profile to
+                // the realtime graph. The worker owns all disk I/O; the audio
+                // callback will never open a WAV file or allocate a sample.
+                auto pcmReport = PcmSampleLoader::attach(
+                    *newProfile,
+                    {std::filesystem::u8path(target.sampleDirectory)});
+                if (pcmReport.hasSampleReferences() && !pcmReport.complete()) {
+                    std::string details;
+                    for (const auto& error : pcmReport.errors)
+                        details += " | " + error;
+                    throw std::runtime_error(
+                        "Could not preload all source PCM recordings (" +
+                        std::to_string(pcmReport.loadedTakeReferences) + "/" +
+                        std::to_string(pcmReport.takeReferences) + ")" + details);
+                }
+                if (target.isVcslKawai) {
+                    const auto root = std::filesystem::weakly_canonical(
+                        std::filesystem::u8path(target.sampleDirectory));
+                    const auto makeRelative = [&](std::string& storedPath) {
+                        if (storedPath.empty()) return true;
+                        std::error_code pathError;
+                        auto source = std::filesystem::weakly_canonical(
+                            std::filesystem::u8path(storedPath), pathError);
+                        if (pathError) return false;
+                        const auto relative = source.lexically_relative(root);
+                        if (relative.empty() || relative.is_absolute())
+                            return false;
+                        for (const auto& part : relative)
+                            if (part == "..") return false;
+                        const auto utf8 = relative.generic_u8string();
+                        storedPath.assign(
+                            reinterpret_cast<const char*>(utf8.data()),
+                            utf8.size());
+                        return !storedPath.empty();
+                    };
+                    for (auto& takeSet : newProfile->keyVelocityTakes)
+                        for (auto& take : takeSet.takes)
+                            if (!makeRelative(take.samplePath))
+                                throw std::runtime_error(
+                                    "Could not make the Kawai source path portable.");
+                    for (auto& micTakes : newProfile->micKeyVelocityTakes)
+                        for (auto& takeSet : micTakes)
+                            for (auto& take : takeSet.takes)
+                                if (!makeRelative(take.samplePath))
+                                    throw std::runtime_error(
+                                        "Could not make the Kawai microphone source path portable.");
+                    for (auto& event : newProfile->sampleEventTakes)
+                        if (!makeRelative(event.sourcePath))
+                            throw std::runtime_error(
+                                "Could not make the Kawai event source path portable.");
+                }
+
                 const std::filesystem::path savedPath =
                     saveMeasuredPreset_(*newProfile, target.isVcslKawai);
                 const std::string savedStatus = savedPath.empty()
@@ -401,6 +464,8 @@ public:
         measurement_.requestCancel();
         audio_.shutdown();
         midi_.shutdown();
+        if (sampleLoadThread_.joinable())
+            sampleLoadThread_.join();
         if (measurementThread_.joinable())
             measurementThread_.join();
         if (mediaFoundationInitialized_) {
@@ -565,6 +630,9 @@ private:
     SpscQueue<std::shared_ptr<InstrumentProfile>, 4> profileQueue_;
     SpscQueue<MeasurementUiMessage, 64> measurementUiQueue_;
     std::thread measurementThread_;
+    std::thread sampleLoadThread_;
+    SpscQueue<PresetLoadMessage, 4> presetLoadQueue_;
+    std::atomic<bool> sampleLoading_{false};
 
     std::filesystem::path executableDirectory_() const {
 #ifdef _WIN32
@@ -735,6 +803,20 @@ private:
         return target;
     }
 
+    std::vector<std::filesystem::path> sampleSearchRoots_() const {
+        std::vector<std::filesystem::path> roots;
+        const auto executable = executableDirectory_();
+        roots.push_back(executable / L"Samples" / L"VCSL Kawai Grand");
+        roots.push_back(executable / L"Samples");
+
+        if (!presetDirectory_.empty()) {
+            const auto userData = presetDirectory_.parent_path();
+            roots.push_back(userData / L"Samples" / L"VCSL Kawai Grand");
+            roots.push_back(userData / L"Samples");
+        }
+        return roots;
+    }
+
     std::string browserPathForProfile_(const std::string& name) const {
         for (const auto& entry : gui_.presets().presets) {
             if (entry.name == name)
@@ -784,32 +866,92 @@ private:
             browser.statusMessage = "Preset loading is disabled during measurement.";
             return;
         }
+        if (sampleLoading_.load(std::memory_order_acquire)) {
+            browser.statusMessage = "Another preset is still loading its PCM content.";
+            return;
+        }
         if (index < 0 || index >= static_cast<int>(browser.presets.size()))
             return;
+        if (sampleLoadThread_.joinable())
+            sampleLoadThread_.join();
 
-        const auto& entry = browser.presets[static_cast<size_t>(index)];
+        const auto entry = browser.presets[static_cast<size_t>(index)];
         std::shared_ptr<InstrumentProfile> next;
         if (entry.isBuiltin) {
             next = std::shared_ptr<InstrumentProfile>(
                 createDefaultPianoProfileStorage());
-        } else {
-            next = std::make_shared<InstrumentProfile>();
-            if (!loadInstrumentProfile(*next, entry.path)) {
-                browser.statusMessage = "Could not load preset: " + entry.name;
+            if (!next || !profileQueue_.tryPush(next)) {
+                browser.statusMessage = "Preset switch queue is busy; retry.";
                 gui_.statusText = browser.statusMessage;
                 return;
             }
-        }
-
-        if (!next || !profileQueue_.tryPush(next)) {
-            browser.statusMessage = "Preset switch queue is busy; retry.";
+            profileHistory_.push_back(std::move(next));
+            browser.selectedIndex = index;
+            browser.statusMessage = "Loading preset: " + entry.name;
             gui_.statusText = browser.statusMessage;
             return;
         }
-        profileHistory_.push_back(std::move(next));
-        browser.selectedIndex = index;
-        browser.statusMessage = "Loading preset: " + entry.name;
+
+        next = std::make_shared<InstrumentProfile>();
+        if (!loadInstrumentProfile(*next, entry.path)) {
+            browser.statusMessage = "Could not load preset: " + entry.name;
+            gui_.statusText = browser.statusMessage;
+            return;
+        }
+
+        sampleLoading_.store(true, std::memory_order_release);
+        browser.statusMessage = "Preparing original PCM samples: " + entry.name;
         gui_.statusText = browser.statusMessage;
+        const auto roots = sampleSearchRoots_();
+        sampleLoadThread_ = std::thread(
+            [this, next = std::move(next), entry, index, roots]() mutable {
+                PresetLoadMessage message;
+                message.name = entry.name;
+                message.selectedIndex = index;
+                message.profile = next;
+                try {
+                    const auto report = PcmSampleLoader::attach(
+                        *next, roots);
+                    message.loadedFiles = report.loadedFiles;
+                    message.missingReferences = report.missingTakeReferences;
+                    const bool isKawai = next->name.find("Kawai") !=
+                                         std::string::npos;
+                    if (isKawai &&
+                        (!report.hasSampleReferences() || !report.complete())) {
+                        message.success = false;
+                        message.status =
+                            "Kawai PCM content is missing or incomplete. "
+                            "Extract the separate sample-content package so "
+                            "the Samples/VCSL Kawai Grand folder sits beside "
+                            "SampleFreeSynth_Standalone.exe.";
+                    } else if (report.hasSampleReferences() &&
+                               report.loadedTakeReferences == 0) {
+                        message.success = false;
+                        message.status =
+                            "No source PCM samples could be loaded. Check the "
+                            "sample library path and try again.";
+                    } else {
+                        message.success = true;
+                        message.status =
+                            "Loaded " + std::to_string(report.loadedFiles) +
+                            " original PCM sample files for " + entry.name;
+                        if (report.missingTakeReferences > 0)
+                            message.status += " (missing Takes: " +
+                                std::to_string(report.missingTakeReferences) +
+                                "; remaining notes use the model fallback)";
+                    }
+                } catch (const std::exception& error) {
+                    message.success = false;
+                    message.status = std::string("PCM sample loading failed: ") +
+                                     error.what();
+                } catch (...) {
+                    message.success = false;
+                    message.status = "PCM sample loading failed with an unknown error.";
+                }
+                while (!presetLoadQueue_.tryPush(std::move(message)))
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                sampleLoading_.store(false, std::memory_order_release);
+            });
     }
 
     void deletePreset_(int index) {
@@ -962,6 +1104,24 @@ private:
     }
 
     void updateGuiFromAudio_() {
+        PresetLoadMessage presetMessage;
+        while (presetLoadQueue_.tryPop(presetMessage)) {
+            auto& browser = gui_.presets();
+            if (presetMessage.success && presetMessage.profile &&
+                profileQueue_.tryPush(presetMessage.profile)) {
+                profileHistory_.push_back(presetMessage.profile);
+                browser.selectedIndex = presetMessage.selectedIndex;
+                browser.statusMessage = presetMessage.status;
+                gui_.statusText = presetMessage.status;
+                gui_.measurement().addLog(presetMessage.status);
+            } else {
+                browser.statusMessage = presetMessage.status.empty()
+                    ? "Preset could not be activated." : presetMessage.status;
+                gui_.statusText = browser.statusMessage;
+                gui_.measurement().addLog(browser.statusMessage);
+            }
+        }
+
         // When no hardware stream is active, the UI thread is the sole
         // consumer of profile handoff messages (the audio callback is absent).
         if (audio_.canProcessOffline())
