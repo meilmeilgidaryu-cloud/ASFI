@@ -7,8 +7,6 @@
 #include <cmath>
 #include <cstdint>
 #include <cwchar>
-#include <filesystem>
-#include <fstream>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -55,7 +53,6 @@ struct AudioRenderMetrics {
 bool appendRenderedFrames(
     sfs::VoiceManager& synth,
     size_t frames,
-    std::vector<int16_t>& interleavedPcm,
     AudioRenderMetrics* metrics) {
     std::array<float, sfs::VoiceManager::kMaxBlock> left{};
     std::array<float, sfs::VoiceManager::kMaxBlock> right{};
@@ -64,23 +61,20 @@ bool appendRenderedFrames(
         const size_t count = std::min(frames, sfs::VoiceManager::kMaxBlock);
         synth.processBlock(left.data(), right.data(), count);
         for (size_t frame = 0; frame < count; ++frame) {
-            if (!std::isfinite(left[frame]) || !std::isfinite(right[frame]))
+            const float l = left[frame];
+            const float r = right[frame];
+            if (!std::isfinite(l) || !std::isfinite(r))
                 return false;
 
-            const float l = std::clamp(left[frame], -1.0f, 1.0f);
-            const float r = std::clamp(right[frame], -1.0f, 1.0f);
-            interleavedPcm.push_back(static_cast<int16_t>(
-                std::lrint(l * 32767.0f)));
-            interleavedPcm.push_back(static_cast<int16_t>(
-                std::lrint(r * 32767.0f)));
-
+            // Measure the algorithmic render in place. Audio frames are used
+            // only for finite-value/RMS checks and are never serialized,
+            // cached, or retained as a playback asset.
             if (metrics) {
                 metrics->peak = std::max(
-                    metrics->peak, std::max(std::abs(left[frame]),
-                                             std::abs(right[frame])));
+                    metrics->peak, std::max(std::abs(l), std::abs(r)));
                 metrics->sumSquares += 0.5 *
-                    (static_cast<double>(left[frame]) * left[frame] +
-                     static_cast<double>(right[frame]) * right[frame]);
+                    (static_cast<double>(l) * l +
+                     static_cast<double>(r) * r);
                 ++metrics->sampleFrames;
             }
         }
@@ -89,33 +83,8 @@ bool appendRenderedFrames(
     return true;
 }
 
-void writeU16(std::ofstream& output, uint16_t value) {
-    const char bytes[2] = {
-        static_cast<char>(value & 0xffu),
-        static_cast<char>((value >> 8) & 0xffu)
-    };
-    output.write(bytes, sizeof(bytes));
-}
-
-void writeU32(std::ofstream& output, uint32_t value) {
-    const char bytes[4] = {
-        static_cast<char>(value & 0xffu),
-        static_cast<char>((value >> 8) & 0xffu),
-        static_cast<char>((value >> 16) & 0xffu),
-        static_cast<char>((value >> 24) & 0xffu)
-    };
-    output.write(bytes, sizeof(bytes));
-}
-
-std::string pathToUtf8(const std::filesystem::path& path) {
-    const auto value = path.u8string();
-    return std::string(reinterpret_cast<const char*>(value.data()),
-                       value.size());
-}
-
 bool renderAndValidateKawaiProfile(
-    const sfs::InstrumentProfile& profile,
-    const std::string& presetPath) {
+    const sfs::InstrumentProfile& profile) {
     constexpr int sampleRate = 48000;
     sfs::VoiceManager synth;
     synth.prepare(static_cast<float>(sampleRate), 16);
@@ -239,19 +208,14 @@ bool renderAndValidateKawaiProfile(
         return false;
     }
 
-    std::filesystem::path previewFile =
-        std::filesystem::u8path(presetPath);
-    previewFile.replace_extension(".preview.wav");
-    std::vector<int16_t> pcm;
-    pcm.reserve(static_cast<size_t>(sampleRate) * 12 * 2);
     AudioRenderMetrics lowC4;
     AudioRenderMetrics highC4;
-    struct PreviewNote {
+    struct RenderCheckNote {
         int midiNote;
         float velocity;
         AudioRenderMetrics* metrics;
     };
-    const PreviewNote notes[] = {
+    const RenderCheckNote notes[] = {
         {48, 0.25f, nullptr},
         {48, 0.88f, nullptr},
         {60, 0.25f, &lowC4},
@@ -265,9 +229,8 @@ bool renderAndValidateKawaiProfile(
         on.velocity = note.velocity;
         synth.noteOn(on);
         if (!appendRenderedFrames(
-                synth, static_cast<size_t>(sampleRate),
-                pcm, note.metrics)) {
-            std::cerr << "[ASFI] ERROR: non-finite sample in synthesized preview.\n";
+                synth, static_cast<size_t>(sampleRate), note.metrics)) {
+            std::cerr << "[ASFI] ERROR: non-finite algorithmic render output.\n";
             return false;
         }
 
@@ -275,8 +238,8 @@ bool renderAndValidateKawaiProfile(
         off.midiNote = note.midiNote;
         synth.noteOff(off);
         if (!appendRenderedFrames(
-                synth, static_cast<size_t>(sampleRate / 2), pcm, nullptr)) {
-            std::cerr << "[ASFI] ERROR: non-finite release tail in synthesized preview.\n";
+                synth, static_cast<size_t>(sampleRate / 2), nullptr)) {
+            std::cerr << "[ASFI] ERROR: non-finite algorithmic release tail.\n";
             return false;
         }
         synth.allNotesOff();
@@ -296,40 +259,9 @@ bool renderAndValidateKawaiProfile(
         return false;
     }
 
-    if (pcm.size() >
-        (std::numeric_limits<uint32_t>::max() - 36u) / sizeof(int16_t)) {
-        std::cerr << "[ASFI] ERROR: synthesized preview is too large for PCM WAV.\n";
-        return false;
-    }
-    const uint32_t dataBytes =
-        static_cast<uint32_t>(pcm.size() * sizeof(int16_t));
-    std::ofstream output(previewFile, std::ios::binary);
-    if (!output)
-        throw std::runtime_error(
-            "Could not create synthesized preview: " + pathToUtf8(previewFile));
-
-    output.write("RIFF", 4);
-    writeU32(output, 36u + dataBytes);
-    output.write("WAVEfmt ", 8);
-    writeU32(output, 16u);
-    writeU16(output, 1u);
-    writeU16(output, 2u);
-    writeU32(output, sampleRate);
-    writeU32(output, sampleRate * 4u);
-    writeU16(output, 4u);
-    writeU16(output, 16u);
-    output.write("data", 4);
-    writeU32(output, dataBytes);
-    output.write(reinterpret_cast<const char*>(pcm.data()),
-                 static_cast<std::streamsize>(dataBytes));
-    output.close();
-    if (!output)
-        throw std::runtime_error(
-            "Failed writing synthesized preview: " + pathToUtf8(previewFile));
-
-    std::cout << "[ASFI] SYNTHESIS PREVIEW READY: "
-              << pathToUtf8(previewFile)
-              << " | frames=" << pcm.size() / 2
+    std::cout << "[ASFI] ALGORITHMIC RENDER CHECK PASSED"
+              << " | notes=5 | duration=7.5s"
+              << " | audio-files-written=0"
               << " | C4 soft RMS=" << lowRms
               << " | C4 hard RMS=" << highRms
               << " | hard peak=" << highC4.peak << "\n";
@@ -517,7 +449,7 @@ int wmain(int argc, wchar_t** argv) {
             return 6;
         }
 
-        if (!renderAndValidateKawaiProfile(verify, outputPath))
+        if (!renderAndValidateKawaiProfile(verify))
             return 7;
 
         std::cout << "[ASFI] PRESET READY: " << outputPath << "\n"
