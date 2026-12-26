@@ -9,26 +9,45 @@
 
 namespace sfs {
 
-// Converts measured per-key tuning metadata into stable independent string
-// offsets. A multi-string profile with no resolved detuning remains a single
-// composite resonator bank; the renderer never fabricates string offsets.
+// Resolves only per-partial string phasors that passed the numerical
+// decomposition and profile validation gates. The aggregate partial remains
+// the fallback whenever any component is missing or malformed.
 class StringExcitationModel {
 public:
     static constexpr size_t kMaximumStrings = 3;
+    static constexpr float kMinimumPhasorConfidence = 0.68f;
 
-    // The measurement currently estimates per-string frequency offsets from
-    // upper partials, but each stored Partial still contains one aggregate
-    // amplitude and one aggregate phase for the *mixed* string sound.
-    // Replicating that same phasor across separately detuned oscillators invents
-    // per-string phase relationships and creates artificial chorus/beating.
-    // Keep the measured composite partial intact until independent complex
-    // amplitudes (magnitude + phase) are measured and retained per string.
-    // The tuning offsets remain in KeyProfile as diagnostic/profile metadata.
-    static size_t resolveDetunings(
-        const KeyProfile&,
-        std::array<float, kMaximumStrings>& detuningsCents) noexcept {
-        detuningsCents.fill(0.0f);
-        return 1;
+    static const UnisonPartialPhasors* resolvePartialPhasors(
+        const KeyProfile& key, size_t partialIndex) noexcept {
+        if (key.numStrings < 2 || key.numStrings > 3 ||
+            partialIndex >= key.partials.size() ||
+            partialIndex >= key.unisonPartials.size())
+            return nullptr;
+
+        const auto& phasors = key.unisonPartials[partialIndex];
+        if (!phasors.measured ||
+            phasors.stringCount != static_cast<uint8_t>(key.numStrings) ||
+            phasors.confidence < kMinimumPhasorConfidence ||
+            !std::isfinite(phasors.confidence) ||
+            phasors.confidence > 1.0f)
+            return nullptr;
+
+        float weightSum = 0.0f;
+        for (size_t index = 0; index < phasors.stringCount; ++index) {
+            const float ratio = phasors.frequencyRatios[index];
+            const float weight = phasors.amplitudeWeights[index];
+            const float phase = phasors.phaseRadians[index];
+            if (!std::isfinite(ratio) || ratio < 0.98f || ratio > 1.02f ||
+                !std::isfinite(weight) || weight <= 0.0f || weight > 1.0f ||
+                !std::isfinite(phase) ||
+                std::abs(phase) > 3.141593f + 1.0e-3f)
+                return nullptr;
+            weightSum += weight;
+        }
+        if (!std::isfinite(weightSum) ||
+            std::abs(weightSum - 1.0f) > 0.01f)
+            return nullptr;
+        return &phasors;
     }
 
     static float frequencyWithDetuning(
