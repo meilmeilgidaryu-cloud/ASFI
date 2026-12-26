@@ -31,6 +31,8 @@ public:
         midiNotes_.fill(-1);
         stringIndices_.fill(0);
         stringGains_.fill(1.0f);
+        isRinging_.fill(false);
+        ringingCount_ = 0;
         active_ = 0;
     }
 
@@ -92,8 +94,10 @@ public:
         if (pedal_ < 0.01f || !std::isfinite(energy) || energy <= 0.0f)
             return;
         const float impulse = energy * pedal_ * 0.02f;
-        for (size_t i = 0; i < active_; ++i)
+        for (size_t i = 0; i < active_; ++i) {
             resonators_[i].excite(impulse);
+            markRinging_(i);
+        }
     }
 
     // Couple one note-on event to open strings whose measured fundamental
@@ -173,7 +177,10 @@ public:
             const float impulse = excitationScale * bestPartialLevel;
             if (bestPartialLevel > 0.0f &&
                 std::isfinite(impulse) && impulse > 0.0f)
+            {
                 resonators_[target].excite(impulse, bestPhase);
+                markRinging_(target);
+            }
         }
     }
 
@@ -208,11 +215,26 @@ public:
         return 0.0f;
     }
 
+    // Only advance strings that have actually received sympathetic energy.
+    // The open-string registry can contain up to 264 resonators, but sparse
+    // passages usually ring only a handful of them.
+    size_t activeResonatingStrings() const noexcept { return ringingCount_; }
+
     float process() noexcept {
-        if (pedal_ < 0.01f || active_ == 0) return 0.0f;
+        if (pedal_ < 0.01f || ringingCount_ == 0)
+            return 0.0f;
         float sum = 0.0f;
-        for (size_t i = 0; i < active_; ++i) {
-            sum += resonators_[i].process();
+        size_t cursor = 0;
+        while (cursor < ringingCount_) {
+            const size_t index = ringingIndices_[cursor];
+            sum += resonators_[index].process();
+            if (resonators_[index].energy() < kSilenceEnergyThreshold) {
+                resonators_[index].reset();
+                isRinging_[index] = false;
+                ringingIndices_[cursor] = ringingIndices_[--ringingCount_];
+            } else {
+                ++cursor;
+            }
         }
         return sum * pedal_;
     }
@@ -222,10 +244,21 @@ public:
             return;
         for (size_t i = 0; i < active_; ++i)
             resonators_[i].reset();
+        isRinging_.fill(false);
+        ringingCount_ = 0;
     }
 
 private:
     static constexpr float kFallbackDecayRate = 4.0f;
+    static constexpr float kSilenceEnergyThreshold = 1.0e-18f;
+
+    void markRinging_(size_t index) noexcept {
+        if (index >= active_ || isRinging_[index] ||
+            ringingCount_ >= kMaxSympathetic)
+            return;
+        isRinging_[index] = true;
+        ringingIndices_[ringingCount_++] = index;
+    }
 
     static float sanitizeDecayRate_(float value) noexcept {
         // Measured piano partial decay rates are accepted only in the range
@@ -376,6 +409,12 @@ private:
             stringGains_[i] = nextStringGains[i];
         }
         active_ = nextCount;
+        isRinging_.fill(false);
+        ringingCount_ = 0;
+        for (size_t i = 0; i < active_; ++i) {
+            if (resonators_[i].energy() >= kSilenceEnergyThreshold)
+                markRinging_(i);
+        }
     }
 
     // Allocate the full 88-note resonator banks in prepare(), not inline in
@@ -388,7 +427,10 @@ private:
     std::array<int, kMaxSympathetic> midiNotes_{};
     std::array<int, kMaxSympathetic> stringIndices_{};
     std::array<float, kMaxSympathetic> stringGains_{};
+    std::array<size_t, kMaxSympathetic> ringingIndices_{};
+    std::array<bool, kMaxSympathetic> isRinging_{};
     size_t active_ = 0;
+    size_t ringingCount_ = 0;
     float pedal_ = 0.0f;
     float sampleRate_ = 48000.0f;
 };
