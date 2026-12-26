@@ -1771,6 +1771,50 @@ int main() {
     }
     reportTestStage("completed: stiff-string body-mode discrimination");
 
+    // Different velocity and round-robin Takes of one piano key should agree
+    // on the underlying string tuning. A single corrupt Take must not pull the
+    // stored key tuning away from the consensus.
+    reportTestStage("starting: robust unison detune aggregation");
+    {
+        const std::vector<std::array<float, 3>> estimates{
+            {-2.05f, 0.02f, 2.03f},
+            {-1.96f, -0.01f, 1.97f},
+            {-2.10f, 0.07f, 2.03f},
+            {6.0f, 0.0f, -6.0f}, // reversed/corrupt outlier is excluded
+            {std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f}
+        };
+        std::array<float, 3> robust{};
+        assert(UnisonDetuneEstimator::aggregateDetunings(
+            estimates, 3, robust));
+        assert(robust[0] < robust[1] && robust[1] < robust[2]);
+        assert(std::abs(robust[0] + 2.0f) < 0.20f);
+        assert(std::abs(robust[1]) < 0.15f);
+        assert(std::abs(robust[2] - 2.0f) < 0.20f);
+        assert(std::abs(robust[0] + robust[1] + robust[2]) < 1.0e-5f);
+
+        const std::vector<std::array<float, 3>> twoStringEstimates{
+            {-1.25f, 1.25f, 0.0f},
+            {-1.15f, 1.15f, 0.0f},
+            {-1.3f, 1.3f, 0.0f}
+        };
+        std::array<float, 3> twoStringRobust{};
+        assert(UnisonDetuneEstimator::aggregateDetunings(
+            twoStringEstimates, 2, twoStringRobust));
+        assert(std::abs(twoStringRobust[0] + 1.23f) < 0.15f);
+        assert(std::abs(twoStringRobust[1] - 1.23f) < 0.15f);
+        assert(twoStringRobust[2] == 0.0f);
+
+        const std::vector<std::array<float, 3>> inconsistentEstimates{
+            {-1.8f, 0.0f, 1.8f},
+            {1.8f, 0.0f, -1.8f}
+        };
+        std::array<float, 3> inconsistentResult{};
+        assert(!UnisonDetuneEstimator::aggregateDetunings(
+            inconsistentEstimates, 3, inconsistentResult));
+        assert((inconsistentResult == std::array<float, 3>{0.0f, 0.0f, 0.0f}));
+    }
+    reportTestStage("completed: robust unison detune aggregation");
+
     for (const auto& partial : resonanceAnalysis.partials) {
         const float frequency =
             resonanceAnalysis.fundamentalHz * partial.frequencyRatio;
