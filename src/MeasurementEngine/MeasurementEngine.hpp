@@ -771,7 +771,8 @@ public:
 
         // ---- Parallel analysis jobs ----
         std::vector<ParallelNoteJob> jobs;
-        jobs.reserve(std::max<size_t>(256, allSamples.size()));
+        jobs.reserve(std::max<size_t>(
+            256, std::min<size_t>(allSamples.size(), 4096)));
         size_t jobSourceCompleted = 0;
         auto jobBuildLastReport = std::chrono::steady_clock::now();
         for (auto& [midi, mics] : byNoteMic) {
@@ -827,10 +828,11 @@ public:
         }
 
         report("Parallel jobs: " + std::to_string(jobs.size()));
+        const int mappedKeyCount = static_cast<int>(byNoteMic.size());
         emitProgress_(0.48f, "Starting parallel sample analysis",
                       std::to_string(jobs.size()) +
                           " note / velocity / mic Takes queued",
-                      0, jobs.size(), 0);
+                      0, jobs.size(), mappedKeyCount);
         const size_t hardwareThreads = std::max<size_t>(
             1, std::thread::hardware_concurrency());
         // Bound analysis fan-out: some workstations report hundreds of
@@ -841,7 +843,8 @@ public:
         ThreadPool analysisPool(analysisWorkers);
         auto results = runParallelAnalysis(
             jobs, analysisPool, &cancel_,
-            [this](size_t completed, size_t total, size_t activeWorkers,
+            [this, mappedKeyCount](size_t completed, size_t total,
+                   size_t activeWorkers,
                    const ParallelNoteJob* lastCompleted) {
                 std::string detail = "Completed " +
                     std::to_string(completed) + " / " +
@@ -855,7 +858,8 @@ public:
                     std::to_string(activeWorkers);
                 emitProgress_(stageProgress_(0.48f, 0.42f, completed, total),
                               "Parallel note / velocity Take analysis",
-                              detail, completed, total, 0, activeWorkers);
+                              detail, completed, total, mappedKeyCount,
+                              activeWorkers);
             });
         if (cancellationRequested()) {
             report("Measurement cancelled by user");
