@@ -99,6 +99,8 @@ public:
         // A partial is expanded into individual strings only when its
         // measured complex phasors passed the decomposition confidence gate.
         // Otherwise preserve the measured composite frequency/amplitude/phase.
+        const size_t partialsPerString =
+            std::min(n, kMaxPartialsPerVoice);
         size_t written = 0;
         for (size_t i = 0; i < partialsPerString; ++i) {
             const auto& p = key.partials[i];
