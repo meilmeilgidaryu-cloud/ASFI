@@ -110,7 +110,10 @@ public:
             if (!std::isfinite(frequency) ||
                 frequency >= sampleRate_ * 0.45f || frequency < 20.0f)
                 continue;
-            const float amplitude = clamp(p.amplitude, 0.0f, 1.0f);
+            // Keep the measured velocity-layer gain curve intact. A 1.0
+            // clamp here flattened soft/forte RMS differences after the
+            // VoiceManager had already applied its measured loudness fit.
+            const float amplitude = clamp(p.amplitude, 0.0f, 16.0f);
             const float amp = amplitude *
                 (key.hasMeasuredVelocityTake
                     ? 1.0f : (0.55f + 0.45f * velocity_));
