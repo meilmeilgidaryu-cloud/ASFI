@@ -22,13 +22,15 @@ public:
 
     static std::vector<PartialAmplitudeEnvelope> estimate(
         const float* samples, size_t numSamples, float sampleRate,
-        float onsetDelayMs, float attackTimeSeconds,
+        float fundamentalHz, float onsetDelayMs, float attackTimeSeconds,
         const MultiStageDecay& broadbandDecay,
         const std::vector<Partial>& partials) {
         std::vector<PartialAmplitudeEnvelope> output(partials.size());
         if (!samples || partials.empty() || numSamples < 4096 ||
             !std::isfinite(sampleRate) || sampleRate < 8000.0f ||
             sampleRate > 384000.0f ||
+            !std::isfinite(fundamentalHz) || fundamentalHz < 20.0f ||
+            fundamentalHz >= sampleRate * 0.40f ||
             !std::isfinite(onsetDelayMs) || onsetDelayMs < 0.0f ||
             !std::isfinite(attackTimeSeconds) || attackTimeSeconds <= 0.0f)
             return output;
@@ -69,8 +71,7 @@ public:
         for (const size_t partialIndex : candidates) {
             const auto& partial = partials[partialIndex];
             const double frequency =
-                static_cast<double>(partial.frequencyRatio) *
-                estimateFundamental_(partials, partialIndex);
+                static_cast<double>(fundamentalHz) * partial.frequencyRatio;
             if (!std::isfinite(frequency) || frequency < 20.0 ||
                 frequency >= static_cast<double>(sampleRate) * 0.42)
                 continue;
@@ -247,20 +248,6 @@ private:
         return std::isfinite(amplitude);
     }
 
-    // The partial frequency ratio is relative to the measured fundamental.
-    // A robust median-like estimate is not available here, so the caller
-    // supplies its own fundamental through the normalized first strong partial.
-    static float estimateFundamental_(
-        const std::vector<Partial>& partials, size_t partialIndex) noexcept {
-        (void)partialIndex;
-        for (const auto& partial : partials) {
-            if (std::isfinite(partial.frequencyRatio) &&
-                partial.frequencyRatio >= 0.5f &&
-                partial.frequencyRatio <= 1.5f)
-                return 440.0f * partial.frequencyRatio;
-        }
-        return 440.0f;
-    }
 };
 
 } // namespace sfs
