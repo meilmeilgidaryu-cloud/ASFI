@@ -363,26 +363,21 @@ public:
         emitProgress_(0.06f, "Scanning sample filenames",
                       "Discovering supported audio files and reading note, velocity, RR and mic hints",
                       0, 0, 0);
-        auto discoveryLastReport = std::chrono::steady_clock::now();
         auto filenameParseLastReport = std::chrono::steady_clock::now();
         size_t scannedFilesystemEntries = 0;
         size_t discoveredAudioFiles = 0;
         size_t filenamePathsParsed = 0;
         auto named = KontaktMapper::scanLibrary(
             directory,
-            [this, &discoveryLastReport, &scannedFilesystemEntries,
-             &discoveredAudioFiles](
+            [this, &scannedFilesystemEntries, &discoveredAudioFiles](
                 size_t discovered, size_t scanned, const std::string& path) {
                 if (cancellationRequested())
                     throw std::runtime_error("Measurement cancelled");
                 scannedFilesystemEntries = scanned;
                 discoveredAudioFiles = discovered;
-                const auto now = std::chrono::steady_clock::now();
-                if (scanned != 1 &&
-                    now - discoveryLastReport <
-                        std::chrono::milliseconds(250))
-                    return;
-                discoveryLastReport = now;
+                // WavLoader already rate-limits discovery callbacks to 250 ms.
+                // Forward each one so the final counters are never lost to a
+                // second, independent throttle.
                 emitProgress_(
                     0.06f, "Discovering audio files",
                     "Scanned " + std::to_string(scanned) +
