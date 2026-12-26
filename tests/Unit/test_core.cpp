@@ -234,6 +234,63 @@ static void runSelectiveSympatheticCouplingTests() {
            1.0e-5f);
     assert(std::abs(retunedBank.energyForMidiNote(69) - energyBeforeRetune) <
            std::max(1.0e-8f, energyBeforeRetune * 1.0e-6f));
+
+    // A measured three-string key remains three separate sympathetic
+    // resonators. The source's per-string phasors must selectively excite
+    // the corresponding octave strings with their measured phase/weights.
+    SympatheticResonance unisonBank;
+    unisonBank.prepare(48000.0f);
+    unisonBank.setPedalAmount(1.0f);
+    const float unisonWeight = 1.0f / std::sqrt(3.0f);
+    const std::vector<float> unisonTargetFrequencies{
+        880.0f * 0.999f, 880.0f, 880.0f * 1.001f
+    };
+    const std::vector<float> unisonTargetDecay{120.0f, 120.0f, 120.0f};
+    const std::vector<int> unisonTargetMidi{81, 81, 81};
+    const std::vector<int> unisonTargetIndices{0, 1, 2};
+    const std::vector<float> unisonTargetGains{
+        unisonWeight, unisonWeight, unisonWeight
+    };
+    unisonBank.updateOpenStrings(
+        unisonTargetFrequencies, unisonTargetDecay,
+        unisonTargetMidi, unisonTargetIndices, unisonTargetGains, 1.0f);
+    assert(unisonBank.activeCount() == 3);
+
+    KeyProfile threeStringSource;
+    threeStringSource.fundamentalHz = 440.0f;
+    threeStringSource.numStrings = 3;
+    threeStringSource.partials = {
+        {1.0f, 0.80f, 0.0f, 12.0f, 0.0f, 0.98f},
+        {2.0f, 0.45f, 0.1f, 18.0f, 0.0f, 0.96f}
+    };
+    threeStringSource.unisonPartials.resize(2);
+    auto& octavePhasors = threeStringSource.unisonPartials[1];
+    octavePhasors.frequencyRatios = {0.999f, 1.0f, 1.001f};
+    octavePhasors.amplitudeWeights = {
+        unisonWeight, unisonWeight, unisonWeight
+    };
+    octavePhasors.phaseRadians = {-0.2f, 0.0f, 0.2f};
+    octavePhasors.confidence = 0.92f;
+    octavePhasors.stringCount = 3;
+    octavePhasors.measured = true;
+
+    unisonBank.injectFromPartials(threeStringSource, 69, 440.0f, 0.8f);
+    for (int stringIndex = 0; stringIndex < 3; ++stringIndex) {
+        assert(unisonBank.energyForMidiNoteString(81, stringIndex) >
+               1.0e-8f);
+        assert(std::abs(
+            unisonBank.frequencyForMidiNoteString(81, stringIndex) -
+            unisonTargetFrequencies[static_cast<size_t>(stringIndex)]) <
+            1.0e-4f);
+    }
+    assert(unisonBank.energyForMidiNote(81) > 3.0e-8f);
+    assert(unisonBank.activeResonatingStrings() == 3);
+
+    // Once the measured tail falls below the silence threshold, inactive
+    // open-string resonators leave the per-sample processing list.
+    for (size_t frame = 0; frame < 12000; ++frame)
+        (void)unisonBank.process();
+    assert(unisonBank.activeResonatingStrings() == 0);
 }
 
 int main() {
