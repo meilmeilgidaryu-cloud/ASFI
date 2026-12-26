@@ -1101,6 +1101,7 @@ int main() {
     releaseTake.audioFeatures = eventMetrics;
     releaseTake.hasAudioFeatures = true;
     releaseTake.tonalFeatures = serializationSource->keys[39];
+    releaseTake.tonalFeatures.onsetDelayMs = 3.25f;
     releaseTake.tonalFeatures.hasMeasuredAttackTiming = true;
     releaseTake.hasTonalFeatures = true;
     serializationSource->sampleEventTakes.push_back(releaseTake);
@@ -1180,6 +1181,7 @@ int main() {
     assert(loadedReleaseTake.audioFeatures.measured);
     assert(loadedReleaseTake.hasTonalFeatures);
     assert(loadedReleaseTake.tonalFeatures.hasMeasuredAttackTiming);
+    assert(std::abs(loadedReleaseTake.tonalFeatures.onsetDelayMs - 3.25f) < 1e-6f);
     assert(!loadedReleaseTake.tonalFeatures.partials.empty());
     const auto& loadedMechanicalTake = serializationLoaded->sampleEventTakes[1];
     assert(loadedMechanicalTake.eventType == SampleEventType::MechanicalNoise);
