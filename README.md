@@ -188,3 +188,19 @@ and `transpose` (semitones) are converted into the measured key/Take pitch and
 body-mode frequencies. The source waveform's raw measured pitch remains the
 basis for the analysis; the SFZ playback offset is applied only after analysis,
 so a mapping correction is not mistaken for a physical measurement.
+
+### Anti-whistle synthesis safeguards
+
+The partial tracker now rejects isolated peaks outside the expected
+stiff-string harmonic envelope before they can become independent oscillators.
+Body resonances are retained only when the measured tail is demonstrably
+decaying; invalid, rising, near-undamped, or high-frequency candidates are
+discarded. The runtime modal bank has fixed capacity, bounded frequency/Q/
+decay/gain ranges, and a normalized total modal gain. Modal excitation is
+kept as a subtle body contribution instead of a bank of loud independent
+sinusoidal tones.
+
+A synthetic preset-render regression checks finite output, bounded peak level,
+and rejection of injected ultrasonic and non-decaying modes. This prevents
+known classes of electronic whistles; it does not replace listening tests with
+real instruments and all supported sample-rate / velocity / pedal conditions.

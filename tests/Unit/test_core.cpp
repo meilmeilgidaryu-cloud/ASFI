@@ -1506,6 +1506,44 @@ int main() {
         });
     assert(resonancePeak != resonanceAnalysis.bodyModes.end());
     assert(std::abs(resonancePeak->frequency - 1500.0f) < 120.0f);
+    assert(resonancePeak->decay >= 0.35f);
+    assert(resonancePeak->decay <= 45.0f);
+    for (const auto& partial : resonanceAnalysis.partials) {
+        const float frequency =
+            resonanceAnalysis.fundamentalHz * partial.frequencyRatio;
+        // The independent 1500 Hz body resonance is not injected as a third
+        // harmonic into the sustained string bank.
+        assert(std::abs(frequency - 1500.0f) > 80.0f);
+    }
+
+    // ModalBank refuses non-decaying, high-Q, and ultrasonic candidates.
+    {
+        ModalBank safeModes;
+        safeModes.prepare(48000.0f);
+        const std::vector<ModalResonatorParams> invalidModes{
+            {1500.0f, 0.9f, 180.0f, 0.0f},
+            {7200.0f, 0.8f, 18.0f, 1.0f},
+            {2200.0f, 0.7f, 14.0f,
+             std::numeric_limits<float>::quiet_NaN()}
+        };
+        safeModes.setModes(invalidModes);
+        assert(safeModes.numModes() == 0);
+        const std::vector<ModalResonatorParams> validModes{
+            {1500.0f, 0.20f, 12.0f, 2.0f},
+            {1500.8f, 0.20f, 12.0f, 2.0f},
+            {2200.0f, 0.20f, 18.0f, 3.0f}
+        };
+        safeModes.setModes(validModes);
+        assert(safeModes.numModes() == 2);
+        safeModes.excite(0.08f);
+        float maximumModeSample = 0.0f;
+        for (int i = 0; i < 48000; ++i) {
+            const float sample = safeModes.process();
+            assert(std::isfinite(sample));
+            maximumModeSample = std::max(maximumModeSample, std::abs(sample));
+        }
+        assert(maximumModeSample < 0.01f);
+    }
 
     // Leading sample silence and the measured attack must not be folded into
     // the decay fit. The broadband decay envelope starts at the 90% attack
@@ -3201,6 +3239,56 @@ int main() {
         highRightEnergy += highRight[i] * highRight[i];
     }
     assert(highRightEnergy > highLeftEnergy * 4.0f);
+
+    // A full algorithmic preset render must not emit near-Nyquist spikes,
+    // unstable resonator values, or high-frequency ringing from invalid modes.
+    {
+        KeyProfile presetKey;
+        presetKey.fundamentalHz = 261.6256f;
+        presetKey.hasMeasuredAttackTiming = true;
+        presetKey.hasMeasuredVelocityTake = true;
+        presetKey.attackTime = 0.012f;
+        presetKey.releaseTime = 0.35f;
+        presetKey.decay.numStages = 2;
+        presetKey.decay.stages[0] = {0.012f, 0.8f};
+        presetKey.decay.stages[1] = {0.20f, 1.6f};
+        presetKey.partials = {
+            {1.0f, 0.40f, 0.1f, 1.2f, 0.0f, 1.0f},
+            {2.0002f, 0.23f, 0.3f, 1.8f, 0.0f, 0.9f},
+            {3.0010f, 0.12f, 0.6f, 2.4f, 0.0f, 0.8f},
+            {4.0005f, 0.07f, 0.9f, 3.0f, 0.0f, 0.8f},
+            {28.0f, 0.95f, 0.0f, 0.0f, 0.0f, 0.01f}, // invalid ultrasonic spur
+            {std::numeric_limits<float>::quiet_NaN(),
+             0.8f, 0.0f, 0.1f, 0.0f, 0.0f}
+        };
+        presetKey.bodyModes = {
+            {1600.0f, 0.20f, 18.0f, 2.0f},
+            {4100.0f, 0.95f, 110.0f, 0.0f},
+            {9000.0f, 0.85f, 40.0f, 0.1f}
+        };
+        Voice safePresetVoice;
+        safePresetVoice.prepare(48000.0f);
+        NoteOnEvent presetNote;
+        presetNote.midiNote = 60;
+        presetNote.velocity = 0.85f;
+        safePresetVoice.noteOn(presetNote, presetKey, {});
+        std::array<float, 8192> presetLeft{}, presetRight{};
+        safePresetVoice.processBlock(
+            presetLeft.data(), presetRight.data(), presetLeft.size());
+        float peak = 0.0f;
+        double totalEnergy = 0.0;
+        for (size_t i = 0; i < presetLeft.size(); ++i) {
+            assert(std::isfinite(presetLeft[i]));
+            assert(std::isfinite(presetRight[i]));
+            peak = std::max(peak,
+                std::max(std::abs(presetLeft[i]), std::abs(presetRight[i])));
+            totalEnergy += static_cast<double>(presetLeft[i]) * presetLeft[i] +
+                           static_cast<double>(presetRight[i]) * presetRight[i];
+        }
+        assert(peak < 0.95f);
+        assert(totalEnergy > 1.0e-5);
+        assert(totalEnergy < 200.0);
+    }
 
     // Full 384-slot allocation/voice-start/render stress path. Repeated notes
     // exercise fixed per-voice storage without requiring external sample data.

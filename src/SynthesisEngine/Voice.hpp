@@ -119,7 +119,7 @@ public:
             waveguide_.setDecay(1.5f + 2.0f * (1.0f - velocity_));
         }
 
-        modal_.excite(force * 0.2f);
+        modal_.excite(force * 0.08f);
         if (!key.hasMeasuredVelocityTake)
             waveguide_.excite(force * 0.15f);
 
@@ -304,7 +304,7 @@ private:
             ? key_->residual.energy * velocity_ * 0.12f : 0.0f;
 
         float sample = soa_.process();
-        sample += modal_.process() * (0.35f * resonanceScale_);
+        sample += modal_.process() * (0.20f * resonanceScale_);
         sample += waveguide_.process() * (0.25f * resonanceScale_);
         if (residualScale > 0.0f)
             sample += noise_.process() * residualScale;

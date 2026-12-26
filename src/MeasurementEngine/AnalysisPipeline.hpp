@@ -216,13 +216,13 @@ public:
             float strength = 0.0f;
         };
         std::vector<ResonanceCandidate> resonanceCandidates;
-        const float upperResonanceHz = std::min(8000.0f, sampleRate * 0.40f);
+        const float upperResonanceHz = std::min(5000.0f, sampleRate * 0.35f);
         if (maximumMagnitude > 1.0e-7f && frequencies.size() > 4) {
             for (size_t bin = 2; bin + 2 < frequencies.size(); ++bin) {
                 const float frequency = frequencies[bin];
                 const float magnitude = averageMagnitude[bin];
                 if (frequency < 50.0f || frequency > upperResonanceHz ||
-                    magnitude < maximumMagnitude * 0.035f ||
+                    magnitude < maximumMagnitude * 0.05f ||
                     magnitude <= averageMagnitude[bin - 1] ||
                     magnitude <= averageMagnitude[bin + 1])
                     continue;
@@ -238,22 +238,32 @@ public:
 
                 const float bandwidth = std::max(
                     1.0f, frequencies[bin + 1] - frequencies[bin - 1]);
-                const float q = clamp(frequency / bandwidth, 1.0f, 120.0f);
+                const float q = clamp(frequency / bandwidth, 1.0f, 30.0f);
                 const float early = std::max(earlyMagnitude[bin], 1.0e-8f);
                 const float late = std::max(lateMagnitude[bin], 1.0e-8f);
                 const float tailSeconds = static_cast<float>(
                     std::max<size_t>(1, spectrogram.size() - lateStart) *
                     std::max<size_t>(1, cqt.frameHop())) / sampleRate;
-                const float decayRate = tailSeconds > 1.0e-5f
-                    ? clamp(-std::log(late / early) / tailSeconds, 0.0f, 120.0f)
-                    : 0.0f;
+                // A mode is only retained when the late recording segment is
+                // measurably quieter than the early segment. An invalid or
+                // rising tail used to be clamped to zero and then converted
+                // into a 20-second pure-tone resonator in ModalBank.
+                if (tailSeconds <= 1.0e-5f || late >= early * 0.97f ||
+                    early < maximumMagnitude * 0.015f)
+                    continue;
+                const float decayRate =
+                    -std::log(late / early) / tailSeconds;
+                if (!std::isfinite(decayRate) ||
+                    decayRate < 0.35f || decayRate > 45.0f)
+                    continue;
 
                 ResonanceCandidate candidate;
                 candidate.mode.frequency = frequency;
-                candidate.mode.gain = clamp(magnitude / maximumMagnitude, 0.0f, 1.0f);
+                candidate.mode.gain = clamp(
+                    magnitude / maximumMagnitude * 0.30f, 0.0f, 0.20f);
                 candidate.mode.q = q;
                 candidate.mode.decay = decayRate;
-                candidate.strength = candidate.mode.gain;
+                candidate.strength = magnitude / maximumMagnitude;
                 resonanceCandidates.push_back(candidate);
             }
         }
@@ -261,7 +271,7 @@ public:
             [](const auto& left, const auto& right) {
                 return left.strength > right.strength;
             });
-        constexpr size_t kMaximumMeasuredBodyModes = 12;
+        constexpr size_t kMaximumMeasuredBodyModes = 6;
         if (resonanceCandidates.size() > kMaximumMeasuredBodyModes)
             resonanceCandidates.resize(kMaximumMeasuredBodyModes);
         result.bodyModes.reserve(resonanceCandidates.size());

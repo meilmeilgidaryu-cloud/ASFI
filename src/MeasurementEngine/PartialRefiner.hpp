@@ -52,12 +52,26 @@ public:
             rp.harmonicHint = static_cast<int>(std::round(freq / expectedF0));
             if (rp.harmonicHint < 1) rp.harmonicHint = 1;
 
-            // Confidence: closer to integer harmonic → higher
-            float ideal = rp.harmonicHint * expectedF0;
-            float centsOff = 1200.0f * std::log2(std::max(freq, 1.0f) / ideal);
-            rp.confidence = clamp(1.0f - std::abs(centsOff) / 50.0f, 0.1f, 1.0f);
-            rp.confidence *= clamp(amp * 8.0f, 0.2f, 1.0f);
+            // A genuine piano-string partial follows a stiff-string
+            // harmonic series. The allowed deviation grows quadratically
+            // with harmonic number, accommodating inharmonicity while
+            // rejecting independent body/noise peaks near low harmonics.
+            const float ideal = rp.harmonicHint * expectedF0;
+            if (!std::isfinite(ideal) || ideal <= 0.0f)
+                continue;
+            const float centsOff = 1200.0f *
+                std::log2(std::max(freq, 1.0f) / ideal);
+            const float maxDeviationCents =
+                45.0f + 1.5f * static_cast<float>(
+                    rp.harmonicHint * rp.harmonicHint);
+            if (!std::isfinite(centsOff) ||
+                std::abs(centsOff) > maxDeviationCents)
+                continue;
 
+            rp.confidence = clamp(
+                1.0f - std::abs(centsOff) / maxDeviationCents,
+                0.05f, 1.0f);
+            rp.confidence *= clamp(amp * 8.0f, 0.2f, 1.0f);
             refined.push_back(rp);
         }
 
@@ -322,11 +336,23 @@ public:
         for (const auto& r : refined) {
             Partial p;
             // Prefer model frequency if we have a good harmonic number
-            float modelFreq = inharmonicPartialFreq(expectedF0, inharmonicityB, r.harmonicHint);
-            // Blend measured vs model based on confidence
-            float measuredRatio = r.frequency / expectedF0;
-            float modelRatio = modelFreq / expectedF0;
-            p.frequencyRatio = lerp(measuredRatio, modelRatio, 0.35f * r.confidence);
+            const int harmonicNumber = std::max(
+                1, r.harmonicHint > 0
+                    ? r.harmonicHint
+                    : static_cast<int>(std::lround(r.frequency /
+                                                   std::max(expectedF0, 1.0f))));
+            const float modelFreq = inharmonicPartialFreq(
+                expectedF0, std::max(0.0f, inharmonicityB),
+                harmonicNumber);
+            const float measuredRatio = r.frequency / expectedF0;
+            const float modelRatio = modelFreq / expectedF0;
+            if (!std::isfinite(measuredRatio) || measuredRatio < 0.5f ||
+                measuredRatio > 48.0f || !std::isfinite(modelRatio) ||
+                modelRatio <= 0.0f)
+                continue;
+            p.frequencyRatio = lerp(
+                measuredRatio, modelRatio,
+                0.35f * clamp(r.confidence, 0.0f, 1.0f));
             p.amplitude = r.amplitude;
             p.phase = r.phase;
             p.decayRate = std::isfinite(r.decayRate) && r.decayRate > 0.0f
