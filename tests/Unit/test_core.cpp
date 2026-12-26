@@ -1982,6 +1982,69 @@ int main() {
     assert(hardVelocityKey.partials[1].decayRate >
            hardVelocityKey.partials[0].decayRate * 5.0f);
 
+    // Multi-microphone playback must preserve each microphone's measured
+    // velocity Take instead of blending only the static per-key best profile.
+    KeyProfile& closeMicAnchor =
+        measuredTakeProfile.getMicKey(MicSlot::Close, 60);
+    closeMicAnchor.fundamentalHz = midiNoteToHz(60);
+    closeMicAnchor.inharmonicityB = 0.001f;
+    closeMicAnchor.partials = {
+        {1.0f, 1.0f, 0.0f, 0.01f, 0.0f, 1.0f},
+        {7.0f, 0.6f, 0.0f, 0.01f, 0.0f, 1.0f}
+    };
+    auto& closeTakeSet =
+        measuredTakeProfile.micKeyVelocityTakes[0][60 - kMidiNoteMin];
+    VelocityTakeProfile closeQuietLayer = quietLayer;
+    closeQuietLayer.attackTime = 0.015f;
+    closeQuietLayer.attackDelayMs = 7.0f;
+    closeQuietLayer.partials = {
+        {1.0f, 1.0f, 0.0f, 0.01f, 0.0f, 1.0f},
+        {4.0f, 0.7f, 0.0f, 0.01f, 0.0f, 1.0f}
+    };
+    VelocityTakeProfile closeStrongLayer = closeQuietLayer;
+    closeStrongLayer.midiVelocityMin = 64;
+    closeStrongLayer.midiVelocityMax = 127;
+    closeStrongLayer.attackTime = 0.006f;
+    closeStrongLayer.attackDelayMs = 11.0f;
+    closeStrongLayer.rmsLevel = 0.014f;
+    closeStrongLayer.partials = {
+        {1.0f, 1.0f, 0.0f, 0.01f, 0.0f, 1.0f},
+        {5.0f, 0.9f, 0.0f, 0.01f, 0.0f, 1.0f}
+    };
+    closeTakeSet.takes = {closeQuietLayer, closeStrongLayer};
+    closeTakeSet.midiVelocityMap.resize(127);
+    closeTakeSet.midiVelocityMeasured.assign(127, 0);
+    for (int velocity = 1; velocity <= 127; ++velocity) {
+        const size_t index = velocity <= 63 ? 0 : 1;
+        closeTakeSet.midiVelocityMap[static_cast<size_t>(velocity - 1)]
+            .push_back(static_cast<uint16_t>(index));
+        closeTakeSet.midiVelocityMeasured[static_cast<size_t>(velocity - 1)] = 1;
+    }
+    measuredTakeProfile.defaultMicBlend = {0.5f, 0.5f, 0.0f, 0.0f};
+    velocityManager.setProfile(&measuredTakeProfile);
+
+    const KeyProfile multiMicSoft = velocityManager.blendedKey(60, 32);
+    const KeyProfile multiMicHard = velocityManager.blendedKey(60, 112);
+    const auto hasPartialRatio = [](const KeyProfile& key, float ratio) {
+        return std::any_of(
+            key.partials.begin(), key.partials.end(),
+            [ratio](const Partial& partial) {
+                return std::abs(partial.frequencyRatio - ratio) < 1.0e-4f;
+            });
+    };
+    assert(multiMicSoft.hasMeasuredVelocityTake);
+    assert(multiMicHard.hasMeasuredVelocityTake);
+    assert(multiMicSoft.partials.size() == 3);
+    assert(multiMicHard.partials.size() == 3);
+    assert(hasPartialRatio(multiMicSoft, 2.0f)); // Player soft Take
+    assert(hasPartialRatio(multiMicSoft, 4.0f)); // Close soft Take
+    assert(hasPartialRatio(multiMicHard, 3.0f)); // Player forte Take
+    assert(hasPartialRatio(multiMicHard, 5.0f)); // Close forte Take
+    assert(std::abs(multiMicSoft.onsetDelayMs - 6.0f) < 1.0e-5f);
+    assert(std::abs(multiMicHard.onsetDelayMs - 10.0f) < 1.0e-5f);
+    assert(std::abs(multiMicSoft.attackTime - 0.020f) < 1.0e-5f);
+    assert(std::abs(multiMicHard.attackTime - 0.005f) < 1.0e-5f);
+
     // The playback path must not multiply velocity on top of the sample's
     // already measured RMS layer. A pianissimo Take remains audible, while
     // forte is louder but stays within a plausible acoustic dynamic range.
@@ -2157,8 +2220,11 @@ int main() {
     const KeyProfile transposedNeighbor = velocityManager.blendedKey(61, 112);
     assert(std::abs(transposedNeighbor.fundamentalHz / midiNoteToHz(61) - 1.0f) <
            1e-4f);
-    assert(std::abs(transposedNeighbor.partials[1].frequencyRatio - 3.0f) <
-           1e-5f);
+    // Once the two microphone Takes are blended, partials are combined and
+    // sorted by the synthesis bank. Validate the preserved spectral components
+    // by ratio, not by assuming a particular vector slot remains the third harmonic.
+    assert(hasPartialRatio(transposedNeighbor, 3.0f));
+    assert(hasPartialRatio(transposedNeighbor, 5.0f));
 
     // The selected multi-stage envelope must measurably shape a rendered note.
     KeyProfile stronglyDecayingKey = hardVelocityKey;

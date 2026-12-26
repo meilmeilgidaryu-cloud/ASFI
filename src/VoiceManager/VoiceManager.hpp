@@ -45,6 +45,10 @@ public:
             voiceKeys_[i].partials.reserve(kMaxPartialsPerVoice);
             voiceKeys_[i].bodyModes.reserve(kMaxModes);
         }
+        // Scratch storage for multi-microphone Take blending is prepared
+        // before audio starts; the Note On path never grows these vectors.
+        micBlendScratch_.partials.reserve(kMaxPartialsPerVoice);
+        micBlendScratch_.bodyModes.reserve(kMaxModes);
         activeIdx_.reserve(kMaxPolyphony);
         sympatheticFrequencies_.reserve(SympatheticResonance::kMaxSympathetic);
         heldNotes_.fill(false);
@@ -152,9 +156,13 @@ public:
     // advances the round-robin cursors; an inspection query remains stable.
     KeyProfile blendedKey(int midiNote, int midiVelocity) const {
         KeyProfile out;
+        KeyProfile scratch;
         out.partials.reserve(kMaxPartialsPerVoice);
         out.bodyModes.reserve(kMaxModes);
-        blendedKeyInto_(midiNote, std::clamp(midiVelocity, 1, 127), out, false);
+        scratch.partials.reserve(kMaxPartialsPerVoice);
+        scratch.bodyModes.reserve(kMaxModes);
+        blendedKeyInto_(midiNote, std::clamp(midiVelocity, 1, 127),
+                        out, false, &scratch);
         return out;
     }
 
@@ -168,7 +176,8 @@ public:
         const int midiVelocity = std::clamp(
             static_cast<int>(std::lround(clamp(ev.velocity, 0.0f, 1.0f) * 127.0f)),
             1, 127);
-        blendedKeyInto_(ev.midiNote, midiVelocity, voiceKeys_[idx], true);
+        blendedKeyInto_(ev.midiNote, midiVelocity, voiceKeys_[idx], true,
+                        &micBlendScratch_);
         // The selected measured velocity Take owns its own attack and release
         // envelope, so do not look these values up from a different static key.
         baseAttackTime_[idx] = voiceKeys_[idx].attackTime;
@@ -665,7 +674,8 @@ private:
     }
 
     void blendedKeyInto_(int midiNote, int midiVelocity,
-                         KeyProfile& out, bool advanceRoundRobin) const {
+                         KeyProfile& out, bool advanceRoundRobin,
+                         KeyProfile* micScratch) const {
         if (!profile_) {
             out.partials.clear();
             out.bodyModes.clear();
@@ -707,8 +717,172 @@ private:
             }
         }
 
-        // Multi-microphone blends retain the independent per-mic measured
-        // models. Use the nearest measured pitch anchor for each microphone.
+        // When every selected microphone has a velocity Take for this
+        // MIDI velocity, blend those Takes rather than silently reverting to
+        // each mic's static "best" key profile. Incomplete velocity coverage
+        // keeps the legacy static blend as a consistent fallback.
+        bool allSelectedMicsHaveTakes =
+            selectedMicCount > 1 && micScratch != nullptr;
+        if (allSelectedMicsHaveTakes) {
+            const size_t targetIndex = static_cast<size_t>(
+                std::clamp(midiNote, kMidiNoteMin, kMidiNoteMax) -
+                kMidiNoteMin);
+            for (MicSlot slot : slots) {
+                if (micBlend_.weight(slot) < 1.0e-4f)
+                    continue;
+                const size_t micIndex = static_cast<size_t>(slot);
+                const int sourceIndex = micSourceKeyIndex_[micIndex][targetIndex];
+                if (sourceIndex < 0) {
+                    allSelectedMicsHaveTakes = false;
+                    break;
+                }
+                const auto& takeSet = profile_->micKeyVelocityTakes[micIndex]
+                    [static_cast<size_t>(sourceIndex)];
+                const auto& candidates = takeSet.takesForVelocity(midiVelocity);
+                const bool hasUsableTake = std::any_of(
+                    candidates.begin(), candidates.end(),
+                    [&](uint16_t takeIndex) {
+                        return takeIndex < takeSet.takes.size() &&
+                               !takeSet.takes[takeIndex].partials.empty();
+                    });
+                if (!hasUsableTake) {
+                    allSelectedMicsHaveTakes = false;
+                    break;
+                }
+            }
+        }
+
+        if (allSelectedMicsHaveTakes) {
+            out.partials.clear();
+            out.bodyModes.clear();
+            float accumulatedWeight = 0.0f;
+            double onsetDelaySum = 0.0;
+            bool firstMic = true;
+
+            for (MicSlot slot : slots) {
+                const float weight = micBlend_.weight(slot);
+                if (weight < 1.0e-4f)
+                    continue;
+                if (!copyMicKeyForNote_(slot, midiNote, midiVelocity,
+                                        *micScratch, advanceRoundRobin) ||
+                    !micScratch->hasMeasuredVelocityTake) {
+                    allSelectedMicsHaveTakes = false;
+                    break;
+                }
+
+                onsetDelaySum += static_cast<double>(
+                    micScratch->onsetDelayMs) * weight;
+                if (firstMic) {
+                    copyKeyProfileInto_(*micScratch, out);
+                    for (auto& partial : out.partials)
+                        partial.amplitude *= weight;
+                    for (auto& mode : out.bodyModes)
+                        mode.gain *= weight;
+                    accumulatedWeight = weight;
+                    firstMic = false;
+                    continue;
+                }
+
+                const float combinedWeight = accumulatedWeight + weight;
+                out.fundamentalHz =
+                    (out.fundamentalHz * accumulatedWeight +
+                     micScratch->fundamentalHz * weight) / combinedWeight;
+                out.inharmonicityB =
+                    (out.inharmonicityB * accumulatedWeight +
+                     micScratch->inharmonicityB * weight) / combinedWeight;
+                out.attackTime =
+                    (out.attackTime * accumulatedWeight +
+                     micScratch->attackTime * weight) / combinedWeight;
+                out.releaseTime =
+                    (out.releaseTime * accumulatedWeight +
+                     micScratch->releaseTime * weight) / combinedWeight;
+                out.confidence =
+                    (out.confidence * accumulatedWeight +
+                     micScratch->confidence * weight) / combinedWeight;
+                out.keyOffNoiseGain =
+                    (out.keyOffNoiseGain * accumulatedWeight +
+                     micScratch->keyOffNoiseGain * weight) / combinedWeight;
+
+                // Take spectra from different microphone captures need not
+                // have identical partial ordering or even identical measured
+                // peaks. Merge by frequency, retaining distinct partials.
+                for (const auto& sourcePartial : micScratch->partials) {
+                    if (!std::isfinite(sourcePartial.frequencyRatio) ||
+                        sourcePartial.frequencyRatio <= 0.0f ||
+                        !std::isfinite(sourcePartial.amplitude) ||
+                        sourcePartial.amplitude <= 0.0f)
+                        continue;
+                    const float sourceRatio =
+                        std::max(0.01f, sourcePartial.frequencyRatio);
+                    const float tolerance =
+                        std::max(1.0e-4f, sourceRatio * 1.0e-3f);
+                    auto match = std::find_if(
+                        out.partials.begin(), out.partials.end(),
+                        [&](const Partial& existing) {
+                            return std::abs(existing.frequencyRatio -
+                                            sourcePartial.frequencyRatio) <= tolerance;
+                        });
+                    const float weightedAmplitude =
+                        sourcePartial.amplitude * weight;
+                    if (match != out.partials.end()) {
+                        match->amplitude += weightedAmplitude;
+                    } else if (out.partials.size() < kMaxPartialsPerVoice) {
+                        Partial distinct = sourcePartial;
+                        distinct.amplitude = weightedAmplitude;
+                        out.partials.push_back(distinct);
+                    }
+                }
+
+                // Preserve microphone-specific body resonances without
+                // duplicating modes that represent the same frequency.
+                for (const auto& sourceMode : micScratch->bodyModes) {
+                    if (!std::isfinite(sourceMode.frequency) ||
+                        sourceMode.frequency <= 0.0f ||
+                        !std::isfinite(sourceMode.gain))
+                        continue;
+                    const float tolerance =
+                        std::max(3.0f, sourceMode.frequency * 0.002f);
+                    auto match = std::find_if(
+                        out.bodyModes.begin(), out.bodyModes.end(),
+                        [&](const ModalResonatorParams& existing) {
+                            return std::abs(existing.frequency -
+                                            sourceMode.frequency) <= tolerance;
+                        });
+                    if (match != out.bodyModes.end()) {
+                        match->gain += sourceMode.gain * weight;
+                        match->q = (match->q * accumulatedWeight +
+                                    sourceMode.q * weight) / combinedWeight;
+                        match->decay = (match->decay * accumulatedWeight +
+                                        sourceMode.decay * weight) / combinedWeight;
+                    } else if (out.bodyModes.size() < kMaxModes) {
+                        ModalResonatorParams distinct = sourceMode;
+                        distinct.gain *= weight;
+                        out.bodyModes.push_back(distinct);
+                    }
+                }
+                accumulatedWeight = combinedWeight;
+            }
+
+            if (allSelectedMicsHaveTakes && !firstMic &&
+                accumulatedWeight > 0.0f) {
+                out.onsetDelayMs = static_cast<float>(
+                    onsetDelaySum / static_cast<double>(accumulatedWeight));
+                // Do not normalize the combined Take spectrum to unit energy:
+                // copyVelocityTakeInto_ has already restored each measured
+                // layer's relative RMS level. Unit-energy normalization here
+                // would erase the soft/forte dynamic range.
+                out.hasMeasuredVelocityTake = true;
+                applyPerformanceScales_(out);
+                return;
+            }
+
+            // A malformed/stale map must not leave a partially blended voice.
+            out.partials.clear();
+            out.bodyModes.clear();
+        }
+
+        // Multi-microphone blends without complete velocity coverage retain
+        // the independent per-mic static profiles as a safe fallback.
         out.partials.clear();
         out.bodyModes.clear();
         float weightSum = 0.0f;
@@ -934,6 +1108,7 @@ private:
     float outputGain_ = 1.0f;
 
     std::vector<size_t> activeIdx_;
+    KeyProfile micBlendScratch_;
     std::unique_ptr<ParallelVoiceRenderer> renderer_;
 };
 
