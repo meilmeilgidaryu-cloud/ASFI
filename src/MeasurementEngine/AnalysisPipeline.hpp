@@ -119,7 +119,20 @@ public:
             (releaseIdx >= onsetIdx ? releaseIdx - onsetIdx : 0) * hop) / sampleRate;
         result.releaseTime = clamp(std::max(0.02f, activeDuration * 0.15f),
                                    0.02f, 3.0f);
-        result.decay = DecayFitter::fit(envelope, sampleRate / static_cast<float>(hop));
+
+        // The voice clock starts at the measured acoustic onset and its
+        // independent attack ramp reaches 90% at attackTime. Fit broadband
+        // decay only after that rise, then offset its stages by attackTime.
+        // This excludes leading file silence and avoids applying decay while
+        // the measured attack envelope is still rising.
+        const size_t decayStartIndex = std::min(
+            foundAttack ? attackIdx : onsetIdx, envelope.size() - 1);
+        const std::vector<float> decayEnvelope(
+            envelope.begin() + static_cast<std::ptrdiff_t>(decayStartIndex),
+            envelope.end());
+        result.decay = DecayFitter::fit(
+            decayEnvelope, sampleRate / static_cast<float>(hop),
+            3, result.attackTime);
 
         // 2. CQT
         CQT cqt;
