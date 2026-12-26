@@ -555,12 +555,22 @@ private:
         // discoverable (for example, a disconnected device). The menu then
         // exposes only that retained value rather than claiming unsupported
         // common rates are available.
-        if (gui_.audioSampleRateChoices.empty() &&
-            audioSettings_.sampleRate >= 8000 &&
+        const std::string currentRateId =
+            std::to_string(audioSettings_.sampleRate);
+        const bool currentRateListed = std::any_of(
+            gui_.audioSampleRateChoices.begin(),
+            gui_.audioSampleRateChoices.end(),
+            [&currentRateId](const GuiDeviceOption& option) {
+                return option.id == currentRateId;
+            });
+        if (!currentRateListed && audioSettings_.sampleRate >= 8000 &&
             audioSettings_.sampleRate <= 384000) {
+            const std::string statusSuffix = audio_.isHardwareActive()
+                ? " (active)"
+                : " (unverified)";
             gui_.audioSampleRateChoices.push_back({
-                std::to_string(audioSettings_.sampleRate),
-                audioRateName_(audioSettings_.sampleRate) + " (unverified)",
+                currentRateId,
+                audioRateName_(audioSettings_.sampleRate) + statusSuffix,
                 true
             });
         }
@@ -706,6 +716,12 @@ private:
         try {
             const int sampleRate = std::stoi(sampleRateId);
             if (sampleRate < 8000 || sampleRate > 384000)
+                return;
+            const auto& supportedRates = supportedSampleRates_(
+                audioSettings_.deviceId, audioSettings_.exclusiveMode);
+            if (!supportedRates.empty() &&
+                std::find(supportedRates.begin(), supportedRates.end(),
+                          sampleRate) == supportedRates.end())
                 return;
             AudioSettings requested = audioSettings_;
             requested.sampleRate = sampleRate;
