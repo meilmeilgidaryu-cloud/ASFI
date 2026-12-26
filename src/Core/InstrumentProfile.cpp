@@ -946,15 +946,16 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
                 if (value.measured) {
                     if (value.stringCount < 2 || value.confidence < 0.68f)
                         return false;
-                    float weightSum = 0.0f;
+                    float weightEnergy = 0.0f;
                     for (size_t index = 0; index < value.stringCount; ++index) {
                         if (value.frequencyRatios[index] < 0.98f ||
                             value.frequencyRatios[index] > 1.02f ||
                             value.amplitudeWeights[index] <= 0.0f)
                             return false;
-                        weightSum += value.amplitudeWeights[index];
+                        weightEnergy += value.amplitudeWeights[index] *
+                                        value.amplitudeWeights[index];
                     }
-                    if (std::abs(weightSum - 1.0f) > 0.01f)
+                    if (std::abs(weightEnergy - 1.0f) > 0.02f)
                         return false;
                 }
             }
