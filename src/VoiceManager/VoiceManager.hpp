@@ -674,27 +674,45 @@ private:
 
         int selectedMicCount = 0;
         MicSlot selectedMic = MicSlot::Close;
+        float selectedMicWeight = -1.0f;
         const MicSlot slots[4] = {
             MicSlot::Close, MicSlot::Player, MicSlot::Room, MicSlot::Ambient
         };
+        const size_t targetIndex = static_cast<size_t>(
+            std::clamp(midiNote, kMidiNoteMin, kMidiNoteMax) - kMidiNoteMin);
         for (MicSlot slot : slots) {
-            if (micBlend_.weight(slot) >= 1.0e-4f) {
-                ++selectedMicCount;
+            const float weight = micBlend_.weight(slot);
+            if (weight < 1.0e-4f)
+                continue;
+            ++selectedMicCount;
+            const size_t micIndex = static_cast<size_t>(slot);
+            const int sourceIndex = micSourceKeyIndex_[micIndex][targetIndex];
+            if (sourceIndex < 0)
+                continue;
+            const auto& takeSet = profile_->micKeyVelocityTakes[micIndex]
+                [static_cast<size_t>(sourceIndex)];
+            if (!takeSet.takes.empty() && weight > selectedMicWeight) {
                 selectedMic = slot;
+                selectedMicWeight = weight;
             }
         }
 
-        // A single selected microphone (the common factory-preset case) can
-        // use its exact velocity Take and nearest measured pitch anchor. This
-        // prevents measured Kawai layers from being replaced by the static
-        // "best take" profile or by the unrelated default piano profile.
-        if (selectedMicCount == 1) {
-            if (copyMicKeyForNote_(selectedMic, midiNote, midiVelocity,
-                                   out, advanceRoundRobin)) {
-                applyPerformanceScales_(out);
-                return;
-            }
+        // Source PCM cannot be combined by averaging the measured spectra:
+        // that would discard the recorded waveform. For a multi-mic setup,
+        // play the highest-weight selected mic's exact velocity Take. The
+        // multi-mic parameter blend remains available to the model fallback.
+        // This keeps the acoustic source path active instead of silently
+        // replacing it with the synthetic partial bank.
+        if (selectedMicWeight > 0.0f &&
+            copyMicKeyForNote_(selectedMic, midiNote, midiVelocity,
+                               out, advanceRoundRobin) &&
+            out.runtimePcmAudio) {
+            applyPerformanceScales_(out);
+            return;
         }
+
+        // Multi-microphone blends retain the independent per-mic measured
+        // models when no source recording is available for the chosen layer.
 
         // Multi-microphone blends retain the independent per-mic measured
         // models. Use the nearest measured pitch anchor for each microphone.
