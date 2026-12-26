@@ -1593,8 +1593,10 @@ int main() {
             0.30f * std::sin(2.0f * kPi * 1500.0f * t) *
                 std::exp(-t * 2.0f);
     }
+    reportTestStage("starting: non-harmonic body resonance analysis");
     const auto resonanceAnalysis = AnalysisPipeline::analyze(
         resonantNote.data(), resonantNote.size(), 48000.0f, 440.0f);
+    reportTestStage("completed: non-harmonic body resonance analysis");
     assert(!resonanceAnalysis.bodyModes.empty());
     const auto resonancePeak = std::min_element(
         resonanceAnalysis.bodyModes.begin(), resonanceAnalysis.bodyModes.end(),
