@@ -440,8 +440,13 @@ public:
                           mergeTotal, mergeTotal, 0);
         }
         if (allSamples.empty()) {
+            emitProgress_(0.085f, "Inspecting Kontakt assets",
+                          "Checking Kontakt container metadata after audio discovery returned no playable source",
+                          0, 0, 0);
             const KontaktAssetInventory kontaktAssets =
                 KontaktMapper::inspectKontaktAssets(directory);
+            emitProgress_(0.09f, "Kontakt asset inventory complete",
+                          "Kontakt metadata scan completed", 1, 1, 0);
             const auto megabytes = [](std::uintmax_t bytes) {
                 return static_cast<double>(bytes) / (1024.0 * 1024.0);
             };
