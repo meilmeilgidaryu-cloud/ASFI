@@ -1936,6 +1936,25 @@ int main() {
     assert(hardRenderRms > softRenderRms * 1.25);
     assert(hardRenderRms < softRenderRms * 12.0);
 
+    // The measured attackTime is the interval from acoustic onset to 90% peak.
+    // currentEnergy() exposes the active envelope level (velocity is 1 here).
+    KeyProfile calibratedAttackKey = softVelocityKey;
+    calibratedAttackKey.onsetDelayMs = 0.0f;
+    calibratedAttackKey.attackTime = 0.025f;
+    Voice calibratedAttackVoice;
+    calibratedAttackVoice.prepare(48000.0f);
+    calibratedAttackVoice.setMechanicalNoiseGain(0.0f);
+    calibratedAttackVoice.setResonanceScale(0.0f);
+    NoteOnEvent calibratedAttackNote;
+    calibratedAttackNote.midiNote = 60;
+    calibratedAttackNote.velocity = 1.0f;
+    calibratedAttackVoice.noteOn(calibratedAttackNote, calibratedAttackKey, {});
+    std::array<float, 1200> calibratedAttackL{}, calibratedAttackR{};
+    calibratedAttackVoice.processBlock(
+        calibratedAttackL.data(), calibratedAttackR.data(),
+        calibratedAttackL.size());
+    assert(std::abs(calibratedAttackVoice.currentEnergy() - 0.9f) < 0.015f);
+
     // The selected Take's onset delay is applied before any sample, envelope,
     // resonator or key-on noise clock advances. Once the delay expires, its
     // output must exactly match the same Take with zero onset delay.
