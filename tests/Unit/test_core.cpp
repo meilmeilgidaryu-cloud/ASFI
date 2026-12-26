@@ -816,6 +816,18 @@ int main() {
     assert(stereoMetrics.stereoWidth > 0.1f);
     assert(std::abs(stereoMetrics.interChannelDelayMs) < 2.5f);
     assert(stereoMetrics.spectralCentroidHz > 0.0f);
+
+    // A single measured SFZ key (without velocity-layer metadata) still has
+    // measured onset and 10%-to-90% attack timing. This provenance is separate
+    // from hasMeasuredVelocityTake.
+    MeasurementEngine singleSampleMeasurement;
+    const KeyProfile measuredStaticSample = singleSampleMeasurement.analyzeNote(
+        stereoLeft.data(), stereoLeft.size(), 48000.0f, 60);
+    assert(measuredStaticSample.hasMeasuredAttackTiming);
+    assert(std::isfinite(measuredStaticSample.onsetDelayMs));
+    assert(measuredStaticSample.onsetDelayMs >= 0.0f);
+    assert(measuredStaticSample.attackTime > 0.0f);
+    assert(!measuredStaticSample.hasMeasuredVelocityTake);
     const auto measured440 = std::min_element(
         stereoMetrics.partials.begin(), stereoMetrics.partials.end(),
         [](const Partial& left, const Partial& right) {
