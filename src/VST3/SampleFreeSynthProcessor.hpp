@@ -10,6 +10,7 @@
 #include "pluginterfaces/vst/ivstmessage.h"
 
 #include <atomic>
+#include <cstdint>
 
 namespace sfs::vst3 {
 
@@ -36,6 +37,11 @@ public:
     Steinberg::tresult PLUGIN_API getState(Steinberg::IBStream* state) SMTG_OVERRIDE;
     Steinberg::tresult PLUGIN_API notify(Steinberg::Vst::IMessage* message) SMTG_OVERRIDE;
 
+    // Count audio-process failures without logging or allocating on the host thread.
+    std::uint64_t processExceptionCount() const noexcept {
+        return processExceptionCount_.load(std::memory_order_relaxed);
+    }
+
 private:
     struct ParameterCursor {
         Steinberg::Vst::IParamValueQueue* queue = nullptr;
@@ -51,11 +57,12 @@ private:
                            const Steinberg::Vst::Event& event) noexcept;
     void renderRange(Steinberg::Vst::ProcessData& data,
                      Steinberg::int32 start,
-                     Steinberg::int32 frames) noexcept;
+                     Steinberg::int32 frames);
 
     PluginProcessor engine_;
     SpscQueue<EditorEvent, 128> editorEventQueue_;
     std::atomic<bool> editorEventOverflowed_{false};
+    std::atomic<std::uint64_t> processExceptionCount_{0};
 };
 
 } // namespace sfs::vst3
