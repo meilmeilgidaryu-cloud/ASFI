@@ -365,12 +365,17 @@ public:
                       0, 0, 0);
         auto discoveryLastReport = std::chrono::steady_clock::now();
         auto filenameParseLastReport = std::chrono::steady_clock::now();
+        size_t scannedFilesystemEntries = 0;
+        size_t discoveredAudioFiles = 0;
+        size_t filenamePathsParsed = 0;
         auto named = KontaktMapper::scanLibrary(
             directory,
             [this, &discoveryLastReport](
                 size_t discovered, size_t scanned, const std::string& path) {
                 if (cancellationRequested())
                     throw std::runtime_error("Measurement cancelled");
+                scannedFilesystemEntries = scanned;
+                discoveredAudioFiles = discovered;
                 const auto now = std::chrono::steady_clock::now();
                 if (scanned != 1 &&
                     now - discoveryLastReport <
@@ -389,6 +394,7 @@ public:
                 size_t completed, size_t total, const std::string& path) {
                 if (cancellationRequested())
                     throw std::runtime_error("Measurement cancelled");
+                filenamePathsParsed = completed;
                 if (!progressDue_(filenameParseLastReport, completed, total))
                     return;
                 emitProgress_(
@@ -397,11 +403,19 @@ public:
                     sampleFileName_(path),
                     completed, total, 0);
             });
-        emitProgress_(0.08f, "Sample filename scan complete",
-                      std::to_string(named.size()) +
-                          " filename-derived sample records found",
-                      named.size(), named.size(), 0);
-        report("Filename scan → " + std::to_string(named.size()));
+        emitProgress_(
+            0.08f, "Sample filename scan complete",
+            std::to_string(scannedFilesystemEntries) +
+                " filesystem entries scanned | " +
+                std::to_string(discoveredAudioFiles) +
+                " supported audio files | " +
+                std::to_string(named.size()) +
+                " recognized instrument / event samples",
+            scannedFilesystemEntries, scannedFilesystemEntries, 0);
+        report("Filename scan → filesystem entries=" +
+            std::to_string(scannedFilesystemEntries) +
+            ", audio files=" + std::to_string(discoveredAudioFiles) +
+            ", recognized samples=" + std::to_string(named.size()));
         if (allSamples.empty()) {
             allSamples = named;
         } else {
