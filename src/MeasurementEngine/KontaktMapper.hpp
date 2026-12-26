@@ -15,6 +15,8 @@
 #include <filesystem>
 #include <unordered_map>
 #include <functional>
+#include <cstdint>
+#include <limits>
 
 namespace sfs {
 
