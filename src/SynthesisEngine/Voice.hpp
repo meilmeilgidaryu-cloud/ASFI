@@ -28,6 +28,11 @@ public:
     void prepare(float sampleRate) {
         sampleRate_ = sampleRate;
         sampleRateCached_ = sampleRate;
+        pcmSample_ = nullptr;
+        pcmCursor_ = 0.0;
+        pcmBaseStep_ = 1.0;
+        pcmStep_ = 1.0;
+        pcmFadeInRemaining_ = 0;
         sampleInterval_ = 1.0f / std::max(sampleRate_, 1.0f);
         pitchBendRatio_ = 1.0f;
         baseFundamentalHz_ = 440.0f;
@@ -53,6 +58,38 @@ public:
         updateEnvelopeCoefficients_();
         masterGain_ = masterGain;
         baseFundamentalHz_ = key.fundamentalHz * centsToRatio(ev.detuneCents);
+
+        // A measured source Take is the authoritative sound, not a hint for
+        // another bank of synthetic resonators. Play its original PCM waveform
+        // directly; the old oscillator/modal/noise stack is used only when no
+        // source recording was attached to this Take.
+        pcmSample_ = key.runtimePcmAudio && key.runtimePcmAudio->valid()
+            ? key.runtimePcmAudio : nullptr;
+        if (pcmSample_) {
+            const double sourceRateRatio =
+                static_cast<double>(pcmSample_->sampleRate) /
+                static_cast<double>(std::max(sampleRate_, 1.0f));
+            const double transposition = std::isfinite(key.samplePitchRatio)
+                ? std::clamp(static_cast<double>(key.samplePitchRatio),
+                             0.25, 4.0) : 1.0;
+            pcmBaseStep_ = sourceRateRatio * transposition *
+                static_cast<double>(centsToRatio(ev.detuneCents));
+            pcmStep_ = pcmBaseStep_ * pitchBendRatio_;
+            pcmCursor_ = 0.0;
+            pcmFadeInRemaining_ = 32;
+            soa_.reset();
+            modal_.reset();
+            waveguide_.reset();
+            mech_.reset();
+            residualBank_.reset();
+            dcBlock_.reset();
+            age_ = 0.0f;
+            gain_ = 1.0f;
+            state_ = VoiceState::Sustain;
+            return;
+        }
+        pcmCursor_ = 0.0;
+        pcmFadeInRemaining_ = 0;
 
         // --- SIMD SoA resonator bank ---
         const size_t n = std::min(key.partials.size(), ResonatorSoA::kMax);
@@ -129,6 +166,11 @@ public:
 
     void forceOff() {
         state_ = VoiceState::Finished;
+        pcmSample_ = nullptr;
+        pcmCursor_ = 0.0;
+        pcmBaseStep_ = 1.0;
+        pcmStep_ = 1.0;
+        pcmFadeInRemaining_ = 0;
         soa_.reset();
         modal_.reset();
         waveguide_.reset();
@@ -157,6 +199,10 @@ public:
         pitchBendRatio_ = centsToRatio(clamp(semitones, -2.0f, 2.0f) * 100.0f);
         if (!isActive()) return;
 
+        if (pcmSample_) {
+            pcmStep_ = pcmBaseStep_ * pitchBendRatio_;
+            return;
+        }
         soa_.setFrequencyRatio(pitchBendRatio_);
         waveguide_.setFrequency(baseFundamentalHz_ * pitchBendRatio_);
     }
@@ -175,9 +221,7 @@ public:
     float currentEnergy() const noexcept { return gain_ * velocity_; }
 
     void process(float& left, float& right) noexcept {
-        const float sample = renderOne_();
-        left = sample * panLeftGain_;
-        right = sample * panRightGain_;
+        renderOneStereo_(left, right);
     }
 
     // The current DSP blocks are stateful IIR/resonator processors, so each
@@ -185,11 +229,8 @@ public:
     // guarantees identical envelope and filter behaviour for scalar and block calls.
     void processBlock(float* left, float* right, size_t nFrames) noexcept {
         if (!left || !right) return;
-        for (size_t frame = 0; frame < nFrames; ++frame) {
-            const float sample = renderOne_();
-            left[frame] = sample * panLeftGain_;
-            right[frame] = sample * panRightGain_;
-        }
+        for (size_t frame = 0; frame < nFrames; ++frame)
+            renderOneStereo_(left[frame], right[frame]);
     }
 
     void setMasterGain(float gain) noexcept {
@@ -234,6 +275,95 @@ private:
         const float release = key_ ? key_->releaseTime : 0.1f;
         attackCoeff_ = sampleInterval_ / std::max(attack, 0.0005f);
         releaseCoeff_ = std::exp(-sampleInterval_ / std::max(release, 0.01f));
+    }
+
+    void renderOneStereo_(float& left, float& right) noexcept {
+        if (pcmSample_) {
+            renderPcmOne_(left, right);
+            return;
+        }
+        const float sample = renderOne_();
+        left = sample * panLeftGain_;
+        right = sample * panRightGain_;
+    }
+
+    static float readPcmChannel_(const PcmAudio& audio, double position,
+                                 size_t channel) noexcept {
+        const size_t frames = audio.frameCount();
+        if (frames < 4 || !std::isfinite(position))
+            return 0.0f;
+        const double bounded = std::clamp(
+            position, 0.0, static_cast<double>(frames - 1));
+        const size_t index = static_cast<size_t>(bounded);
+        const float t = static_cast<float>(bounded - index);
+        const size_t ch = std::min<size_t>(channel, audio.channels - 1);
+        const auto at = [&](int64_t frame) noexcept {
+            const int64_t safeFrame = std::clamp<int64_t>(
+                frame, 0, static_cast<int64_t>(frames - 1));
+            const size_t sampleIndex =
+                static_cast<size_t>(safeFrame) * audio.channels + ch;
+            return static_cast<float>(audio.interleaved[sampleIndex]) /
+                   32768.0f;
+        };
+        const float y0 = at(static_cast<int64_t>(index) - 1);
+        const float y1 = at(static_cast<int64_t>(index));
+        const float y2 = at(static_cast<int64_t>(index) + 1);
+        const float y3 = at(static_cast<int64_t>(index) + 2);
+
+        // Four-point Catmull-Rom interpolation keeps pitch-shifted source
+        // recordings smoother than linear interpolation with little CPU cost.
+        const float a = -0.5f * y0 + 1.5f * y1 - 1.5f * y2 + 0.5f * y3;
+        const float b = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+        const float c = -0.5f * y0 + 0.5f * y2;
+        return ((a * t + b) * t + c) * t + y1;
+    }
+
+    void renderPcmOne_(float& left, float& right) noexcept {
+        left = 0.0f;
+        right = 0.0f;
+        if (!pcmSample_ || !isActive())
+            return;
+
+        const size_t frames = pcmSample_->frameCount();
+        if (frames < 4 || pcmCursor_ >= static_cast<double>(frames - 1)) {
+            forceOff();
+            return;
+        }
+
+        if (state_ == VoiceState::Release) {
+            gain_ *= releaseCoeff_;
+            if (gain_ < 0.00008f) {
+                forceOff();
+                return;
+            }
+        }
+
+        float envelope = gain_ * masterGain_;
+        if (pcmFadeInRemaining_ > 0) {
+            constexpr float fadeLength = 32.0f;
+            envelope *= (fadeLength -
+                static_cast<float>(pcmFadeInRemaining_)) / fadeLength;
+            --pcmFadeInRemaining_;
+        }
+
+        if (pcmSample_->channels == 2) {
+            const float sourceLeft = readPcmChannel_(
+                *pcmSample_, pcmCursor_, 0);
+            const float sourceRight = readPcmChannel_(
+                *pcmSample_, pcmCursor_, 1);
+            const float mid = 0.5f * (sourceLeft + sourceRight);
+            const float side = 0.5f * (sourceLeft - sourceRight) *
+                               stereoWidth_;
+            left = (mid + side) * envelope;
+            right = (mid - side) * envelope;
+        } else {
+            const float mono = readPcmChannel_(
+                *pcmSample_, pcmCursor_, 0) * envelope;
+            left = mono * panLeftGain_;
+            right = mono * panRightGain_;
+        }
+
+        pcmCursor_ += pcmStep_;
     }
 
     float renderOne_() noexcept {
@@ -294,6 +424,11 @@ private:
     bool useParallelResidual_ = true;
     DCBlocker dcBlock_;
     const KeyProfile* key_ = nullptr;
+    const PcmAudio* pcmSample_ = nullptr;
+    double pcmCursor_ = 0.0;
+    double pcmBaseStep_ = 1.0;
+    double pcmStep_ = 1.0;
+    uint32_t pcmFadeInRemaining_ = 0;
 
     float sampleRate_ = 48000.0f;
     float sampleRateCached_ = 48000.0f;
