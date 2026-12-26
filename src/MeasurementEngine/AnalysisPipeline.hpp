@@ -326,8 +326,32 @@ public:
         for (const auto& t : tracked)
             rawPeaks.emplace_back(t.frequency, t.amplitude);
 
-        // 5. Refine partials
-        auto refined = PartialRefiner::refine(rawPeaks, expectedF0, sampleRate, 40);
+        // Estimate a coarse source fundamental from the complete harmonic
+        // peak set before applying the per-partial deviation gate. A sample
+        // can legitimately be more than 50 cents away from its SFZ key center;
+        // using the MIDI key center here used to discard its fundamental and
+        // low harmonics before the robust inharmonicity fit could correct them.
+        // The coarse estimate is accepted only with multiple supporting peaks,
+        // adequate robust-fit confidence, a physically bounded piano B, and a
+        // bounded tuning range. Otherwise keep the declared MIDI reference.
+        const auto coarsePitch = InharmonicityEstimator::estimate(
+            rawPeaks, expectedF0);
+        float partialReferenceF0 = expectedF0;
+        if (coarsePitch.numPartialsUsed >= 3 &&
+            coarsePitch.confidence >= 0.45f &&
+            std::isfinite(coarsePitch.f0) &&
+            coarsePitch.f0 >= expectedF0 * 0.90f &&
+            coarsePitch.f0 <= expectedF0 * 1.10f &&
+            std::isfinite(coarsePitch.B) &&
+            coarsePitch.B >= 0.0f && coarsePitch.B <= 0.02f) {
+            partialReferenceF0 = coarsePitch.f0;
+        }
+
+        // 5. Refine partials against the measured source pitch rather than
+        // rejecting valid low harmonics merely because the SFZ key-center
+        // annotation is not equal to the sample's physical tuning.
+        auto refined = PartialRefiner::refine(
+            rawPeaks, partialReferenceF0, sampleRate, 40);
         PartialRefiner::refineFrequenciesFromWaveform(
             refined, samples, numSamples, sampleRate,
             result.onsetDelayMs, result.attackTime);
@@ -399,7 +423,7 @@ public:
             // high integer harmonic and pull the joint fit toward B=0.
             // Fit the low string modes separately first; they provide a
             // cleaner tuning anchor before high partials/body modes are used.
-            const float expectedRatio = partial.frequency / expectedF0;
+            const float expectedRatio = partial.frequency / partialReferenceF0;
             if (std::isfinite(expectedRatio) &&
                 expectedRatio >= 0.70f && expectedRatio <= 5.5f)
                 lowerStringPeaks.emplace_back(
@@ -407,9 +431,9 @@ public:
         }
 
         auto inh = InharmonicityEstimator::estimate(
-            peaksForInh, expectedF0);
+            peaksForInh, partialReferenceF0);
         const auto lowerStringFit = InharmonicityEstimator::estimate(
-            lowerStringPeaks, expectedF0);
+            lowerStringPeaks, partialReferenceF0);
         if (lowerStringFit.numPartialsUsed >= 3 &&
             lowerStringFit.confidence >= 0.45f &&
             std::isfinite(lowerStringFit.B) &&
