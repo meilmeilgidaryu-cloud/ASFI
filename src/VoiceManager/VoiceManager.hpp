@@ -208,8 +208,10 @@ public:
         const InstrumentProfile& profile,
         const std::vector<size_t>& candidateIndices,
         SampleEventType requestedType,
-        int midiVelocity,
+        int midiNote, int midiVelocity,
         uint32_t roundRobinCursor = 0) noexcept {
+        if (midiNote < kMidiNoteMin || midiNote > kMidiNoteMax)
+            return nullptr;
         struct Score {
             int mappingRank = 0;
             int velocityRangeDistance = 0;
@@ -221,8 +223,8 @@ public:
             const bool matchingType = event.eventType == requestedType ||
                 (requestedType == SampleEventType::KeyRelease &&
                  event.eventType == SampleEventType::NoteRelease);
-            if (!matchingType || !event.hasAudioFeatures ||
-                !event.audioFeatures.measured ||
+            if (!matchingType || event.midiNote != midiNote ||
+                !event.hasAudioFeatures || !event.audioFeatures.measured ||
                 !std::isfinite(event.audioFeatures.rmsLevel) ||
                 event.audioFeatures.rmsLevel <= 1.0e-8f)
                 return false;
@@ -646,7 +648,8 @@ private:
             ? hammerEventTakeIndices_[keyIndex]
             : keyReleaseEventTakeIndices_[keyIndex];
         const auto* take = selectMeasuredEventTakeFromIndices(
-            *profile_, candidates, eventType, midiVelocity, roundRobinCursor);
+            *profile_, candidates, eventType, midiNote, midiVelocity,
+            roundRobinCursor);
         return take
             ? makeNoiseStatisticsFromEvent(
                   take->audioFeatures, categoryFallback)
