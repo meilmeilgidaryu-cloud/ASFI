@@ -285,11 +285,11 @@ private:
             return;
 
         auto& scratch = *rebuildScratch_;
-        scratch.scratch.nextFrequencies.fill(0.0f);
-        scratch.scratch.nextDecayRates.fill(kFallbackDecayRate);
-        scratch.scratch.nextMidiNotes.fill(-1);
-        scratch.scratch.nextStringIndices.fill(0);
-        scratch.scratch.nextStringGains.fill(1.0f);
+        scratch.nextFrequencies.fill(0.0f);
+        scratch.nextDecayRates.fill(kFallbackDecayRate);
+        scratch.nextMidiNotes.fill(-1);
+        scratch.nextStringIndices.fill(0);
+        scratch.nextStringGains.fill(1.0f);
         scratch.reused.fill(false);
         size_t nextCount = 0;
         for (size_t source = 0;
