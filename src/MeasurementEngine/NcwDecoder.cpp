@@ -63,7 +63,8 @@ bool decodeNcwChannelBlock(std::ifstream& input,
                            NcwChannelBlock& output,
                            std::string& error) {
     std::array<uint8_t, kNcwBlockHeaderBytes> headerBytes{};
-    const auto headerPosition = input.tellg();
+    const std::streamoff headerPosition =
+        static_cast<std::streamoff>(input.tellg());
     if (headerPosition < 0 ||
         static_cast<uint64_t>(headerPosition) + headerBytes.size() > groupEnd) {
         error = "NCW channel block header exceeds its block boundary";
@@ -109,14 +110,21 @@ bool decodeNcwChannelBlock(std::ifstream& input,
 
     const size_t payloadBytes =
         (kNcwBlockFrames * static_cast<size_t>(width)) / 8u;
-    const auto payloadPosition = input.tellg();
+    const std::streamoff payloadPosition =
+        static_cast<std::streamoff>(input.tellg());
     if (payloadPosition < 0 ||
         static_cast<uint64_t>(payloadPosition) + payloadBytes > groupEnd) {
         error = "NCW channel block payload exceeds its block boundary";
         return false;
     }
 
-    std::vector<uint8_t> payload(payloadBytes);
+    std::vector<uint8_t> payload;
+    try {
+        payload.resize(payloadBytes);
+    } catch (const std::bad_alloc&) {
+        error = "Not enough memory for an NCW channel block";
+        return false;
+    }
     input.read(reinterpret_cast<char*>(payload.data()),
                static_cast<std::streamsize>(payload.size()));
     if (!input) {
@@ -424,7 +432,8 @@ WavData loadNcwAudio(const std::string& path) {
             return audio;
         }
 
-        const auto groupPosition = input.tellg();
+        const std::streamoff groupPosition =
+            static_cast<std::streamoff>(input.tellg());
         if (groupPosition < 0 ||
             static_cast<uint64_t>(groupPosition) != groupEnd) {
             audio.error = "NCW block contains unexpected trailing or unconsumed bytes";
