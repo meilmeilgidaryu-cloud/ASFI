@@ -96,12 +96,13 @@ public:
         const float force = key.hasMeasuredVelocityTake
             ? 1.0f
             : clamp(std::pow(velocity_, velocityCurve), 0.0f, 1.0f);
-        // A piano's two or three strings are separate oscillators when
-        // the source measurement resolves their individual tuning. Older or
-        // unresolved profiles remain a single measured composite string bank;
-        // we never duplicate those spectra just because the key is physically
-        // multi-string. The procedural fallback already has deterministic
-        // non-zero stringDetuneCents and therefore uses the same unison path.
+        // The stored partial phase/amplitude belongs to the mixed string
+        // signal, not to any one physical string. Keep it as one composite
+        // resonator even when tuning offsets are measured; duplicating the
+        // same phasor across detuned lanes invents phase relationships and
+        // produces artificial chorus. Per-string lanes require independent
+        // complex amplitude/phase measurements, which this profile does not
+        // yet retain.
         std::array<float, StringExcitationModel::kMaximumStrings>
             centeredStringDetunes{};
         const size_t renderStringCount =

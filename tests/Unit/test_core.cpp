@@ -1758,8 +1758,10 @@ int main() {
                             cents[stringIndex]) < 0.65f);
     }
 
-    // The renderer expands only measured or explicitly supplied string
-    // offsets. An unresolved multi-string key stays a single composite bank.
+    // The analysis may estimate the split tuning of multiple piano strings,
+    // but the retained Partial is still one aggregate complex phasor. Do not
+    // fan it out into independently detuned oscillators until per-string
+    // amplitude and phase have also been measured.
     {
         KeyProfile unresolvedKey;
         unresolvedKey.numStrings = 3;
@@ -1772,12 +1774,13 @@ int main() {
         measuredUnisonKey.numStrings = 3;
         measuredUnisonKey.stringDetuneCents = {-2.4f, 0.0f, 2.4f};
         assert(StringExcitationModel::resolveDetunings(
-                   measuredUnisonKey, detunes) == 3);
-        const float detuneMean =
-            (detunes[0] + detunes[1] + detunes[2]) / 3.0f;
-        assert(std::abs(detuneMean) < 1.0e-6f);
-        assert(std::abs(detunes[0] + 2.4f) < 1.0e-6f);
-        assert(std::abs(detunes[2] - 2.4f) < 1.0e-6f);
+                   measuredUnisonKey, detunes) == 1);
+        assert(detunes[0] == 0.0f && detunes[1] == 0.0f && detunes[2] == 0.0f);
+        // Measurement metadata is preserved; only unsupported synthetic
+        // per-string phase relationships are withheld from the renderer.
+        assert(measuredUnisonKey.numStrings == 3);
+        assert(std::abs(measuredUnisonKey.stringDetuneCents[0] + 2.4f) < 1.0e-6f);
+        assert(std::abs(measuredUnisonKey.stringDetuneCents[2] - 2.4f) < 1.0e-6f);
 
         KeyProfile bassUnisonKey;
         bassUnisonKey.numStrings = 1;
@@ -1792,16 +1795,23 @@ int main() {
             std::numeric_limits<float>::quiet_NaN(), 100.0f, -100.0f
         };
         assert(StringExcitationModel::resolveDetunings(
-                   malformedUnisonKey, detunes) == 3);
-        for (float cents : detunes) {
-            assert(std::isfinite(cents));
-            assert(std::abs(cents) <= 12.0f);
-        }
+                   malformedUnisonKey, detunes) == 1);
+        assert(detunes[0] == 0.0f && detunes[1] == 0.0f && detunes[2] == 0.0f);
         assert(ResonatorSoA::kMax == kMaxPartialsPerVoice * 3);
         assert(StringExcitationModel::frequencyWithDetuning(440.0f, -1.0f) <
                440.0f);
         assert(StringExcitationModel::frequencyWithDetuning(440.0f, 1.0f) >
                440.0f);
+    }
+
+    // The acoustic profile is the pitch authority by default. A uniform
+    // positive tuning offset is an intentional user control, not a piano
+    // factory default.
+    {
+        VoiceManager tuningDefaults;
+        assert(std::abs(tuningDefaults.detuneCents()) < 1.0e-7f);
+        MainComponent guiTuningDefaults;
+        assert(std::abs(guiTuningDefaults.getParameter("detune")) < 1.0e-7f);
     }
 
     // A stiff piano string's 20th partial can sit close to the 30th integer

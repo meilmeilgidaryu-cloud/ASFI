@@ -1409,7 +1409,8 @@ private:
     float decayTimeScale_ = 1.0f;
     float releaseScale_ = 1.0f;
     float inharmonicityScale_ = 1.0f;
-    float detuneCents_ = 3.0f;
+    // Leave measured tuning authoritative; no global sharp offset by default.
+    float detuneCents_ = 0.0f;
     float resonanceScale_ = 1.0f;
     float hammerNoiseGain_ = 1.0f;
     float mechanicalNoiseGain_ = 1.0f;
