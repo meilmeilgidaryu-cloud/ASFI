@@ -212,6 +212,28 @@ static void runSelectiveSympatheticCouplingTests() {
         (void)bank.process();
     assert(bank.energyForMidiNote(81) < octaveEnergy * 0.01f);
     assert(bank.energyForMidiNote(83) == 0.0f);
+
+    // Updating the profile's measured tuning for an existing key must retune
+    // its pole while retaining the current resonator state.
+    SympatheticResonance retunedBank;
+    retunedBank.prepare(48000.0f);
+    retunedBank.setPedalAmount(1.0f);
+    const std::vector<float> originalPitch{440.0f};
+    const std::vector<float> changedPitch{445.0f};
+    const std::vector<float> measuredDecay{8.0f};
+    const std::vector<int> measuredMidi{69};
+    retunedBank.updateOpenStrings(
+        originalPitch, measuredDecay, measuredMidi, 1.0f);
+    retunedBank.inject(1.0f);
+    for (size_t frame = 0; frame < 128; ++frame)
+        (void)retunedBank.process();
+    const float energyBeforeRetune = retunedBank.energyForMidiNote(69);
+    retunedBank.updateOpenStrings(
+        changedPitch, measuredDecay, measuredMidi, 1.0f);
+    assert(std::abs(retunedBank.frequencyForMidiNote(69) - 445.0f) <
+           1.0e-5f);
+    assert(std::abs(retunedBank.energyForMidiNote(69) - energyBeforeRetune) <
+           std::max(1.0e-8f, energyBeforeRetune * 1.0e-6f));
 }
 
 int main() {
