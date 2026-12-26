@@ -35,6 +35,18 @@ struct AudioDeviceInfo {
     std::vector<int> supportedSharedSampleRates;
     std::vector<int> supportedExclusiveSampleRates;
     std::vector<int> supportedBufferSizes;
+
+    const std::vector<int>& sampleRatesForMode(
+        bool exclusiveMode) const noexcept {
+        return exclusiveMode
+            ? supportedExclusiveSampleRates
+            : supportedSharedSampleRates;
+    }
+
+    bool supportsSampleRate(int rate, bool exclusiveMode) const noexcept {
+        const auto& rates = sampleRatesForMode(exclusiveMode);
+        return std::find(rates.begin(), rates.end(), rate) != rates.end();
+    }
 };
 
 struct AudioSettings {
