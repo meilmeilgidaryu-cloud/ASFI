@@ -24,14 +24,19 @@ public:
         if (!scratchResonators_)
             scratchResonators_ =
                 std::make_unique<ComplexResonator[]>(kMaxSympathetic);
+        if (!openStrings_)
+            openStrings_ = std::make_unique<OpenStringState>();
+        if (!rebuildScratch_)
+            rebuildScratch_ = std::make_unique<RebuildScratch>();
         for (size_t i = 0; i < kMaxSympathetic; ++i)
             resonators_[i].reset();
-        frequencies_.fill(0.0f);
-        decayRates_.fill(kFallbackDecayRate);
-        midiNotes_.fill(-1);
-        stringIndices_.fill(0);
-        stringGains_.fill(1.0f);
-        isRinging_.fill(false);
+        openStrings_->frequencies.fill(0.0f);
+        openStrings_->decayRates.fill(kFallbackDecayRate);
+        openStrings_->midiNotes.fill(-1);
+        openStrings_->stringIndices.fill(0);
+        openStrings_->stringGains.fill(1.0f);
+        openStrings_->ringingIndices.fill(0);
+        openStrings_->isRinging.fill(false);
         ringingCount_ = 0;
         active_ = 0;
     }
@@ -116,10 +121,10 @@ public:
         constexpr float kMatchToleranceRatio = 0.00463f; // approximately 8 cents
         const float excitationScale = sourceEnergy * pedal_ * 0.02f;
         for (size_t target = 0; target < active_; ++target) {
-            if (midiNotes_[target] == sourceMidiNote)
+            if (openStrings_->midiNotes[target] == sourceMidiNote)
                 continue; // the played unison is rendered by its own voice
 
-            const float targetHz = frequencies_[target];
+            const float targetHz = openStrings_->frequencies[target];
             const float toleranceHz =
                 std::max(0.25f, targetHz * kMatchToleranceRatio);
             float bestErrorHz = toleranceHz + 1.0f;
@@ -189,15 +194,15 @@ public:
     float energyForMidiNote(int midiNote) const noexcept {
         float energy = 0.0f;
         for (size_t i = 0; i < active_; ++i)
-            if (midiNotes_[i] == midiNote)
+            if (openStrings_->midiNotes[i] == midiNote)
                 energy += resonators_[i].energy();
         return energy;
     }
 
     float energyForMidiNoteString(int midiNote, int stringIndex) const noexcept {
         for (size_t i = 0; i < active_; ++i)
-            if (midiNotes_[i] == midiNote &&
-                stringIndices_[i] == stringIndex)
+            if (openStrings_->midiNotes[i] == midiNote &&
+                openStrings_->stringIndices[i] == stringIndex)
                 return resonators_[i].energy();
         return 0.0f;
     }
@@ -209,9 +214,9 @@ public:
     float frequencyForMidiNoteString(int midiNote,
                                      int stringIndex) const noexcept {
         for (size_t i = 0; i < active_; ++i)
-            if (midiNotes_[i] == midiNote &&
-                stringIndices_[i] == stringIndex)
-                return frequencies_[i];
+            if (openStrings_->midiNotes[i] == midiNote &&
+                openStrings_->stringIndices[i] == stringIndex)
+                return openStrings_->frequencies[i];
         return 0.0f;
     }
 
@@ -226,12 +231,12 @@ public:
         float sum = 0.0f;
         size_t cursor = 0;
         while (cursor < ringingCount_) {
-            const size_t index = ringingIndices_[cursor];
+            const size_t index = openStrings_->ringingIndices[cursor];
             sum += resonators_[index].process();
             if (resonators_[index].energy() < kSilenceEnergyThreshold) {
                 resonators_[index].reset();
-                isRinging_[index] = false;
-                ringingIndices_[cursor] = ringingIndices_[--ringingCount_];
+                openStrings_->isRinging[index] = false;
+                openStrings_->ringingIndices[cursor] = openStrings_->ringingIndices[--ringingCount_];
             } else {
                 ++cursor;
             }
@@ -244,7 +249,7 @@ public:
             return;
         for (size_t i = 0; i < active_; ++i)
             resonators_[i].reset();
-        isRinging_.fill(false);
+        openStrings_->isRinging.fill(false);
         ringingCount_ = 0;
     }
 
@@ -253,11 +258,11 @@ private:
     static constexpr float kSilenceEnergyThreshold = 1.0e-18f;
 
     void markRinging_(size_t index) noexcept {
-        if (index >= active_ || isRinging_[index] ||
+        if (index >= active_ || openStrings_->isRinging[index] ||
             ringingCount_ >= kMaxSympathetic)
             return;
-        isRinging_[index] = true;
-        ringingIndices_[ringingCount_++] = index;
+        openStrings_->isRinging[index] = true;
+        openStrings_->ringingIndices[ringingCount_++] = index;
     }
 
     static float sanitizeDecayRate_(float value) noexcept {
@@ -275,14 +280,17 @@ private:
         const std::vector<int>* stringIndices,
         const std::vector<float>* stringGains,
         float gain) {
-        std::array<float, kMaxSympathetic> nextFrequencies{};
-        std::array<float, kMaxSympathetic> nextDecayRates{};
-        std::array<int, kMaxSympathetic> nextMidiNotes{};
-        std::array<int, kMaxSympathetic> nextStringIndices{};
-        std::array<float, kMaxSympathetic> nextStringGains{};
-        nextMidiNotes.fill(-1);
-        nextStringIndices.fill(0);
-        nextStringGains.fill(1.0f);
+        if (!resonators_ || !scratchResonators_ ||
+            !openStrings_ || !rebuildScratch_)
+            return;
+
+        auto& scratch = *rebuildScratch_;
+        scratch.scratch.nextFrequencies.fill(0.0f);
+        scratch.scratch.nextDecayRates.fill(kFallbackDecayRate);
+        scratch.scratch.nextMidiNotes.fill(-1);
+        scratch.scratch.nextStringIndices.fill(0);
+        scratch.scratch.nextStringGains.fill(1.0f);
+        scratch.reused.fill(false);
         size_t nextCount = 0;
         for (size_t source = 0;
              source < frequenciesHz.size() && nextCount < kMaxSympathetic;
@@ -294,15 +302,15 @@ private:
             const float measuredDecay =
                 decayRatesPerSecond && source < decayRatesPerSecond->size()
                     ? (*decayRatesPerSecond)[source] : kFallbackDecayRate;
-            nextFrequencies[nextCount] = frequency;
-            nextDecayRates[nextCount] = sanitizeDecayRate_(measuredDecay);
+            scratch.nextFrequencies[nextCount] = frequency;
+            scratch.nextDecayRates[nextCount] = sanitizeDecayRate_(measuredDecay);
             if (midiNotes && source < midiNotes->size())
-                nextMidiNotes[nextCount] = (*midiNotes)[source];
+                scratch.nextMidiNotes[nextCount] = (*midiNotes)[source];
             if (stringIndices && source < stringIndices->size())
-                nextStringIndices[nextCount] = (*stringIndices)[source];
+                scratch.nextStringIndices[nextCount] = (*stringIndices)[source];
             if (stringGains && source < stringGains->size()) {
                 const float weight = (*stringGains)[source];
-                nextStringGains[nextCount] =
+                scratch.nextStringGains[nextCount] =
                     std::isfinite(weight) ? std::clamp(weight, 0.0f, 1.0f)
                                           : 0.0f;
             }
@@ -318,11 +326,11 @@ private:
             bool sameLayout = true;
             for (size_t i = 0; i < nextCount; ++i) {
                 const float tolerance =
-                    std::max(0.01f, nextFrequencies[i] * 1.0e-5f);
-                if (std::abs(frequencies_[i] - nextFrequencies[i]) >
+                    std::max(0.01f, scratch.nextFrequencies[i] * 1.0e-5f);
+                if (std::abs(openStrings_->frequencies[i] - scratch.nextFrequencies[i]) >
                         tolerance ||
-                    midiNotes_[i] != nextMidiNotes[i] ||
-                    stringIndices_[i] != nextStringIndices[i]) {
+                    openStrings_->midiNotes[i] != scratch.nextMidiNotes[i] ||
+                    openStrings_->stringIndices[i] != scratch.nextStringIndices[i]) {
                     sameLayout = false;
                     break;
                 }
@@ -330,11 +338,11 @@ private:
             if (sameLayout) {
                 for (size_t i = 0; i < nextCount; ++i) {
                     resonators_[i].setGain(
-                        safeGain * 0.08f * nextStringGains[i]);
-                    stringGains_[i] = nextStringGains[i];
-                    if (std::abs(decayRates_[i] - nextDecayRates[i]) > 1.0e-4f) {
-                        resonators_[i].setDecayRate(nextDecayRates[i]);
-                        decayRates_[i] = nextDecayRates[i];
+                        safeGain * 0.08f * scratch.nextStringGains[i]);
+                    openStrings_->stringGains[i] = scratch.nextStringGains[i];
+                    if (std::abs(openStrings_->decayRates[i] - scratch.nextDecayRates[i]) > 1.0e-4f) {
+                        resonators_[i].setDecayRate(scratch.nextDecayRates[i]);
+                        openStrings_->decayRates[i] = scratch.nextDecayRates[i];
                     }
                 }
                 return;
@@ -352,31 +360,31 @@ private:
             return;
         for (size_t old = 0; old < active_; ++old)
             scratchResonators_[old] = resonators_[old];
-        const auto previousFrequencies = frequencies_;
-        const auto previousDecayRates = decayRates_;
-        const auto previousMidiNotes = midiNotes_;
-        const auto previousStringIndices = stringIndices_;
+        scratch.previousFrequencies = openStrings_->frequencies;
+        scratch.previousDecayRates = openStrings_->decayRates;
+        scratch.previousMidiNotes = openStrings_->midiNotes;
+        scratch.previousStringIndices = openStrings_->stringIndices;
+        scratch.reused.fill(false);
         const size_t previousCount = active_;
-        std::array<bool, kMaxSympathetic> reused{};
 
         for (size_t i = 0; i < nextCount; ++i) {
-            const float frequency = nextFrequencies[i];
+            const float frequency = scratch.nextFrequencies[i];
             size_t matchedOld = previousCount;
             for (size_t old = 0; old < previousCount; ++old) {
-                if (reused[old])
+                if (scratch.reused[old])
                     continue;
-                const float oldFrequency = previousFrequencies[old];
+                const float oldFrequency = scratch.previousFrequencies[old];
                 const float tolerance = std::max(0.01f, frequency * 1.0e-5f);
-                const bool sameStringIdentity = nextMidiNotes[i] >= 0 &&
-                    previousMidiNotes[old] >= 0 &&
-                    nextMidiNotes[i] == previousMidiNotes[old] &&
-                    nextStringIndices[i] == previousStringIndices[old];
+                const bool sameStringIdentity = scratch.nextMidiNotes[i] >= 0 &&
+                    scratch.previousMidiNotes[old] >= 0 &&
+                    scratch.nextMidiNotes[i] == scratch.previousMidiNotes[old] &&
+                    scratch.nextStringIndices[i] == scratch.previousStringIndices[old];
                 const bool legacyFrequencyMatch =
-                    (nextMidiNotes[i] < 0 || previousMidiNotes[old] < 0) &&
+                    (scratch.nextMidiNotes[i] < 0 || scratch.previousMidiNotes[old] < 0) &&
                     std::abs(oldFrequency - frequency) <= tolerance;
                 if (sameStringIdentity || legacyFrequencyMatch) {
                     resonators_[i] = scratchResonators_[old];
-                    reused[old] = true;
+                    scratch.reused[old] = true;
                     matchedOld = old;
                     break;
                 }
@@ -384,32 +392,32 @@ private:
 
             if (matchedOld == previousCount) {
                 resonators_[i].setup(
-                    frequency, nextDecayRates[i], sampleRate_);
+                    frequency, scratch.nextDecayRates[i], sampleRate_);
             } else {
                 const float previousFrequency =
-                    previousFrequencies[matchedOld];
+                    scratch.previousFrequencies[matchedOld];
                 const float frequencyTolerance =
                     std::max(0.01f, frequency * 1.0e-5f);
                 if (std::abs(previousFrequency - frequency) >
                     frequencyTolerance)
                     resonators_[i].setFrequency(frequency);
-                if (std::abs(previousDecayRates[matchedOld] -
-                             nextDecayRates[i]) > 1.0e-4f) {
+                if (std::abs(scratch.previousDecayRates[matchedOld] -
+                             scratch.nextDecayRates[i]) > 1.0e-4f) {
                     // Preserve the phase/state while applying newly measured
                     // tuning and damping from the matching key profile.
-                    resonators_[i].setDecayRate(nextDecayRates[i]);
+                    resonators_[i].setDecayRate(scratch.nextDecayRates[i]);
                 }
             }
             resonators_[i].setGain(
-                safeGain * 0.08f * nextStringGains[i]);
-            frequencies_[i] = frequency;
-            decayRates_[i] = nextDecayRates[i];
-            midiNotes_[i] = nextMidiNotes[i];
-            stringIndices_[i] = nextStringIndices[i];
-            stringGains_[i] = nextStringGains[i];
+                safeGain * 0.08f * scratch.nextStringGains[i]);
+            openStrings_->frequencies[i] = frequency;
+            openStrings_->decayRates[i] = scratch.nextDecayRates[i];
+            openStrings_->midiNotes[i] = scratch.nextMidiNotes[i];
+            openStrings_->stringIndices[i] = scratch.nextStringIndices[i];
+            openStrings_->stringGains[i] = scratch.nextStringGains[i];
         }
         active_ = nextCount;
-        isRinging_.fill(false);
+        openStrings_->isRinging.fill(false);
         ringingCount_ = 0;
         for (size_t i = 0; i < active_; ++i) {
             if (resonators_[i].energy() >= kSilenceEnergyThreshold)
@@ -420,15 +428,33 @@ private:
     // Allocate the full piano unison-string banks in prepare(), not inline
     // in VoiceManager/MainComponent objects. All audio-path access remains
     // allocation-free after preparation.
+    struct OpenStringState {
+        std::array<float, kMaxSympathetic> frequencies{};
+        std::array<float, kMaxSympathetic> decayRates{};
+        std::array<int, kMaxSympathetic> midiNotes{};
+        std::array<int, kMaxSympathetic> stringIndices{};
+        std::array<float, kMaxSympathetic> stringGains{};
+        std::array<size_t, kMaxSympathetic> ringingIndices{};
+        std::array<bool, kMaxSympathetic> isRinging{};
+    };
+
+    struct RebuildScratch {
+        std::array<float, kMaxSympathetic> nextFrequencies{};
+        std::array<float, kMaxSympathetic> nextDecayRates{};
+        std::array<int, kMaxSympathetic> nextMidiNotes{};
+        std::array<int, kMaxSympathetic> nextStringIndices{};
+        std::array<float, kMaxSympathetic> nextStringGains{};
+        std::array<float, kMaxSympathetic> previousFrequencies{};
+        std::array<float, kMaxSympathetic> previousDecayRates{};
+        std::array<int, kMaxSympathetic> previousMidiNotes{};
+        std::array<int, kMaxSympathetic> previousStringIndices{};
+        std::array<bool, kMaxSympathetic> reused{};
+    };
+
     std::unique_ptr<ComplexResonator[]> resonators_;
     std::unique_ptr<ComplexResonator[]> scratchResonators_;
-    std::array<float, kMaxSympathetic> frequencies_{};
-    std::array<float, kMaxSympathetic> decayRates_{};
-    std::array<int, kMaxSympathetic> midiNotes_{};
-    std::array<int, kMaxSympathetic> stringIndices_{};
-    std::array<float, kMaxSympathetic> stringGains_{};
-    std::array<size_t, kMaxSympathetic> ringingIndices_{};
-    std::array<bool, kMaxSympathetic> isRinging_{};
+    std::unique_ptr<OpenStringState> openStrings_;
+    std::unique_ptr<RebuildScratch> rebuildScratch_;
     size_t active_ = 0;
     size_t ringingCount_ = 0;
     float pedal_ = 0.0f;
