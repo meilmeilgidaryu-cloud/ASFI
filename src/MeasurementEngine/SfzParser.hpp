@@ -576,6 +576,16 @@ public:
         std::vector<std::string> files;
         std::error_code error;
         const auto root = std::filesystem::u8path(directory);
+        // Avoid constructing a recursive iterator for a known-empty folder.
+        // Besides saving work, this keeps empty-library diagnostics isolated
+        // from unrelated parent-directory traversal on Windows.
+        std::filesystem::directory_iterator direct(
+            root, std::filesystem::directory_options::skip_permission_denied,
+            error);
+        const std::filesystem::directory_iterator directEnd;
+        if (error || direct == directEnd)
+            return files;
+
         std::filesystem::recursive_directory_iterator it(
             root, std::filesystem::directory_options::skip_permission_denied,
             error);
