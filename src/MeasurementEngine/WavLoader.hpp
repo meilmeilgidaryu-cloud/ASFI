@@ -8,7 +8,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <chrono>
 #include <filesystem>
+#include <functional>
 #include <fstream>
 #include <limits>
 #include <string>
@@ -525,7 +527,8 @@ public:
     }
 
     static std::vector<std::string> findAudioFiles(
-        const std::string& directory) {
+        const std::string& directory,
+        const std::function<void(size_t, const std::string&)>& progress = {}) {
         std::vector<std::string> files;
         std::error_code error;
         const auto root = std::filesystem::u8path(directory);
@@ -533,6 +536,8 @@ public:
             root, std::filesystem::directory_options::skip_permission_denied,
             error);
         const std::filesystem::recursive_directory_iterator end;
+        size_t lastReportedCount = 0;
+        auto lastProgressAt = std::chrono::steady_clock::now();
 
         while (!error && it != end) {
             std::error_code entryError;
@@ -555,6 +560,13 @@ public:
                     files.emplace_back(
                         reinterpret_cast<const char*>(path8.data()),
                         path8.size());
+                    const auto now = std::chrono::steady_clock::now();
+                    if (progress && (files.size() == 1 ||
+                        now - lastProgressAt >= std::chrono::milliseconds(250))) {
+                        progress(files.size(), files.back());
+                        lastProgressAt = now;
+                        lastReportedCount = files.size();
+                    }
                 }
             }
 
@@ -564,6 +576,8 @@ public:
         }
 
         std::sort(files.begin(), files.end());
+        if (progress && files.size() != lastReportedCount && !files.empty())
+            progress(files.size(), files.back());
         return files;
     }
 
