@@ -12,11 +12,14 @@ class DecayFitter {
 public:
     static MultiStageDecay fit(const std::vector<float>& ampEnvelope,
                                float sampleRate,
-                               int maxStages = 3) {
+                               int maxStages = 3,
+                               float timeOffsetSeconds = 0.0f) {
         MultiStageDecay model;
         model.numStages = 1;
+        const float timeOffset = std::isfinite(timeOffsetSeconds)
+            ? std::clamp(timeOffsetSeconds, 0.0f, 3.0f) : 0.0f;
         if (ampEnvelope.size() < 16) {
-            model.stages[0] = {0.0f, 2.0f};
+            model.stages[0] = {timeOffset, 2.0f};
             return model;
         }
 
@@ -29,21 +32,21 @@ public:
             N, static_cast<size_t>(sampleRate * 0.15f));
         const float rate1 = estimateRate(
             ampEnvelope, 0, earlyEnd, sampleRate);
-        model.stages[0] = {0.0f, std::max(rate1, 0.5f)};
+        model.stages[0] = {timeOffset, std::max(rate1, 0.5f)};
 
         if (stageCount >= 2) {
             const size_t midEnd = std::min(
                 N, static_cast<size_t>(sampleRate * 1.0f));
             const float rate2 = estimateRate(
                 ampEnvelope, earlyEnd, midEnd, sampleRate);
-            model.stages[1] = {0.12f, std::max(rate2, 0.3f)};
+            model.stages[1] = {timeOffset + 0.12f, std::max(rate2, 0.3f)};
         }
         if (stageCount >= 3) {
             const size_t midEnd = std::min(
                 N, static_cast<size_t>(sampleRate * 1.0f));
             const float rate3 = estimateRate(
                 ampEnvelope, midEnd, N, sampleRate);
-            model.stages[2] = {0.8f, std::max(rate3, 0.1f)};
+            model.stages[2] = {timeOffset + 0.8f, std::max(rate3, 0.1f)};
         }
         model.numStages = stageCount;
 
