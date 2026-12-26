@@ -372,7 +372,7 @@ public:
                 if (cancellationRequested())
                     throw std::runtime_error("Measurement cancelled");
                 const auto now = std::chrono::steady_clock::now();
-                if (discovered != 1 &&
+                if (scanned != 1 &&
                     now - discoveryLastReport <
                         std::chrono::milliseconds(250))
                     return;
