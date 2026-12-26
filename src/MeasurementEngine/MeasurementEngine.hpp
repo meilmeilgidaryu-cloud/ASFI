@@ -280,6 +280,13 @@ public:
                       "Initializing sample-library scan", 0, 0, 0);
 
         std::vector<KontaktSampleRef> allSamples;
+        if (!selectedSfzFile.empty() &&
+            !std::filesystem::is_regular_file(
+                std::filesystem::u8path(selectedSfzFile))) {
+            throw std::runtime_error(
+                "The selected SFZ instrument definition does not exist: " +
+                selectedSfzFile);
+        }
         emitProgress_(0.01f, "Discovering SFZ mappings",
                       "Searching for SFZ definition files", 0, 0, 0);
         // When the caller selects one SFZ instrument inside a larger
@@ -313,6 +320,11 @@ public:
         }
         if (cancellationRequested())
             throw std::runtime_error("Measurement cancelled");
+        if (!selectedSfzFile.empty() && allSamples.empty()) {
+            throw std::runtime_error(
+                "The selected SFZ file contains no usable sample regions: " +
+                selectedSfzFile);
+        }
         emitProgress_(0.06f, "Scanning sample filenames",
                       "Discovering WAV / AIFF / FLAC files and reading note, velocity, RR and mic hints",
                       0, 0, 0);
