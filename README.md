@@ -1,26 +1,26 @@
-# Advanced Sample-Free Instrument Modeling & Synthesis Platform
+# Advanced Sample Instrument Modeling & Hybrid Synthesis Platform
 
 **Windows x64 | Standalone + VST3**  
 **C++20 | Advanced DSP | Measurement Engine | Synthesis Engine**
 
 ## Project Goal
 
-A professional virtual instrument that:
+A professional Windows virtual instrument that:
 
-- Measures existing sample libraries (WAV, AIFF/AIF, selected AIFC PCM/float, FLAC + SFZ/Kontakt mapping).
-- Extracts mathematical instrument models (no PCM retained)
-- Synthesizes sound in real-time using pure algorithmic DSP only
-- Never plays back samples, wavetables, grains, or recorded audio
+- Measures source libraries (WAV, AIFF/AIF, selected AIFC PCM/float, FLAC + SFZ/Kontakt mapping).
+- Preserves measured note, velocity, round-robin, microphone, and event mappings.
+- Plays original PCM recordings for measured zones, with algorithmic DSP for modeled fallback, resonance, and instruments without source zones.
+- Keeps decoding and sample loading outside the real-time audio callback.
 
 First target instrument: **88-key Acoustic Piano**  
 Architecture is instrument-agnostic (guitar, strings, winds, percussion, organ expandable via Instrument Profile).
 
 ## Core Principles
 
-1. **Measurement Engine** – Fixed, universal analysis pipeline (CQT/VQT, HPSS, Partial Tracking, Inharmonicity, Multi-stage Decay, Noise statistics, Modal analysis, etc.)
-2. **Synthesis Engine** – Fixed, universal pure-DSP engine (Harmonic Additive + Complex Resonator Bank + Digital Waveguide + Modal Resonator + Procedural Exciter + Sympathetic Resonance + Mechanical Noise + FDN)
-3. **Instrument Profile** – All instrument character stored as numerical parameters only
-4. No sample playback of any kind during performance
+1. **Measurement Engine** – CQT/VQT, HPSS, partial tracking, inharmonicity, multi-stage decay, stereo analysis, and acoustic-event profiling.
+2. **PCM/Hybrid Synthesis Engine** – Original note recordings are the primary source where a measured Take exists; DSP supplies modeled fallback, resonances, and supporting behavior.
+3. **Instrument Profile** – Stores numeric acoustic models and portable source-Take references; runtime PCM is loaded into immutable memory assets before publication to the audio thread.
+4. **Real-time safety** – No disk reads, sample decoding, heap allocation, or shared-pointer ownership changes in the audio callback.
 
 ## Build Requirements
 
@@ -65,14 +65,18 @@ WASAPI output endpoint, a WinMM MIDI input, and a polyphony limit of 64, 128,
 256, or 384 voices (or use the custom polyphony slider).
 
 The Presets page lists the built-in default and saved measured instruments.
-Select a tone and use **LOAD SELECTED PRESET** to activate it. Any saved
-measured preset, including the **VCSL Kawai Grand** factory tone, can be
-deleted from the list or with the Delete key after confirmation; the built-in
-Default Acoustic Piano is protected. Presets live in
+Select a tone and use **LOAD SELECTED PRESET** to activate it. Measured PCM
+content is prepared on a background loader before the preset is handed to the
+audio thread. For **VCSL Kawai Grand**, download the separate
+`ASFI-Kawai-Grand-Sample-Content` artifact and extract its `Samples` folder
+beside `SampleFreeSynth_Standalone.exe`. The required folder is
+`Samples/VCSL Kawai Grand`; without it the Kawai factory preset reports a
+missing-content error instead of silently playing the synthetic model. Any
+saved measured preset can be deleted after confirmation; the built-in Default
+Acoustic Piano is protected. Presets live in
 `%LOCALAPPDATA%\\ASFI\\Presets`. Deleting a saved file does not stop an
-instrument that is already loaded into memory; load another preset to change
-the active tone. See `docs/FACTORY_PRESETS.md` for factory import and VCSL
-provenance details.
+instrument already loaded into memory. See `docs/FACTORY_PRESETS.md` for
+installation details and VCSL provenance.
 
 The Windows folder picker runs in its own STA thread so it does not block the
 audio/UI thread, which is already initialized for WASAPI COM services. The
