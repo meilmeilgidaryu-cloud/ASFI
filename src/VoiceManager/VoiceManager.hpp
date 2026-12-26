@@ -672,7 +672,6 @@ private:
             return;
         }
 
-        int selectedMicCount = 0;
         MicSlot selectedMic = MicSlot::Close;
         float selectedMicWeight = -1.0f;
         const MicSlot slots[4] = {
@@ -684,7 +683,6 @@ private:
             const float weight = micBlend_.weight(slot);
             if (weight < 1.0e-4f)
                 continue;
-            ++selectedMicCount;
             const size_t micIndex = static_cast<size_t>(slot);
             const int sourceIndex = micSourceKeyIndex_[micIndex][targetIndex];
             if (sourceIndex < 0)
