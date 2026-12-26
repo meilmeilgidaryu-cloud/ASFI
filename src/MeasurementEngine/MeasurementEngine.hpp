@@ -296,11 +296,42 @@ public:
         // collection (for example VCSL's Kawai grand), measure only that
         // mapping. Filename metadata is scanned under 'directory', which is
         // expected to be the selected instrument's own sample folder.
-        auto sfzFiles = selectedSfzFile.empty()
-            ? SfzParser::findSfzFiles(directory)
-            : std::vector<std::string>{selectedSfzFile};
+        std::vector<std::string> sfzFiles;
+        bool recoveredSfzFromParent = false;
+        if (!selectedSfzFile.empty()) {
+            sfzFiles.push_back(selectedSfzFile);
+        } else {
+            const auto directSfzFiles = SfzParser::findSfzFiles(directory);
+            sfzFiles =
+                SfzParser::findSfzFilesForSampleDirectory(directory, 2);
+            recoveredSfzFromParent = !sfzFiles.empty() &&
+                std::none_of(sfzFiles.begin(), sfzFiles.end(),
+                    [&](const std::string& candidate) {
+                        return std::find(directSfzFiles.begin(),
+                                         directSfzFiles.end(),
+                                         candidate) != directSfzFiles.end();
+                    });
+            if (directSfzFiles.empty()) {
+                report("SFZ discovery: no definitions inside the selected sample folder; searching parent folders for mappings whose sample paths resolve inside it");
+            }
+            if (recoveredSfzFromParent) {
+                report("SFZ discovery: recovered " +
+                    std::to_string(sfzFiles.size()) +
+                    " matching instrument definition(s) from a parent folder");
+            }
+        }
+        std::string sfzDiscoveryDetail =
+            std::to_string(sfzFiles.size()) + " SFZ files found";
+        if (!selectedSfzFile.empty())
+            sfzDiscoveryDetail += " (explicit instrument selection)";
+        else if (recoveredSfzFromParent)
+            sfzDiscoveryDetail += " (matched from parent folder by existing sample paths)";
+        else if (!sfzFiles.empty())
+            sfzDiscoveryDetail += " (sample paths verified)";
+        else
+            sfzDiscoveryDetail += " (filename metadata fallback)";
         emitProgress_(0.02f, "Parsing SFZ mappings",
-                      std::to_string(sfzFiles.size()) + " SFZ files found",
+                      sfzDiscoveryDetail,
                       0, sfzFiles.size(), 0);
         for (size_t sfzIndex = 0; sfzIndex < sfzFiles.size(); ++sfzIndex) {
             if (cancellationRequested())
@@ -365,7 +396,7 @@ public:
                           mergeTotal, mergeTotal, 0);
         }
         if (allSamples.empty()) {
-            report("No usable WAV or SFZ regions found");
+            report("No usable WAV or SFZ regions found after mapping discovery and filename fallback");
             throw std::runtime_error(
                 "No usable WAV samples or SFZ regions were found in the selected library.");
         }
