@@ -4047,14 +4047,14 @@ int main() {
 
     constexpr size_t kResidualTestFrames = 48000;
     constexpr size_t kResidualBlockFrames = 256;
-    std::array<float, kResidualBlockFrames> residualLeft{};
-    std::array<float, kResidualBlockFrames> residualRight{};
+    std::vector<float> residualLeft(kResidualBlockFrames, 0.0f);
+    std::vector<float> residualRight(kResidualBlockFrames, 0.0f);
     double residualEarlyEnergy = 0.0;
     double residualLateEnergy = 0.0;
     for (size_t blockStart = 0; blockStart < kResidualTestFrames;
          blockStart += kResidualBlockFrames) {
-        residualLeft.fill(0.0f);
-        residualRight.fill(0.0f);
+        std::fill(residualLeft.begin(), residualLeft.end(), 0.0f);
+        std::fill(residualRight.begin(), residualRight.end(), 0.0f);
         const size_t blockSize = std::min(
             kResidualBlockFrames, kResidualTestFrames - blockStart);
         residualVoice.processBlock(
@@ -4085,7 +4085,8 @@ int main() {
     silentResidualVoice.setResonanceScale(0.0f);
     silentResidualVoice.setMechanicalNoiseGain(0.0f);
     silentResidualVoice.noteOn(residualNote, silentResidualKey, {});
-    std::array<float, 1024> silentResidualLeft{}, silentResidualRight{};
+    std::vector<float> silentResidualLeft(1024, 0.0f);
+    std::vector<float> silentResidualRight(1024, 0.0f);
     silentResidualVoice.processBlock(
         silentResidualLeft.data(), silentResidualRight.data(),
         silentResidualLeft.size());
