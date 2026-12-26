@@ -326,6 +326,8 @@ public:
                 allSamples, named,
                 [this, &mergeLastReport](size_t completed, size_t total,
                                          const std::string& path) {
+                    if (cancellationRequested())
+                        throw std::runtime_error("Measurement cancelled");
                     if (!progressDue_(mergeLastReport, completed, total))
                         return;
                     emitProgress_(stageProgress_(0.08f, 0.005f,
@@ -442,6 +444,8 @@ public:
                 refs, [this, eventIndex, eventName, &eventLastReport](
                     size_t completed, size_t total,
                     const KontaktSampleRef& ref) {
+                    if (cancellationRequested())
+                        throw std::runtime_error("Measurement cancelled");
                     if (!progressDue_(eventLastReport, completed, total))
                         return;
                     const float fraction =
@@ -631,6 +635,8 @@ public:
         auto micMetadataLastReport = std::chrono::steady_clock::now();
         size_t micMetadataCompleted = 0;
         for (const auto& sample : allSamples) {
+            if (cancellationRequested())
+                throw std::runtime_error("Measurement cancelled");
             ++micMetadataCompleted;
             if (progressDue_(micMetadataLastReport, micMetadataCompleted,
                              allSamples.size())) {
@@ -686,7 +692,9 @@ public:
         auto noiseLastReport = std::chrono::steady_clock::now();
         auto noiseProgress = [this, &noiseOffset, noiseTotal, &noiseLastReport](
             const std::string& category, size_t localCompleted,
-            size_t localTotal, const KontaktSampleRef& ref) {
+            size_t, const KontaktSampleRef& ref) {
+            if (cancellationRequested())
+                throw std::runtime_error("Measurement cancelled");
             const size_t completed = noiseOffset + localCompleted;
             if (!progressDue_(noiseLastReport, completed, noiseTotal))
                 return;
