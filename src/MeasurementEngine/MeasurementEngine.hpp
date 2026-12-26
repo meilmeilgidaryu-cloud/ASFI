@@ -368,7 +368,7 @@ public:
         auto named = KontaktMapper::scanLibrary(
             directory,
             [this, &discoveryLastReport](
-                size_t discovered, const std::string& path) {
+                size_t discovered, size_t scanned, const std::string& path) {
                 if (cancellationRequested())
                     throw std::runtime_error("Measurement cancelled");
                 const auto now = std::chrono::steady_clock::now();
@@ -379,9 +379,11 @@ public:
                 discoveryLastReport = now;
                 emitProgress_(
                     0.06f, "Discovering audio files",
-                    "Discovered " + std::to_string(discovered) +
+                    "Scanned " + std::to_string(scanned) +
+                        " filesystem entries; found " +
+                        std::to_string(discovered) +
                         " supported audio files | " + sampleFileName_(path),
-                    discovered, 0, 0);
+                    scanned, 0, 0);
             },
             [this, &filenameParseLastReport](
                 size_t completed, size_t total, const std::string& path) {
