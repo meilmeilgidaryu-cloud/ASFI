@@ -1359,37 +1359,35 @@ private:
             return static_cast<float>(value) / 1000000.0f;
         };
         const std::wstring diagnostics[8] = {
-            L"CALLBACKS " + std::to_wstring(component_->audioCallbackCount) +
+            L"CB " + std::to_wstring(component_->audioCallbackCount) +
                 L" | " + std::to_wstring(component_->audioSampleRate) +
-                L" Hz | DEVICE " + std::to_wstring(component_->audioBufferSize),
+                L"Hz | Buf " + std::to_wstring(component_->audioBufferSize),
             L"PACKET " + std::to_wstring(component_->audioFramesAvailable) +
-                L" available / " + std::to_wstring(component_->audioPaddingFrames) +
-                L" padding frames",
-            L"BUDGET " + shortMs(component_->audioBudgetMs) +
-                L" ms | RENDER " + shortMs(component_->audioRenderMs) +
-                L" ms | TOTAL " + shortMs(component_->audioCallbackMs) + L" ms",
-            L"MAX RENDER " + shortMs(component_->audioMaxRenderMs) +
-                L" ms | MAX TOTAL " + shortMs(component_->audioMaxCallbackMs) + L" ms",
-            L"LOAD " +
+                L"/" + std::to_wstring(component_->audioPaddingFrames) +
+                L" frames | Budget " + shortMs(component_->audioBudgetMs) + L"ms",
+            L"RENDER " + shortMs(component_->audioRenderMs) + L"ms / max " +
+                shortMs(component_->audioMaxRenderMs) + L"ms",
+            L"TOTAL " + shortMs(component_->audioCallbackMs) + L"ms / max " +
+                shortMs(component_->audioMaxCallbackMs) + L"ms",
+            L"LOAD R/T " +
                 std::to_wstring(static_cast<int>(component_->audioRenderLoad * 100.0f)) +
-                L"% render / " +
+                L"/" +
                 std::to_wstring(static_cast<int>(component_->audioCallbackLoad * 100.0f)) +
-                L"% total | OVERRUNS " +
-                std::to_wstring(component_->audioRenderDeadlineMisses) + L" / " +
+                L"% | OVERRUN R/T " +
+                std::to_wstring(component_->audioRenderDeadlineMisses) + L"/" +
                 std::to_wstring(component_->audioCallbackDeadlineMisses),
-            L"NO-FRAME WAKEUPS " +
-                std::to_wstring(component_->audioNoFramesWakeups) +
-                L" | GET/RELEASE ERRORS " +
+            L"NO-FRAMES " + std::to_wstring(component_->audioNoFramesWakeups) +
+                L" | GET/RELEASE " +
                 std::to_wstring(component_->audioGetBufferFailures) + L"/" +
                 std::to_wstring(component_->audioReleaseBufferFailures),
-            L"PARALLEL " + std::to_wstring(component_->audioParallelWorkerCount) +
-                L" workers | WAIT " +
-                shortMs(waitMs(component_->audioParallelLastWaitNs)) + L" / " +
-                shortMs(waitMs(component_->audioParallelMaxWaitNs)) + L" ms",
+            L"WORKERS " + std::to_wstring(component_->audioParallelWorkerCount) +
+                L" | WAIT " +
+                shortMs(waitMs(component_->audioParallelLastWaitNs)) + L"/" +
+                shortMs(waitMs(component_->audioParallelMaxWaitNs)) + L"ms",
             L"DISPATCH " +
-                shortMs(waitMs(component_->audioParallelLastDispatchNs)) + L" / " +
+                shortMs(waitMs(component_->audioParallelLastDispatchNs)) + L"/" +
                 shortMs(waitMs(component_->audioParallelMaxDispatchNs)) +
-                L" ms | CSV: " + toWide(component_->audioDiagnosticsFile)
+                L"ms | " + toWide(component_->audioDiagnosticsFile)
         };
         for (size_t row = 0; row < 8; ++row) {
             const int y = audioCard.top + 403 + static_cast<int>(row) * 15;
