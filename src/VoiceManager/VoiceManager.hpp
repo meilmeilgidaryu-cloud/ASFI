@@ -680,6 +680,56 @@ private:
         return true;
     }
 
+    bool copyNearestPrimaryPcmTakeForNote_(
+        int midiNote, int midiVelocity, KeyProfile& destination,
+        bool advanceRoundRobin) const {
+        if (!profile_)
+            return false;
+        const int availableKeys = std::clamp(
+            profile_->numKeys, 0, static_cast<int>(kNumKeys));
+        int bestSourceIndex = -1;
+        int bestDistance = std::numeric_limits<int>::max();
+        const size_t targetIndex = static_cast<size_t>(
+            std::clamp(midiNote, kMidiNoteMin, kMidiNoteMax) - kMidiNoteMin);
+
+        // Search actual primary Take stores rather than the completed key
+        // array, because unmeasured key slots are populated with a generic
+        // fallback model and are not valid sample anchors.
+        for (int candidate = 0; candidate < availableKeys; ++candidate) {
+            const auto& takeSet =
+                profile_->keyVelocityTakes[static_cast<size_t>(candidate)];
+            if (takeSet.takes.empty())
+                continue;
+            uint16_t inspectionCursor = 0;
+            const auto* take = selectVelocityTake_(
+                takeSet, midiVelocity, inspectionCursor, false);
+            if (!take || !take->runtimePcmAudio)
+                continue;
+            const int sourceNote = profile_->lowestMidiNote + candidate;
+            const int distance = std::abs(sourceNote - midiNote);
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                bestSourceIndex = candidate;
+            }
+        }
+        if (bestSourceIndex < 0)
+            return false;
+
+        const auto& takeSet =
+            profile_->keyVelocityTakes[static_cast<size_t>(bestSourceIndex)];
+        const auto* take = selectVelocityTake_(
+            takeSet, midiVelocity,
+            primaryRoundRobinCursors_[targetIndex], advanceRoundRobin);
+        if (!take || !take->runtimePcmAudio)
+            return false;
+
+        const int sourceNote = profile_->lowestMidiNote + bestSourceIndex;
+        copyVelocityTakeInto_(
+            profile_->keys[static_cast<size_t>(bestSourceIndex)],
+            *take, takeSet, sourceNote, midiNote, destination);
+        return destination.runtimePcmAudio != nullptr;
+    }
+
     bool copyMicKeyForNote_(MicSlot slot, int midiNote, int midiVelocity,
                             KeyProfile& destination,
                             bool advanceRoundRobin) const {
@@ -761,19 +811,33 @@ private:
         // replacing it with the synthetic partial bank.
         if (selectedMicWeight > 0.0f &&
             copyMicKeyForNote_(selectedMic, midiNote, midiVelocity,
-                               out, advanceRoundRobin)) {
-            // Preserve the exact Take-based parametric fallback for the
-            // single-mic path used by profiles and tests that have not yet
-            // attached source PCM. Multi-mic configurations still require a
-            // real source asset before taking the dominant-mic PCM shortcut.
-            if (out.runtimePcmAudio || selectedMicCount == 1) {
-                applyPerformanceScales_(out);
-                return;
-            }
+                               out, false) &&
+            out.runtimePcmAudio) {
+            if (advanceRoundRobin)
+                copyMicKeyForNote_(selectedMic, midiNote, midiVelocity,
+                                   out, true);
+            applyPerformanceScales_(out);
+            return;
         }
 
-        // Multi-microphone blends retain the independent per-mic measured
-        // models when no source recording is available for the chosen layer.
+        // The primary Take store contains the original sustain recordings in
+        // addition to mic-specific stores. If a mic lookup missed an anchor,
+        // use the nearest actual PCM Take across the primary map. This avoids
+        // treating generic fallback key profiles as recorded notes.
+        if (copyNearestPrimaryPcmTakeForNote_(
+                midiNote, midiVelocity, out, advanceRoundRobin)) {
+            applyPerformanceScales_(out);
+            return;
+        }
+
+        // No source PCM exists for this profile/layer: retain the measured
+        // parametric single-mic path, or the measured multi-mic model blend.
+        if (selectedMicCount == 1 && selectedMicWeight > 0.0f &&
+            copyMicKeyForNote_(selectedMic, midiNote, midiVelocity,
+                               out, advanceRoundRobin)) {
+            applyPerformanceScales_(out);
+            return;
+        }
 
         // Multi-microphone blends retain the independent per-mic measured
         // models. Use the nearest measured pitch anchor for each microphone.
