@@ -453,9 +453,18 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
 
     profile.hasMicProfiles = false;
     profile.defaultMicBlend = {};
-    profile.micKeys = {};
+
+    // Avoid value-initializing a temporary 4 x 88 KeyProfile array on the
+    // Windows test/host stack. KeyProfile contains multiple std::vectors and
+    // strings; resetting one element at a time keeps stack use bounded while
+    // preserving the same default state for every microphone/key slot.
+    for (auto& microphoneKeys : profile.micKeys) {
+        for (auto& key : microphoneKeys)
+            key = KeyProfile{};
+    }
     profile.microphones.clear();
-    profile.eventProfiles = {};
+    for (auto& event : profile.eventProfiles)
+        event = AcousticEventProfile{};
     profile.sampleEventTakes.clear();
     const auto clearTakeSet = [](KeyVelocityTakes& takeSet) {
         takeSet.takes.clear();
@@ -625,7 +634,10 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
                     take.midiVelocityMax, take.midiVelocityMin, 127);
             }
 
-            std::array<std::vector<uint16_t>, 127> serializedVelocityMap{};
+            // The 127 vector objects are temporary decoding state. Keep
+            // them on the heap rather than adding several KiB to the already
+            // deep profile-loader call stack on Windows Debug builds.
+            std::vector<std::vector<uint16_t>> serializedVelocityMap(127);
             bool hasMappedVelocity = false;
             for (auto& mappedTakes : serializedVelocityMap) {
                 uint32_t mappedCount = 0;
