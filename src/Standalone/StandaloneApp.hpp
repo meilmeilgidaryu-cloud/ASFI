@@ -1053,6 +1053,7 @@ private:
         const AudioPerformanceSnapshot audioStats =
             audio_.getPerformanceSnapshot();
         gui_.audioCallbackCount = audioStats.callbackCount;
+        gui_.audioCallbackExceptions = audioStats.callbackExceptions;
         gui_.audioRenderDeadlineMisses = audioStats.renderDeadlineMisses;
         gui_.audioCallbackDeadlineMisses = audioStats.callbackDeadlineMisses;
         gui_.audioNoFramesWakeups = audioStats.noFramesAvailableWakeups;
@@ -1172,7 +1173,7 @@ private:
                     << "budget_ms,render_ms,render_max_ms,callback_total_ms,"
                     << "callback_total_max_ms,render_load,callback_total_load,"
                     << "render_deadline_misses,callback_deadline_misses,"
-                    << "no_frames_available_wakeups,get_buffer_failures,"
+                    << "no_frames_available_wakeups,callback_exceptions,get_buffer_failures,"
                     << "release_buffer_failures,parallel_workers,"
                     << "parallel_dispatch_count,worker_wait_ms,worker_wait_max_ms,"
                     << "parallel_dispatch_ms,parallel_dispatch_max_ms\n";
@@ -1199,6 +1200,7 @@ private:
             << audioStats.renderDeadlineMisses << ','
             << audioStats.callbackDeadlineMisses << ','
             << audioStats.noFramesAvailableWakeups << ','
+            << audioStats.callbackExceptions << ','
             << audioStats.getBufferFailures << ','
             << audioStats.releaseBufferFailures << ','
             << parallelStats.workerCount << ','
