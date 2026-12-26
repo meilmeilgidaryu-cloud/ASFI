@@ -1967,6 +1967,55 @@ int main() {
     assert(manager.activeVoices() == 0);
     reportTestStage("completed: voice manager and 384-voice stress");
 
+    // Measured PCM Takes must be emitted as the original waveform without
+    // passing through the synthetic resonator bank or a per-voice clipper.
+    auto pcmFixture = std::make_shared<PcmAudio>();
+    pcmFixture->sampleRate = 48000;
+    pcmFixture->channels = 2;
+    constexpr size_t pcmFixtureFrames = 2048;
+    pcmFixture->interleaved.resize(pcmFixtureFrames * 2);
+    for (size_t frame = 0; frame < pcmFixtureFrames; ++frame) {
+        const float phase = 2.0f * kPi * 261.625565f *
+                            static_cast<float>(frame) / 48000.0f;
+        pcmFixture->interleaved[frame * 2] =
+            0.23f * std::sin(phase);
+        pcmFixture->interleaved[frame * 2 + 1] =
+            0.11f * std::sin(phase + 0.12f);
+    }
+    assert(pcmFixture->valid());
+    KeyProfile pcmKey;
+    pcmKey.fundamentalHz = midiNoteToHz(60);
+    pcmKey.releaseTime = 0.1f;
+    pcmKey.hasMeasuredVelocityTake = true;
+    pcmKey.runtimePcmAudio = pcmFixture.get();
+    pcmKey.samplePitchRatio = 1.0f;
+
+    Voice pcmVoice;
+    pcmVoice.prepare(48000.0f);
+    pcmVoice.setMasterGain(1.0f);
+    pcmVoice.setStereoWidth(1.0f);
+    NoteOnEvent pcmOn;
+    pcmOn.midiNote = 60;
+    pcmOn.velocity = 0.8f;
+    pcmVoice.noteOn(pcmOn, pcmKey, {});
+    std::array<float, 128> pcmLeft{}, pcmRight{};
+    pcmVoice.processBlock(pcmLeft.data(), pcmRight.data(), pcmLeft.size());
+    // The fixed 32-sample start ramp is over by frame 32; after that the
+    // stereo PCM output must match the source samples at the same positions.
+    for (size_t frame = 40; frame < pcmLeft.size(); ++frame) {
+        assert(std::abs(pcmLeft[frame] -
+                        pcmFixture->interleaved[frame * 2]) < 1.0e-5f);
+        assert(std::abs(pcmRight[frame] -
+                        pcmFixture->interleaved[frame * 2 + 1]) < 1.0e-5f);
+    }
+    assert(pcmVoice.isActive());
+    pcmVoice.noteOff();
+    pcmVoice.processBlock(pcmLeft.data(), pcmRight.data(), pcmLeft.size());
+    assert(pcmVoice.isActive());
+    pcmVoice.forceOff();
+    assert(!pcmVoice.isActive());
+    reportTestStage("completed: original PCM playback and stereo sample parity");
+
     // Host-independent VST engine adapter: variable and oversized host blocks,
     // mono downmix, parameter updates, note dispatch and serialized state.
     auto coldPluginEngineStorage = std::make_unique<PluginProcessor>();
