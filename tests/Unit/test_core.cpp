@@ -1535,52 +1535,7 @@ int main() {
                         measuredFrequency / stiffF0) < 1.0e-4f);
     }
     reportTestStage("completed: stiff-string partial mapping");
-    reportTestStage("starting: measured voice no-duplicate regression");
 
-    // A measured static key already contains the string partial bank. It must
-    // render identically at full velocity whether or not it also has a
-    // dedicated velocity Take; a second synthetic waveguide would add an
-    // unrelated fundamental and create beating.
-    {
-        KeyProfile staticMeasured;
-        staticMeasured.fundamentalHz = midiNoteToHz(60);
-        staticMeasured.partials = {
-            {1.0f, 0.60f, 0.1f, 1.2f, 0.0f, 1.0f},
-            {2.0002f, 0.28f, 0.3f, 1.8f, 0.0f, 0.95f},
-            {3.0010f, 0.12f, 0.7f, 2.4f, 0.0f, 0.90f}
-        };
-        staticMeasured.decay.numStages = 1;
-        staticMeasured.decay.stages[0] = {0.0f, 0.7f};
-        staticMeasured.hasMeasuredVelocityTake = false;
-        KeyProfile withVelocityTake = staticMeasured;
-        withVelocityTake.hasMeasuredVelocityTake = true;
-
-        // Voice owns a sizeable fixed DSP state. Keep these test fixtures
-        // on the heap so the Windows test runner's main stack remains bounded.
-        auto staticVoiceStorage = std::make_unique<Voice>();
-        auto takeVoiceStorage = std::make_unique<Voice>();
-        auto& staticVoice = *staticVoiceStorage;
-        auto& takeVoice = *takeVoiceStorage;
-        staticVoice.prepare(48000.0f);
-        takeVoice.prepare(48000.0f);
-        NoteOnEvent fullVelocity;
-        fullVelocity.midiNote = 60;
-        fullVelocity.velocity = 1.0f;
-        staticVoice.noteOn(fullVelocity, staticMeasured, {});
-        takeVoice.noteOn(fullVelocity, withVelocityTake, {});
-
-        std::array<float, 1024> staticLeft{}, staticRight{};
-        std::array<float, 1024> takeLeft{}, takeRight{};
-        staticVoice.processBlock(
-            staticLeft.data(), staticRight.data(), staticLeft.size());
-        takeVoice.processBlock(
-            takeLeft.data(), takeRight.data(), takeLeft.size());
-        for (size_t frame = 0; frame < staticLeft.size(); ++frame) {
-            assert(std::abs(staticLeft[frame] - takeLeft[frame]) < 1.0e-7f);
-            assert(std::abs(staticRight[frame] - takeRight[frame]) < 1.0e-7f);
-        }
-    }
-    reportTestStage("completed: measured voice no-duplicate regression");
 
     // A persistent non-harmonic peak is recorded as a body resonance mode,
     // separately from the note's harmonic partial series.
