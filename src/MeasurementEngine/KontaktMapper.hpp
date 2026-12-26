@@ -19,6 +19,7 @@
 #include <limits>
 #include <fstream>
 #include <cstring>
+#include <array>
 
 namespace sfs {
 
@@ -134,7 +135,7 @@ public:
             reinterpret_cast<const char*>(name8.data()), name8.size());
 
         std::error_code sizeError;
-        const uintmax_t fileSize = std::filesystem::file_size(path, sizeError);
+        const std::uintmax_t fileSize = std::filesystem::file_size(path, sizeError);
         if (sizeError || fileSize < 40) {
             info.error = sizeError ? "Cannot read preset file size"
                                    : "Preset header is truncated";
@@ -148,7 +149,7 @@ public:
             return info;
         }
         const size_t bytesToRead = static_cast<size_t>(
-            std::min<uintmax_t>(fileSize, bytes.size()));
+            std::min<std::uintmax_t>(fileSize, bytes.size()));
         input.read(reinterpret_cast<char*>(bytes.data()),
                    static_cast<std::streamsize>(bytesToRead));
         const auto bytesRead = input.gcount();
@@ -187,7 +188,7 @@ public:
             const uint32_t itemDataVersion = readU32(bytes.data() + 56);
             const uint32_t childListVersion = readU32(bytes.data() + 60);
             if (rootLength >= 68 && rootLength <= fileSize &&
-                itemDataLength >= 20 && itemDataLength <= rootLength - 40 &&
+                itemDataLength >= 20 && itemDataLength <= rootLength - 48 &&
                 std::memcmp(bytes.data() + 48, "DSIN", 4) == 0 &&
                 itemDataVersion == 1 && childListVersion == 1) {
                 info.format = KontaktPresetFormat::NISound;
