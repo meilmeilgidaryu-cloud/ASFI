@@ -16,7 +16,7 @@ constexpr Steinberg::int32 kMaxOutputChannels = 16;
 
 void clearOutputRemainder(Steinberg::Vst::ProcessData& data,
                           Steinberg::int32 start,
-                          Steinberg::int32 frames) noexcept {
+                          Steinberg::int32 frames) {
     if (!data.outputs || frames <= 0) return;
     for (Steinberg::int32 bus = 0; bus < data.numOutputs; ++bus) {
         auto& output = data.outputs[bus];
@@ -229,6 +229,11 @@ Steinberg::tresult PLUGIN_API SampleFreeSynthProcessor::process(
     if (data.numSamples <= 0 || data.numOutputs <= 0 || !data.outputs)
         return kResultOk;
 
+    // VST3 hosts call process() from their realtime audio thread. Never allow
+    // a DSP/worker exception to escape into the host (or into a noexcept helper).
+    // The affected block is replaced with silence and the failure is counted
+    // for diagnostics. A best-effort all-notes-off reset prevents stuck notes.
+    try {
     if (editorEventOverflowed_.exchange(false, std::memory_order_acq_rel)) {
         EditorEvent discarded{};
         while (editorEventQueue_.tryPop(discarded)) {}
@@ -348,6 +353,17 @@ Steinberg::tresult PLUGIN_API SampleFreeSynthProcessor::process(
     }
 
     return kResultOk;
+    } catch (...) {
+        clearOutputRemainder(data, 0, data.numSamples);
+        processExceptionCount_.fetch_add(1, std::memory_order_relaxed);
+        try {
+            engine_.handleAllNotesOff();
+            engine_.handleSustainPedal(0.0f);
+        } catch (...) {
+            // Preserve the host boundary even if recovery itself fails.
+        }
+        return kResultOk;
+    }
 }
 
 Steinberg::tresult PLUGIN_API SampleFreeSynthProcessor::setState(
