@@ -182,3 +182,9 @@ Complete characterization still depends on accessible source material covering
 every required key, MIDI velocity, take/round-robin, articulation, microphone,
 pedal state, and release/mechanical event. Unsupported or unavailable source
 data must remain explicitly unmeasured rather than being fabricated.
+
+SFZ region pitch offsets are also retained during measurement: `tune` (cents)
+and `transpose` (semitones) are converted into the measured key/Take pitch and
+body-mode frequencies. The source waveform's raw measured pitch remains the
+basis for the analysis; the SFZ playback offset is applied only after analysis,
+so a mapping correction is not mistaken for a physical measurement.
