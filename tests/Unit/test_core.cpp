@@ -508,16 +508,19 @@ int main() {
     // parser deliberately does not traverse an EncryptionItem or payload.
     const auto nisFixturePath = ncwFixtureDir / "NISound-header.nki";
     {
-        std::vector<uint8_t> nisHeader(68, 0);
-        writeU64At(nisHeader, 0, 68);
+        std::vector<uint8_t> nisHeader(72, 0);
+        writeU64At(nisHeader, 0, 72);
         writeU32At(nisHeader, 8, 1);
         std::memcpy(nisHeader.data() + 12, "hsin", 4);
-        writeU64At(nisHeader, 40, 20);
+        // ItemData: 20-byte header + 4-byte RepositoryRoot payload.
+        writeU64At(nisHeader, 40, 24);
         std::memcpy(nisHeader.data() + 48, "DSIN", 4);
         writeU32At(nisHeader, 52, 0x76u);
         writeU32At(nisHeader, 56, 1);
         writeU32At(nisHeader, 60, 1);
-        writeU32At(nisHeader, 64, 0);
+        // Child-list header follows the complete ItemData block.
+        writeU32At(nisHeader, 64, 1);
+        writeU32At(nisHeader, 68, 0);
         std::ofstream out(nisFixturePath, std::ios::binary);
         assert(out.good());
         out.write(reinterpret_cast<const char*>(nisHeader.data()),
