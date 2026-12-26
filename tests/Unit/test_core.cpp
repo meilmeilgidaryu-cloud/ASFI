@@ -33,6 +33,26 @@
 #include <thread>
 #include <stdexcept>
 
+// Keep the large InstrumentProfile return slot out of the already sizeable
+// smoke-test main stack frame. On Windows Debug, MSVC reserves storage for a
+// by-value return even when the caller discards it and measureLibrary throws
+// early on an empty directory.
+static bool measureLibraryThrows(
+    sfs::MeasurementEngine& engine,
+    const std::string& directory,
+    std::string* errorText = nullptr)
+{
+    try {
+        auto discardedProfile = engine.measureLibrary(directory);
+        (void)discardedProfile;
+        return false;
+    } catch (const std::runtime_error& error) {
+        if (errorText)
+            *errorText = error.what();
+        return true;
+    }
+}
+
 int main() {
     using namespace sfs;
 
@@ -1515,6 +1535,134 @@ int main() {
     assert(std::abs(energyNormalized[1].amplitude /
                     energyNormalized[0].amplitude - 0.5f) < 1.0e-5f);
 
+    // Piano unison strings produce several close spectral lines. Estimate
+    // the individual cent offsets from their sustained upper partial, and do
+    // not invent split strings when the source contains only one oscillator.
+    {
+        constexpr float unisonRate = 48000.0f;
+        constexpr float unisonCenter = 1760.0f;
+        constexpr size_t unisonFrames = 120000;
+        const std::array<float, 3> expectedDetune{-2.4f, 0.0f, 2.4f};
+        const std::array<float, 3> stringAmplitudes{0.45f, 0.40f, 0.35f};
+        const std::array<float, 3> stringPhases{0.20f, -0.80f, 1.10f};
+        std::vector<float> unisonSignal(unisonFrames, 0.0f);
+        for (size_t frame = 0; frame < unisonSignal.size(); ++frame) {
+            const float time = static_cast<float>(frame) / unisonRate;
+            for (size_t stringIndex = 0; stringIndex < 3; ++stringIndex) {
+                const float frequency = unisonCenter *
+                    centsToRatio(expectedDetune[stringIndex]);
+                unisonSignal[frame] += stringAmplitudes[stringIndex] *
+                    std::cos(kTwoPi * frequency * time +
+                             stringPhases[stringIndex]);
+            }
+        }
+        const auto unison = UnisonDetuneEstimator::estimate(
+            unisonSignal.data(), unisonSignal.size(), unisonRate,
+            unisonCenter, 3, 0.0f, 0.0f);
+        assert(unison.measured);
+        assert(unison.stringCount == 3);
+        for (size_t stringIndex = 0; stringIndex < 3; ++stringIndex)
+            assert(std::abs(unison.detuneCents[stringIndex] -
+                            expectedDetune[stringIndex]) < 0.35f);
+
+        std::vector<float> singleStringSignal(unisonFrames);
+        for (size_t frame = 0; frame < singleStringSignal.size(); ++frame) {
+            const float time = static_cast<float>(frame) / unisonRate;
+            singleStringSignal[frame] =
+                0.7f * std::cos(kTwoPi * unisonCenter * time + 0.4f);
+        }
+        const auto singleString = UnisonDetuneEstimator::estimate(
+            singleStringSignal.data(), singleStringSignal.size(), unisonRate,
+            unisonCenter, 3, 0.0f, 0.0f);
+        assert(!singleString.measured);
+        assert(singleString.detuneCents[0] == 0.0f);
+        assert(singleString.detuneCents[1] == 0.0f);
+        assert(singleString.detuneCents[2] == 0.0f);
+    }
+
+    // Verify the complete analysis path can recover unison offsets from a
+    // multi-string piano note, not just from a pre-isolated synthetic partial.
+    {
+        constexpr float unisonF0 = 261.6256f;
+        constexpr float unisonRate = 48000.0f;
+        constexpr size_t unisonFrames = 120000;
+        const std::array<float, 3> cents{-2.4f, 0.0f, 2.4f};
+        const std::array<float, 3> phases{0.20f, -0.80f, 1.10f};
+        std::vector<float> pianoUnison(unisonFrames, 0.0f);
+        for (size_t frame = 0; frame < pianoUnison.size(); ++frame) {
+            const float time = static_cast<float>(frame) / unisonRate;
+            const float envelope = std::exp(-time * 0.18f);
+            for (size_t stringIndex = 0; stringIndex < 3; ++stringIndex) {
+                const float tuning = centsToRatio(cents[stringIndex]);
+                for (int harmonic = 1; harmonic <= 8; ++harmonic) {
+                    const float order = static_cast<float>(harmonic);
+                    const float frequency = inharmonicPartialFreq(
+                        unisonF0, 0.0002f, harmonic) * tuning;
+                    const float amplitude =
+                        0.65f * std::pow(order, -1.25f) /
+                        static_cast<float>(3);
+                    pianoUnison[frame] += envelope * amplitude *
+                        std::cos(kTwoPi * frequency * time +
+                                 phases[stringIndex] * order);
+                }
+            }
+        }
+        const auto analysis = AnalysisPipeline::analyze(
+            pianoUnison.data(), pianoUnison.size(), unisonRate, unisonF0);
+        assert(!analysis.partials.empty());
+        assert(analysis.numStrings == 3);
+        assert(analysis.stringDetuningMeasured);
+        for (size_t stringIndex = 0; stringIndex < 3; ++stringIndex)
+            assert(std::abs(analysis.stringDetuneCents[stringIndex] -
+                            cents[stringIndex]) < 0.65f);
+    }
+
+    // The renderer expands only measured or explicitly supplied string
+    // offsets. An unresolved multi-string key stays a single composite bank.
+    {
+        KeyProfile unresolvedKey;
+        unresolvedKey.numStrings = 3;
+        std::array<float, StringExcitationModel::kMaximumStrings> detunes{};
+        assert(StringExcitationModel::resolveDetunings(
+                   unresolvedKey, detunes) == 1);
+        assert(detunes[0] == 0.0f && detunes[1] == 0.0f && detunes[2] == 0.0f);
+
+        KeyProfile measuredUnisonKey;
+        measuredUnisonKey.numStrings = 3;
+        measuredUnisonKey.stringDetuneCents = {-2.4f, 0.0f, 2.4f};
+        assert(StringExcitationModel::resolveDetunings(
+                   measuredUnisonKey, detunes) == 3);
+        const float detuneMean =
+            (detunes[0] + detunes[1] + detunes[2]) / 3.0f;
+        assert(std::abs(detuneMean) < 1.0e-6f);
+        assert(std::abs(detunes[0] + 2.4f) < 1.0e-6f);
+        assert(std::abs(detunes[2] - 2.4f) < 1.0e-6f);
+
+        KeyProfile bassUnisonKey;
+        bassUnisonKey.numStrings = 1;
+        bassUnisonKey.stringDetuneCents = {4.0f, 0.0f, 0.0f};
+        assert(StringExcitationModel::resolveDetunings(
+                   bassUnisonKey, detunes) == 1);
+        assert(detunes[0] == 0.0f);
+
+        KeyProfile malformedUnisonKey;
+        malformedUnisonKey.numStrings = 3;
+        malformedUnisonKey.stringDetuneCents = {
+            std::numeric_limits<float>::quiet_NaN(), 100.0f, -100.0f
+        };
+        assert(StringExcitationModel::resolveDetunings(
+                   malformedUnisonKey, detunes) == 3);
+        for (float cents : detunes) {
+            assert(std::isfinite(cents));
+            assert(std::abs(cents) <= 12.0f);
+        }
+        assert(ResonatorSoA::kMax == kMaxPartialsPerVoice * 3);
+        assert(StringExcitationModel::frequencyWithDetuning(440.0f, -1.0f) <
+               440.0f);
+        assert(StringExcitationModel::frequencyWithDetuning(440.0f, 1.0f) >
+               440.0f);
+    }
+
     // A stiff piano string's 20th partial can sit close to the 30th integer
     // harmonic. The renderer must recover its actual stiff-string mode number,
     // not blend it toward the incorrectly rounded 30th-mode frequency.
@@ -1563,7 +1711,66 @@ int main() {
     assert(std::abs(resonancePeak->frequency - 1500.0f) < 120.0f);
     assert(resonancePeak->decay >= 0.35f);
     assert(resonancePeak->decay <= 45.0f);
-    reportTestStage("body resonance assertions passed");
+    // A stiff-string upper partial may be >85 cents away from an integer
+    // harmonic. It must remain in the string bank rather than being excited
+    // again as a narrow soundboard mode. A separate decaying body peak remains.
+    reportTestStage("starting: stiff-string body-mode discrimination");
+    {
+        constexpr float stiffModeF0 = 220.0f;
+        constexpr float stiffModeB = 0.0025f;
+        constexpr size_t stiffModeFrames = 48000;
+        std::vector<float> stiffModeNote(stiffModeFrames, 0.0f);
+        const float actualSeventhPartial =
+            inharmonicPartialFreq(stiffModeF0, stiffModeB, 7);
+        for (size_t frame = 0; frame < stiffModeNote.size(); ++frame) {
+            const float time = static_cast<float>(frame) / 48000.0f;
+            const float stringEnvelope = std::exp(-time * 0.85f);
+            for (int harmonic = 1; harmonic <= 10; ++harmonic) {
+                const float order = static_cast<float>(harmonic);
+                const float frequency =
+                    inharmonicPartialFreq(stiffModeF0, stiffModeB, harmonic);
+                const float amplitude = 0.65f * std::pow(order, -1.18f);
+                stiffModeNote[frame] += stringEnvelope * amplitude *
+                    std::sin(kTwoPi * frequency * time + 0.13f * order);
+            }
+            stiffModeNote[frame] += 0.16f *
+                std::sin(kTwoPi * 1500.0f * time + 0.37f) *
+                std::exp(-time * 4.0f);
+        }
+        const auto stiffModeAnalysis = AnalysisPipeline::analyze(
+            stiffModeNote.data(), stiffModeNote.size(), 48000.0f,
+            stiffModeF0);
+        std::string stiffModeDiagnostic =
+            "stiff-mode analysis: B=" +
+            std::to_string(stiffModeAnalysis.inharmonicityB) +
+            " confidence=" + std::to_string(stiffModeAnalysis.confidence) +
+            " partials=" + std::to_string(stiffModeAnalysis.partials.size()) +
+            " body-modes=" + std::to_string(stiffModeAnalysis.bodyModes.size());
+        for (const auto& mode : stiffModeAnalysis.bodyModes)
+            stiffModeDiagnostic += " " + std::to_string(mode.frequency);
+        reportTestStage(stiffModeDiagnostic.c_str());
+        assert(std::abs(stiffModeAnalysis.inharmonicityB - stiffModeB) < 0.0012f);
+        const auto bodyMode = std::min_element(
+            stiffModeAnalysis.bodyModes.begin(),
+            stiffModeAnalysis.bodyModes.end(),
+            [](const ModalResonatorParams& left,
+               const ModalResonatorParams& right) {
+                return std::abs(left.frequency - 1500.0f) <
+                       std::abs(right.frequency - 1500.0f);
+            });
+        assert(bodyMode != stiffModeAnalysis.bodyModes.end());
+        assert(std::abs(bodyMode->frequency - 1500.0f) < 140.0f);
+        const auto falseStringMode = std::find_if(
+            stiffModeAnalysis.bodyModes.begin(),
+            stiffModeAnalysis.bodyModes.end(),
+            [&](const ModalResonatorParams& mode) {
+                return std::abs(1200.0f * std::log2(
+                    mode.frequency / actualSeventhPartial)) < 68.0f;
+            });
+        assert(falseStringMode == stiffModeAnalysis.bodyModes.end());
+    }
+    reportTestStage("completed: stiff-string body-mode discrimination");
+
     for (const auto& partial : resonanceAnalysis.partials) {
         const float frequency =
             resonanceAnalysis.fundamentalHz * partial.frequencyRatio;
@@ -1900,9 +2107,12 @@ int main() {
     unpitchedEvent.hasAudioFeatures = true;
     serializationSource->sampleEventTakes.push_back(unpitchedEvent);
 
+    reportTestStage("starting: profile save/load round trip");
     assert(saveInstrumentProfile(*serializationSource, serializedProfilePathUtf8));
+    reportTestStage("completed: profile save; starting profile load");
     auto serializationLoaded = std::make_unique<InstrumentProfile>();
     assert(loadInstrumentProfile(*serializationLoaded, serializedProfilePathUtf8));
+    reportTestStage("completed: profile load");
     assert(serializationLoaded->keyVelocityTakes[39].takes.size() == 2);
     assert(serializationLoaded->keyVelocityTakes[39].takesForVelocity(1).front() == 0);
     assert(serializationLoaded->keyVelocityTakes[39].takesForVelocity(127).front() == 1);
@@ -2073,12 +2283,25 @@ int main() {
     assert(noMicBlend.player == 0.0f && noMicBlend.room == 0.0f &&
            noMicBlend.ambient == 0.0f);
     reportTestStage("empty-library: mic blend checks passed");
+    assert(SfzParser::findSfzFiles(emptyLibraryDir.string()).empty());
+    reportTestStage("empty-library: direct SFZ search returned empty");
+    assert(SfzParser::findSfzFilesForSampleDirectory(
+        emptyLibraryDir.string()).empty());
+    reportTestStage("empty-library: SFZ parent search short-circuited");
+    const auto emptyKontaktInventory =
+        KontaktMapper::inspectKontaktAssets(emptyLibraryDir.string());
+    assert(emptyKontaktInventory.ncwFiles == 0);
+    assert(emptyKontaktInventory.nkiInstruments == 0);
+    reportTestStage("empty-library: Kontakt inventory returned empty");
 
     MeasurementEngine emptyLibraryEngine;
+    bool preparationStageReported = false;
     bool filenameScanCompletionReported = false;
     bool sfzMappingStageReported = false;
     emptyLibraryEngine.setProgressCallback(
         [&](const MeasurementProgressInfo& progress) {
+            if (progress.stage == "Preparing measurement")
+                preparationStageReported = true;
             if (progress.stage == "Sample filename scan complete")
                 filenameScanCompletionReported =
                     progress.completed == progress.total;
@@ -2089,17 +2312,16 @@ int main() {
                       << " | " << progress.completed << "/"
                       << progress.total << std::endl;
         });
-    bool emptyLibraryRejected = false;
     reportTestStage("empty-library: starting no-sample scan");
-    try {
-        (void)emptyLibraryEngine.measureLibrary(emptyLibraryDir.string());
-    } catch (const std::runtime_error&) {
-        emptyLibraryRejected = true;
-    }
+    std::string emptyLibraryError;
+    const bool emptyLibraryRejected = measureLibraryThrows(
+        emptyLibraryEngine, emptyLibraryDir.string(), &emptyLibraryError);
     assert(emptyLibraryRejected);
-    assert(filenameScanCompletionReported);
-    assert(sfzMappingStageReported);
-    reportTestStage("empty-library: first scan rejected with detailed progress");
+    assert(emptyLibraryError.find("No usable WAV samples") != std::string::npos);
+    assert(preparationStageReported);
+    assert(!filenameScanCompletionReported);
+    assert(!sfzMappingStageReported);
+    reportTestStage("empty-library: empty root rejected before recursive scan");
 
     // Progress notification failures during the initial scan are advisory and
     // must not replace the real empty-library diagnostic.
@@ -2108,24 +2330,18 @@ int main() {
         [](const MeasurementProgressInfo&) {
             throw std::runtime_error("simulated scan UI notification failure");
         });
-    bool emptyLibraryStillRejected = false;
-    try {
-        (void)throwingScanProgressEngine.measureLibrary(emptyLibraryDir.string());
-    } catch (const std::runtime_error& error) {
-        emptyLibraryStillRejected =
-            std::string(error.what()).find("No usable WAV samples") != std::string::npos;
-    }
+    std::string throwingScanError;
+    const bool emptyLibraryStillRejected = measureLibraryThrows(
+        throwingScanProgressEngine, emptyLibraryDir.string(),
+        &throwingScanError);
     assert(emptyLibraryStillRejected);
+    assert(throwingScanError.find("No usable WAV samples") != std::string::npos);
     reportTestStage("empty-library: throwing progress callback rejected");
 
     MeasurementEngine cancelledLibraryEngine;
     cancelledLibraryEngine.requestCancel();
-    bool cancelledBeforeScan = false;
-    try {
-        (void)cancelledLibraryEngine.measureLibrary(emptyLibraryDir.string());
-    } catch (const std::runtime_error&) {
-        cancelledBeforeScan = true;
-    }
+    const bool cancelledBeforeScan = measureLibraryThrows(
+        cancelledLibraryEngine, emptyLibraryDir.string());
     assert(cancelledBeforeScan);
     reportTestStage("empty-library: cancellation check passed");
 

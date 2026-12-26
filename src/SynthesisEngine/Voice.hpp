@@ -9,6 +9,7 @@
 #include "DSP/Noise.hpp"
 #include "DSP/Filter.hpp"
 #include "DSP/ParallelFilterBank.hpp"
+#include "StringExcitation.hpp"
 #include "SympatheticResonance.hpp"
 #include "MechanicalNoise.hpp"
 #include <cmath>
@@ -84,7 +85,7 @@ public:
             20.0f, std::max(20.0f, sampleRate_ * 0.40f));
 
         // --- SIMD SoA resonator bank ---
-        const size_t n = std::min(key.partials.size(), ResonatorSoA::kMax);
+        const size_t n = std::min(key.partials.size(), kMaxPartialsPerVoice);
         soa_.count = 0;
         soa_.reset();
 
@@ -95,38 +96,58 @@ public:
         const float force = key.hasMeasuredVelocityTake
             ? 1.0f
             : clamp(std::pow(velocity_, velocityCurve), 0.0f, 1.0f);
+        // A piano's two or three strings are separate oscillators when
+        // the source measurement resolves their individual tuning. Older or
+        // unresolved profiles remain a single measured composite string bank;
+        // we never duplicate those spectra just because the key is physically
+        // multi-string. The procedural fallback already has deterministic
+        // non-zero stringDetuneCents and therefore uses the same unison path.
+        std::array<float, StringExcitationModel::kMaximumStrings>
+            centeredStringDetunes{};
+        const size_t renderStringCount =
+            StringExcitationModel::resolveDetunings(key, centeredStringDetunes);
+        const size_t partialsPerString = std::min(n, kMaxPartialsPerVoice);
+        const float stringGain = 1.0f /
+            static_cast<float>(renderStringCount);
+
         size_t written = 0;
-        for (size_t i = 0; i < n; ++i) {
-            const auto& p = key.partials[i];
-            if (!std::isfinite(p.frequencyRatio) ||
-                p.frequencyRatio < 0.5f || p.frequencyRatio > 48.0f ||
-                !std::isfinite(p.amplitude) || p.amplitude <= 0.0f ||
-                !std::isfinite(p.decayRate) || p.decayRate < 0.0f ||
-                !std::isfinite(p.phase) ||
-                !std::isfinite(p.confidence) || p.confidence < 0.02f)
-                continue;
-            const float baseFrequency = baseFundamentalHz_ * p.frequencyRatio;
-            const float frequency = baseFrequency * pitchBendRatio_;
-            if (!std::isfinite(frequency) ||
-                frequency >= sampleRate_ * 0.45f || frequency < 20.0f)
-                continue;
-            // Keep the measured velocity-layer gain curve intact. A 1.0
-            // clamp here flattened soft/forte RMS differences after the
-            // VoiceManager had already applied its measured loudness fit.
-            const float amplitude = clamp(p.amplitude, 0.0f, 16.0f);
-            const float amp = amplitude *
-                (key.hasMeasuredVelocityTake
-                    ? 1.0f : (0.55f + 0.45f * velocity_));
-            const float safeDecay = clamp(p.decayRate, 0.05f, 120.0f);
-            const float decay =
-                safeDecay * (1.0f + 0.25f * (1.0f - velocity_));
-            // Store the unbent frequency; pitch bend can then retune each lane
-            // without resetting its resonator state.
-            soa_.setup(written, baseFrequency, decay, amp, sampleRate_);
-            // Preserve the measured onset phase after detune and pitch bend.
-            soa_.exciteAtOutputPhase(
-                written, force * 0.75f, p.phase, frequency);
-            ++written;
+        for (size_t stringIndex = 0;
+             stringIndex < renderStringCount; ++stringIndex) {
+            const float stringFrequencyRatio =
+                centsToRatio(centeredStringDetunes[stringIndex]);
+            for (size_t i = 0; i < partialsPerString; ++i) {
+                const auto& p = key.partials[i];
+                if (!std::isfinite(p.frequencyRatio) ||
+                    p.frequencyRatio < 0.5f || p.frequencyRatio > 48.0f ||
+                    !std::isfinite(p.amplitude) || p.amplitude <= 0.0f ||
+                    !std::isfinite(p.decayRate) || p.decayRate < 0.0f ||
+                    !std::isfinite(p.phase) ||
+                    !std::isfinite(p.confidence) || p.confidence < 0.02f)
+                    continue;
+                const float baseFrequency = baseFundamentalHz_ *
+                    p.frequencyRatio * stringFrequencyRatio;
+                const float frequency = baseFrequency * pitchBendRatio_;
+                if (!std::isfinite(frequency) ||
+                    frequency >= sampleRate_ * 0.45f || frequency < 20.0f)
+                    continue;
+                // Keep the measured velocity-layer gain curve intact while
+                // dividing the coherent unison sum so adding real string
+                // lanes does not create an artificial level jump.
+                const float amplitude =
+                    clamp(p.amplitude, 0.0f, 16.0f) * stringGain;
+                const float amp = amplitude *
+                    (key.hasMeasuredVelocityTake
+                        ? 1.0f : (0.55f + 0.45f * velocity_));
+                const float safeDecay = clamp(p.decayRate, 0.05f, 120.0f);
+                const float decay =
+                    safeDecay * (1.0f + 0.25f * (1.0f - velocity_));
+                // Store the unbent frequency; pitch bend can then retune each
+                // independent string lane without resetting its phase state.
+                soa_.setup(written, baseFrequency, decay, amp, sampleRate_);
+                soa_.exciteAtOutputPhase(
+                    written, force * 0.75f, p.phase, frequency);
+                ++written;
+            }
         }
         soa_.count = written;
         // Pad to SIMD width (silent slots) — fewer loop tails in stepAll_

@@ -576,6 +576,16 @@ public:
         std::vector<std::string> files;
         std::error_code error;
         const auto root = std::filesystem::u8path(directory);
+        // Avoid constructing a recursive iterator for a known-empty folder.
+        // Besides saving work, this keeps empty-library diagnostics isolated
+        // from unrelated parent-directory traversal on Windows.
+        std::filesystem::directory_iterator direct(
+            root, std::filesystem::directory_options::skip_permission_denied,
+            error);
+        const std::filesystem::directory_iterator directEnd;
+        if (error || direct == directEnd)
+            return files;
+
         std::filesystem::recursive_directory_iterator it(
             root, std::filesystem::directory_options::skip_permission_denied,
             error);
@@ -637,6 +647,49 @@ public:
             const auto first = relative.begin();
             return first == relative.end() || *first != fs::path("..");
         };
+
+        // Parent-folder SFZ recovery is only useful when the selected
+        // sample root already contains at least one supported audio source.
+        // Without this guard, an empty folder in %TEMP% caused the search to
+        // recursively walk its parent and grandparent (often all of AppData),
+        // creating an unbounded, unrelated filesystem scan during an empty
+        // library check. A valid mapping must resolve at least one sample
+        // inside selectedRoot, so an empty audio root cannot produce a match.
+        const auto hasSupportedAudioInSelectedRoot = [&]() {
+            std::error_code scanError;
+            fs::recursive_directory_iterator it(
+                selectedRoot,
+                fs::directory_options::skip_permission_denied,
+                scanError);
+            const fs::recursive_directory_iterator end;
+            while (!scanError && it != end) {
+                std::error_code entryError;
+                if (it->is_regular_file(entryError) && !entryError) {
+                    const auto extension8 = it->path().extension().u8string();
+                    std::string extension(
+                        reinterpret_cast<const char*>(extension8.data()),
+                        extension8.size());
+                    std::transform(extension.begin(), extension.end(),
+                        extension.begin(), [](unsigned char ch) {
+                            return static_cast<char>(std::tolower(ch));
+                        });
+                    if (extension == ".wav" || extension == ".wave" ||
+                        extension == ".rf64" || extension == ".aiff" ||
+                        extension == ".aif" || extension == ".aifc" ||
+                        extension == ".flac" || extension == ".ncw" ||
+                        extension == ".mp3" || extension == ".m4a" ||
+                        extension == ".aac" || extension == ".wma" ||
+                        extension == ".mp4")
+                        return true;
+                }
+                it.increment(scanError);
+                if (scanError)
+                    scanError.clear();
+            }
+            return false;
+        };
+        if (!hasSupportedAudioInSelectedRoot())
+            return {};
 
         fs::path searchRoot = selectedRoot;
         for (size_t depth = 0; depth <= maxAncestorLevels; ++depth) {

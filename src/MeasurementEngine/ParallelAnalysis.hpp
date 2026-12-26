@@ -140,9 +140,8 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
                             key.releaseTime = analysis.releaseTime;
                             key.keyOffNoiseGain =
                                 0.03f + 0.02f * analysis.percussiveEnergy;
-                            if (jobs[i].midiNote < 30) key.numStrings = 1;
-                            else if (jobs[i].midiNote < 50) key.numStrings = 2;
-                            else key.numStrings = 3;
+                            key.numStrings = analysis.numStrings;
+                            key.stringDetuneCents = analysis.stringDetuneCents;
 
                             result.key = std::move(key);
 

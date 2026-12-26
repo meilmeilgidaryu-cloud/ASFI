@@ -6,6 +6,7 @@
 #include "CQT.hpp"
 #include "HPSS.hpp"
 #include "PartialRefiner.hpp"
+#include "UnisonDetuneEstimator.hpp"
 #include <vector>
 #include <cmath>
 #include <algorithm>
@@ -18,6 +19,9 @@ public:
         float fundamentalHz = 0.0f;
         float inharmonicityB = 0.0001f;
         float confidence = 0.0f;
+        int numStrings = 1;
+        std::array<float, 3> stringDetuneCents{0.0f, 0.0f, 0.0f};
+        bool stringDetuningMeasured = false;
         std::vector<Partial> partials;
         std::vector<ModalResonatorParams> bodyModes;
         MultiStageDecay decay;
@@ -227,15 +231,10 @@ public:
                     magnitude <= averageMagnitude[bin + 1])
                     continue;
 
-                const int nearestHarmonic = std::max(
-                    1, static_cast<int>(std::lround(frequency / expectedF0)));
-                const float harmonicHz = nearestHarmonic * expectedF0;
-                const float harmonicDistanceCents = 1200.0f *
-                    std::log2(std::max(1.0f, frequency) /
-                              std::max(1.0f, harmonicHz));
-                if (std::abs(harmonicDistanceCents) < 85.0f)
-                    continue;
-
+                // Do not classify peaks against integer harmonics here.
+                // Piano strings follow the stiff-string series and can be
+                // more than 85 cents above an integer harmonic at high order.
+                // The final string-vs-body decision is made after B is fitted.
                 const float bandwidth = std::max(
                     1.0f, frequencies[bin + 1] - frequencies[bin - 1]);
                 const float q = clamp(frequency / bandwidth, 1.0f, 30.0f);
@@ -267,16 +266,6 @@ public:
                 resonanceCandidates.push_back(candidate);
             }
         }
-        std::sort(resonanceCandidates.begin(), resonanceCandidates.end(),
-            [](const auto& left, const auto& right) {
-                return left.strength > right.strength;
-            });
-        constexpr size_t kMaximumMeasuredBodyModes = 6;
-        if (resonanceCandidates.size() > kMaximumMeasuredBodyModes)
-            resonanceCandidates.resize(kMaximumMeasuredBodyModes);
-        result.bodyModes.reserve(resonanceCandidates.size());
-        for (const auto& candidate : resonanceCandidates)
-            result.bodyModes.push_back(candidate.mode);
         for (float& energy : result.spectralBandEnergy)
             energy *= invSpectralFrames;
 
@@ -403,11 +392,30 @@ public:
         // Fit measured partials jointly to estimate the actual tuning and
         // stiff-string inharmonicity coefficient.
         std::vector<std::pair<float, float>> peaksForInh;
-        for (const auto& partial : refined)
+        std::vector<std::pair<float, float>> lowerStringPeaks;
+        for (const auto& partial : refined) {
             peaksForInh.emplace_back(partial.frequency, partial.amplitude);
+            // A strong non-harmonic body peak can lie within +/-10% of a
+            // high integer harmonic and pull the joint fit toward B=0.
+            // Fit the low string modes separately first; they provide a
+            // cleaner tuning anchor before high partials/body modes are used.
+            const float expectedRatio = partial.frequency / expectedF0;
+            if (std::isfinite(expectedRatio) &&
+                expectedRatio >= 0.70f && expectedRatio <= 5.5f)
+                lowerStringPeaks.emplace_back(
+                    partial.frequency, partial.amplitude);
+        }
 
-        const auto inh = InharmonicityEstimator::estimate(
+        auto inh = InharmonicityEstimator::estimate(
             peaksForInh, expectedF0);
+        const auto lowerStringFit = InharmonicityEstimator::estimate(
+            lowerStringPeaks, expectedF0);
+        if (lowerStringFit.numPartialsUsed >= 3 &&
+            lowerStringFit.confidence >= 0.45f &&
+            std::isfinite(lowerStringFit.B) &&
+            lowerStringFit.B >= 0.0f && lowerStringFit.B <= 0.02f) {
+            inh = lowerStringFit;
+        }
         result.inharmonicityB = inh.B;
         const float measuredF0 = std::isfinite(inh.f0) && inh.f0 > 0.0f
             ? inh.f0 : expectedF0;
@@ -420,6 +428,139 @@ public:
         PartialRefiner::estimateEnginePhases(
             result.partials, samples, numSamples, sampleRate,
             measuredF0, result.onsetDelayMs);
+
+        // Filter independent body resonances against the fitted stiff-string
+        // series, not integer harmonics. For a piano partial
+        // f(n)=n*f0*sqrt(1+B*n^2), upper modes can be shifted by more than
+        // 85 cents from n*f0. Those real string peaks previously became
+        // separately excited pure-tone body modes and sounded like whistles.
+        const auto matchesStiffStringPartial = [&](float candidateHz) {
+            if (!std::isfinite(candidateHz) || candidateHz <= 0.0f ||
+                !std::isfinite(measuredF0) || measuredF0 <= 0.0f)
+                return false;
+
+            const auto matchesAtB = [&](float b) {
+                for (int harmonic = 1; harmonic <= 64; ++harmonic) {
+                    const float expected = inharmonicPartialFreq(
+                        measuredF0, b, harmonic);
+                    if (!std::isfinite(expected) || expected <= 0.0f)
+                        continue;
+                    const float cents = 1200.0f * std::log2(
+                        candidateHz / expected);
+                    if (std::abs(cents) <= 68.0f)
+                        return true;
+                    if (expected > candidateHz * 1.10f)
+                        break;
+                }
+                return false;
+            };
+
+            if (std::isfinite(inh.B) && inh.confidence >= 0.35f)
+                return matchesAtB(std::clamp(inh.B, 0.0f, 0.02f));
+
+            // If B cannot be fitted reliably (short/quiet note), be
+            // conservative: do not excite a narrow body mode if it could
+            // plausibly be a piano string partial over the bounded B range.
+            // This deliberately prefers omitting an uncertain body resonance
+            // over creating a long-lived electronic whistle.
+            constexpr float kMaximumFallbackInharmonicity = 0.02f;
+            constexpr float kFallbackBStep = 0.00025f;
+            for (float b = 0.0f; b <=
+                 kMaximumFallbackInharmonicity + 0.5f * kFallbackBStep;
+                 b += kFallbackBStep) {
+                if (matchesAtB(b))
+                    return true;
+            }
+            return false;
+        };
+
+        std::vector<ResonanceCandidate> bodyOnlyCandidates;
+        bodyOnlyCandidates.reserve(resonanceCandidates.size());
+        for (const auto& candidate : resonanceCandidates) {
+            if (!matchesStiffStringPartial(candidate.mode.frequency))
+                bodyOnlyCandidates.push_back(candidate);
+        }
+        std::sort(bodyOnlyCandidates.begin(), bodyOnlyCandidates.end(),
+            [](const auto& left, const auto& right) {
+                return left.strength > right.strength;
+            });
+        constexpr size_t kMaximumMeasuredBodyModes = 6;
+        if (bodyOnlyCandidates.size() > kMaximumMeasuredBodyModes)
+            bodyOnlyCandidates.resize(kMaximumMeasuredBodyModes);
+        result.bodyModes.reserve(bodyOnlyCandidates.size());
+        for (const auto& candidate : bodyOnlyCandidates)
+            result.bodyModes.push_back(candidate.mode);
+
+        // String count is a physical piano register estimate; independent
+        // string detuning is enabled only when the source waveform resolves
+        // every string in a sustained upper partial. Otherwise retain the
+        // already-measured composite partial and do not fabricate unison lanes.
+        const int estimatedMidi = static_cast<int>(std::lround(
+            69.0f + 12.0f * std::log2(expectedF0 / 440.0f)));
+        result.numStrings = estimatedMidi < 30 ? 1
+            : (estimatedMidi < 50 ? 2 : 3);
+        if (result.numStrings > 1) {
+            // Require the same split-string tuning to be visible in two
+            // independent upper partials. A lone close peak can be a body
+            // resonance or transient sideband rather than a piano string.
+            std::array<const PartialRefiner::RefinedPartial*, 2> probes{};
+            std::array<float, 2> probeScores{};
+            for (const auto& partial : refined) {
+                const float ratio = partial.frequency / measuredF0;
+                if (!std::isfinite(ratio) || ratio < 2.5f || ratio > 8.5f ||
+                    partial.frequency >= sampleRate * 0.35f ||
+                    !std::isfinite(partial.amplitude) ||
+                    !std::isfinite(partial.confidence))
+                    continue;
+                const float score = partial.amplitude *
+                    clamp(partial.confidence, 0.0f, 1.0f);
+                if (score <= 0.0f)
+                    continue;
+
+                const bool distinctFromFirst = !probes[0] ||
+                    std::abs(partial.frequency - probes[0]->frequency) >
+                        measuredF0 * 0.35f;
+                if (distinctFromFirst && score > probeScores[0]) {
+                    probes[1] = probes[0];
+                    probeScores[1] = probeScores[0];
+                    probes[0] = &partial;
+                    probeScores[0] = score;
+                } else if (distinctFromFirst && score > probeScores[1]) {
+                    probes[1] = &partial;
+                    probeScores[1] = score;
+                } else if (!distinctFromFirst && score > probeScores[0]) {
+                    probes[0] = &partial;
+                    probeScores[0] = score;
+                }
+            }
+
+            if (probes[0] && probes[1]) {
+                const auto firstUnison = UnisonDetuneEstimator::estimate(
+                    samples, numSamples, sampleRate, probes[0]->frequency,
+                    result.numStrings, result.onsetDelayMs, result.attackTime);
+                const auto secondUnison = UnisonDetuneEstimator::estimate(
+                    samples, numSamples, sampleRate, probes[1]->frequency,
+                    result.numStrings, result.onsetDelayMs, result.attackTime);
+                if (firstUnison.measured && secondUnison.measured) {
+                    float maximumOffsetMismatch = 0.0f;
+                    std::array<float, 3> averagedOffsets{};
+                    for (size_t stringIndex = 0;
+                         stringIndex < averagedOffsets.size(); ++stringIndex) {
+                        maximumOffsetMismatch = std::max(
+                            maximumOffsetMismatch,
+                            std::abs(firstUnison.detuneCents[stringIndex] -
+                                     secondUnison.detuneCents[stringIndex]));
+                        averagedOffsets[stringIndex] = 0.5f *
+                            (firstUnison.detuneCents[stringIndex] +
+                             secondUnison.detuneCents[stringIndex]);
+                    }
+                    if (maximumOffsetMismatch <= 1.0f) {
+                        result.stringDetuneCents = averagedOffsets;
+                        result.stringDetuningMeasured = true;
+                    }
+                }
+            }
+        }
 
         const float separationRatio = hEnergy + pEnergy > 1.0e-8f
             ? hEnergy / (hEnergy + pEnergy) : 0.5f;

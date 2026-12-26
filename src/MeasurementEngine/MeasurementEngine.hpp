@@ -86,9 +86,8 @@ public:
         key.confidence = result.confidence;
         key.releaseTime = 0.08f + 0.05f * (1.0f - static_cast<float>(midiNote - 21) / 87.0f);
         key.keyOffNoiseGain = 0.03f + 0.02f * result.percussiveEnergy;
-        if (midiNote < 30) key.numStrings = 1;
-        else if (midiNote < 50) key.numStrings = 2;
-        else key.numStrings = 3;
+        key.numStrings = result.numStrings;
+        key.stringDetuneCents = result.stringDetuneCents;
         return key;
     }
 
@@ -283,6 +282,27 @@ public:
         emitProgress_(0.0f, "Preparing measurement",
                       "Initializing sample-library scan", 0, 0, 0);
 
+        // A truly empty selected root cannot resolve an SFZ region or expose
+        // any audio asset. Reject it before entering the large discovery path;
+        // this also prevents Debug builds from descending into irrelevant
+        // filesystem work when a user selects an empty temporary folder.
+        if (cancellationRequested())
+            throw std::runtime_error("Measurement cancelled");
+        if (selectedSfzFile.empty()) {
+            std::error_code rootEntriesError;
+            const auto selectedRoot = std::filesystem::u8path(directory);
+            const std::filesystem::directory_iterator rootEntries(
+                selectedRoot,
+                std::filesystem::directory_options::skip_permission_denied,
+                rootEntriesError);
+            const std::filesystem::directory_iterator rootEntriesEnd;
+            if (rootEntriesError || rootEntries == rootEntriesEnd) {
+                report("Scan stopped: selected sample folder is empty or unavailable");
+                throw std::runtime_error(
+                    "No usable WAV samples were found: selected sample folder is empty or unavailable.");
+            }
+        }
+
         std::vector<KontaktSampleRef> allSamples;
         if (!selectedSfzFile.empty() &&
             !std::filesystem::is_regular_file(
@@ -302,9 +322,38 @@ public:
         if (!selectedSfzFile.empty()) {
             sfzFiles.push_back(selectedSfzFile);
         } else {
+            emitProgress_(0.011f, "Searching selected folder for SFZ definitions",
+                          "Checking SFZ files in the selected sample root", 0, 0, 0);
             const auto directSfzFiles = SfzParser::findSfzFiles(directory);
-            sfzFiles =
-                SfzParser::findSfzFilesForSampleDirectory(directory, 2);
+            emitProgress_(0.015f, "Searching selected folder for SFZ definitions",
+                          std::to_string(directSfzFiles.size()) +
+                              " SFZ definition(s) found in the selected root",
+                          directSfzFiles.size(), directSfzFiles.size(), 0);
+            // Empty selected roots cannot resolve any SFZ sample path.
+            // Avoid asking the parent-search helper to walk unrelated folders
+            // above a truly empty %TEMP% / user-selected directory.
+            std::error_code rootEntriesError;
+            const std::filesystem::directory_iterator rootEntries(
+                std::filesystem::u8path(directory),
+                std::filesystem::directory_options::skip_permission_denied,
+                rootEntriesError);
+            const std::filesystem::directory_iterator rootEntriesEnd;
+            const bool selectedRootHasEntries =
+                !rootEntriesError && rootEntries != rootEntriesEnd;
+            if (selectedRootHasEntries) {
+                emitProgress_(0.016f, "Searching parent folders for matching SFZ definitions",
+                              "Looking for mappings that resolve to existing audio under the selected root",
+                              0, 0, 0);
+                sfzFiles =
+                    SfzParser::findSfzFilesForSampleDirectory(directory, 2);
+            } else {
+                sfzFiles = directSfzFiles;
+                report("SFZ parent search skipped: selected sample folder is empty");
+            }
+            emitProgress_(0.018f, "Searching parent folders for matching SFZ definitions",
+                          std::to_string(sfzFiles.size()) +
+                              " SFZ definition(s) match existing samples under the selected root",
+                          sfzFiles.size(), sfzFiles.size(), 0);
             recoveredSfzFromParent = !sfzFiles.empty() &&
                 std::none_of(sfzFiles.begin(), sfzFiles.end(),
                     [&](const std::string& candidate) {
@@ -441,8 +490,13 @@ public:
                           mergeTotal, mergeTotal, 0);
         }
         if (allSamples.empty()) {
+            emitProgress_(0.085f, "Inspecting Kontakt assets",
+                          "Checking Kontakt container metadata after audio discovery returned no playable source",
+                          0, 0, 0);
             const KontaktAssetInventory kontaktAssets =
                 KontaktMapper::inspectKontaktAssets(directory);
+            emitProgress_(0.09f, "Kontakt asset inventory complete",
+                          "Kontakt metadata scan completed", 1, 1, 0);
             const auto megabytes = [](std::uintmax_t bytes) {
                 return static_cast<double>(bytes) / (1024.0 * 1024.0);
             };
@@ -811,8 +865,8 @@ public:
                     event.hasStereoFeatures = tonal.stereoMeasured;
                     key.keyOffNoiseGain = 0.03f + 0.02f * tonal.percussiveEnergy;
                     key.confidence = tonal.confidence;
-                    key.numStrings = event.midiNote < 30 ? 1
-                        : (event.midiNote < 50 ? 2 : 3);
+                    key.numStrings = tonal.numStrings;
+                    key.stringDetuneCents = tonal.stringDetuneCents;
                     event.hasTonalFeatures = true;
                 }
             }
@@ -1120,6 +1174,22 @@ public:
 
         // Aggregate: best score per (midi, mic), then blend mics into primary keys
         // map key: midi * 10 + micSlot
+        const auto hasResolvedUnisonDetune = [](const KeyProfile& key) {
+            if (key.numStrings <= 1)
+                return false;
+            float minimum = std::isfinite(key.stringDetuneCents[0])
+                ? key.stringDetuneCents[0] : 0.0f;
+            float maximum = minimum;
+            const size_t count = static_cast<size_t>(
+                std::clamp(key.numStrings, 1, 3));
+            for (size_t index = 1; index < count; ++index) {
+                const float detune = std::isfinite(key.stringDetuneCents[index])
+                    ? key.stringDetuneCents[index] : 0.0f;
+                minimum = std::min(minimum, detune);
+                maximum = std::max(maximum, detune);
+            }
+            return maximum - minimum > 0.08f;
+        };
         std::map<int, std::map<MicSlot, KeyProfile>> bestPerNoteMic;
         std::map<int, std::map<MicSlot, float>> scorePer;
         std::map<int, std::map<MicSlot, int>> layerCount;
@@ -1218,6 +1288,11 @@ public:
                 cur.inharmonicityB = 0.5f * (cur.inharmonicityB + r.key.inharmonicityB);
                 cur.confidence = std::min(0.98f, cur.confidence + 0.02f);
             }
+            // Preserve a resolved unison split even when the strongest Take
+            // for this note had insufficient duration to measure beating.
+            if (hasResolvedUnisonDetune(r.key) &&
+                !hasResolvedUnisonDetune(cur))
+                cur.stringDetuneCents = r.key.stringDetuneCents;
             // The static fallback represents the full set of measured Takes
             // for this key/mic, so combine their timing with a true running
             // mean instead of keeping the first sample's onset offset.
@@ -1280,6 +1355,9 @@ public:
                     }
                     if (best.bodyModes.size() > blended.bodyModes.size())
                         blended.bodyModes = best.bodyModes;
+                    if (hasResolvedUnisonDetune(best) &&
+                        !hasResolvedUnisonDetune(blended))
+                        blended.stringDetuneCents = best.stringDetuneCents;
                     blended.confidence = std::max(blended.confidence, best.confidence);
                     blendWeightSum = combinedMicWeight;
                 }
