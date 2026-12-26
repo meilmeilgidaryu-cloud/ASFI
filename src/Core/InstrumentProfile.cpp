@@ -9,7 +9,7 @@
 namespace sfs {
 
 static constexpr uint32_t kProfileMagic = 0x53465350; // "SFSP"
-static constexpr uint32_t kProfileFormatVersion = 5;
+static constexpr uint32_t kProfileFormatVersion = 6;
 static constexpr uint32_t kMaximumProfileStringBytes = 1u << 20;
 static constexpr uint32_t kMaximumVelocityTakesPerKey = 16384;
 static constexpr uint32_t kMaximumMicrophoneProfiles = 128;
@@ -42,7 +42,7 @@ bool saveInstrumentProfile(const InstrumentProfile& profile,
         !writeString(profile.manufacturer) ||
         !writeString(profile.model) ||
         !writeString(profile.measurementEngineVersion) ||
-        !writeString("5.0"))
+        !writeString("6.0"))
         return false;
 
     writePod(profile.profileId);
@@ -437,6 +437,80 @@ bool saveInstrumentProfile(const InstrumentProfile& profile,
                                     event.tonalFeatures.partials.size()))
                 return false;
         } else if (!writeUnisonPhasors(noUnisonPhasors, 0)) {
+            return false;
+        }
+    }
+
+    // V6 append-only sidecar stores residual partial envelopes independently
+    // for the primary, microphone, velocity/RR and tonal event profiles.
+    const auto writePartialEnvelopes = [&](
+        const std::vector<PartialAmplitudeEnvelope>& values,
+        size_t expectedPartials) {
+        if (values.size() > kMaxPartialsPerVoice ||
+            (!values.empty() && values.size() != expectedPartials))
+            return false;
+        const uint32_t count = static_cast<uint32_t>(values.size());
+        writePod(count);
+        for (const auto& value : values) {
+            if (value.validKnots > PartialAmplitudeEnvelope::kKnotCount ||
+                !std::isfinite(value.confidence) ||
+                value.confidence < 0.0f || value.confidence > 1.0f ||
+                (value.measured && value.validKnots < 5))
+                return false;
+            writePod(value.validKnots);
+            writePod(value.confidence);
+            writePod(value.measured);
+            out.write(reinterpret_cast<const char*>(value.residualScale.data()),
+                      sizeof(float) * value.residualScale.size());
+            if (!out.good())
+                return false;
+        }
+        return out.good();
+    };
+    for (int keyIndex = 0; keyIndex < numKeys; ++keyIndex) {
+        const auto& key = profile.keys[static_cast<size_t>(keyIndex)];
+        if (!writePartialEnvelopes(key.partialEnvelopes, key.partials.size()))
+            return false;
+    }
+    for (size_t micIndex = 0; micIndex < kMaxMicSlots; ++micIndex) {
+        for (int keyIndex = 0; keyIndex < numKeys; ++keyIndex) {
+            const auto& key = profile.micKeys[micIndex]
+                [static_cast<size_t>(keyIndex)];
+            if (!writePartialEnvelopes(key.partialEnvelopes, key.partials.size()))
+                return false;
+        }
+    }
+    const auto writeTakeSetEnvelopes = [&](const KeyVelocityTakes& takeSet) {
+        const size_t count = std::min(
+            takeSet.takes.size(),
+            static_cast<size_t>(kMaximumVelocityTakesPerKey));
+        for (size_t index = 0; index < count; ++index) {
+            const auto& take = takeSet.takes[index];
+            if (!writePartialEnvelopes(
+                    take.partialEnvelopes, take.partials.size()))
+                return false;
+        }
+        return true;
+    };
+    for (int keyIndex = 0; keyIndex < numKeys; ++keyIndex) {
+        if (!writeTakeSetEnvelopes(
+                profile.keyVelocityTakes[static_cast<size_t>(keyIndex)]))
+            return false;
+    }
+    for (size_t micIndex = 0; micIndex < kMaxMicSlots; ++micIndex) {
+        for (int keyIndex = 0; keyIndex < numKeys; ++keyIndex) {
+            if (!writeTakeSetEnvelopes(profile.micKeyVelocityTakes[micIndex]
+                    [static_cast<size_t>(keyIndex)]))
+                return false;
+        }
+    }
+    const std::vector<PartialAmplitudeEnvelope> noPartialEnvelopes;
+    for (const auto& event : profile.sampleEventTakes) {
+        if (event.hasTonalFeatures) {
+            if (!writePartialEnvelopes(event.tonalFeatures.partialEnvelopes,
+                                       event.tonalFeatures.partials.size()))
+                return false;
+        } else if (!writePartialEnvelopes(noPartialEnvelopes, 0)) {
             return false;
         }
     }
@@ -1002,6 +1076,85 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
             } else {
                 std::vector<UnisonPartialPhasors> discarded;
                 if (!readUnisonPhasors(discarded, 0))
+                    return false;
+            }
+        }
+    }
+
+    if (version >= 6) {
+        const auto readPartialEnvelopes = [&](
+            std::vector<PartialAmplitudeEnvelope>& values,
+            size_t expectedPartials) {
+            uint32_t count = 0;
+            if (!readPod(count) || count > kMaxPartialsPerVoice ||
+                (count != 0 && count != expectedPartials))
+                return false;
+            values.resize(count);
+            for (auto& value : values) {
+                if (!readPod(value.validKnots) ||
+                    !readPod(value.confidence) ||
+                    !readPod(value.measured))
+                    return false;
+                in.read(reinterpret_cast<char*>(value.residualScale.data()),
+                        sizeof(float) * value.residualScale.size());
+                if (!in.good() ||
+                    value.validKnots > PartialAmplitudeEnvelope::kKnotCount ||
+                    !std::isfinite(value.confidence) ||
+                    value.confidence < 0.0f || value.confidence > 1.0f ||
+                    (value.measured && value.validKnots < 5))
+                    return false;
+                for (const float scale : value.residualScale) {
+                    if (!std::isfinite(scale) || scale < 0.25f || scale > 4.0f)
+                        return false;
+                }
+                if (!value.measured && value.validKnots != 0)
+                    return false;
+            }
+            return in.good();
+        };
+        for (int keyIndex = 0; keyIndex < profile.numKeys; ++keyIndex) {
+            auto& key = profile.keys[static_cast<size_t>(keyIndex)];
+            if (!readPartialEnvelopes(key.partialEnvelopes, key.partials.size()))
+                return false;
+        }
+        for (size_t micIndex = 0; micIndex < kMaxMicSlots; ++micIndex) {
+            for (int keyIndex = 0; keyIndex < profile.numKeys; ++keyIndex) {
+                auto& key = profile.micKeys[micIndex]
+                    [static_cast<size_t>(keyIndex)];
+                if (!readPartialEnvelopes(
+                        key.partialEnvelopes, key.partials.size()))
+                    return false;
+            }
+        }
+        const auto readTakeSetEnvelopes = [&](KeyVelocityTakes& takeSet) {
+            for (auto& take : takeSet.takes) {
+                if (!readPartialEnvelopes(
+                        take.partialEnvelopes, take.partials.size()))
+                    return false;
+            }
+            return true;
+        };
+        for (int keyIndex = 0; keyIndex < profile.numKeys; ++keyIndex) {
+            if (!readTakeSetEnvelopes(
+                    profile.keyVelocityTakes[static_cast<size_t>(keyIndex)]))
+                return false;
+        }
+        for (size_t micIndex = 0; micIndex < kMaxMicSlots; ++micIndex) {
+            for (int keyIndex = 0; keyIndex < profile.numKeys; ++keyIndex) {
+                if (!readTakeSetEnvelopes(profile.micKeyVelocityTakes[micIndex]
+                        [static_cast<size_t>(keyIndex)]))
+                    return false;
+            }
+        }
+        for (auto& event : profile.sampleEventTakes) {
+            if (event.hasTonalFeatures) {
+                if (!readPartialEnvelopes(
+                        event.tonalFeatures.partialEnvelopes,
+                        event.tonalFeatures.partials.size()))
+                    return false;
+            } else {
+                std::vector<PartialAmplitudeEnvelope> discarded;
+                if (!readPartialEnvelopes(discarded, 0))
                     return false;
             }
         }
