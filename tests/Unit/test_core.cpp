@@ -1019,6 +1019,19 @@ int main() {
                "sample=samples/bad.wav\n"
                "key=not-a-number\n";
     }
+    const auto defaultVelocitySfzPath = sfzDir / "default-velocity.sfz";
+    {
+        std::ofstream out(defaultVelocitySfzPath);
+        out << "<region> sample=\"single-layer C4.wav\" key=60\n";
+    }
+    const auto defaultVelocityRegions =
+        SfzParser::parse(defaultVelocitySfzPath.string(), sfzDir.string());
+    assert(defaultVelocityRegions.size() == 1);
+    assert(defaultVelocityRegions[0].velocityRangeKnown);
+    assert(!defaultVelocityRegions[0].hasExplicitVelocityMapping);
+    assert(defaultVelocityRegions[0].midiVelocityMin == 1);
+    assert(defaultVelocityRegions[0].midiVelocityMax == 127);
+
     const auto parsedRegions = SfzParser::parse(sfzPath.string(), sfzDir.string());
     assert(parsedRegions.size() == 1);
     assert(parsedRegions[0].midiNote == 60);
@@ -1732,6 +1745,24 @@ int main() {
     unknownVelocityMap.takes.push_back(VelocityTakeProfile{});
     unknownVelocityMap.completeMissingVelocities();
     assert(unknownVelocityMap.takesForVelocity(64).empty());
+
+    // An unlayered SFZ region is a valid full-range Take. It can serve
+    // every input velocity, but none of those values are falsely labeled as
+    // independently measured velocity layers.
+    KeyVelocityTakes defaultRangeMap;
+    VelocityTakeProfile defaultRangeTake;
+    defaultRangeTake.velocityRangeKnown = true;
+    defaultRangeTake.hasExplicitVelocityMapping = false;
+    defaultRangeTake.midiVelocityMin = 1;
+    defaultRangeTake.midiVelocityMax = 127;
+    defaultRangeMap.takes.push_back(defaultRangeTake);
+    defaultRangeMap.completeMissingVelocities();
+    assert(defaultRangeMap.takesForVelocity(1).size() == 1);
+    assert(defaultRangeMap.takesForVelocity(64).front() == 0);
+    assert(defaultRangeMap.takesForVelocity(127).front() == 0);
+    assert(!defaultRangeMap.isVelocityMeasured(1));
+    assert(!defaultRangeMap.isVelocityMeasured(64));
+    assert(!defaultRangeMap.isVelocityMeasured(127));
 
     KeyVelocityTakes filenameHintOnlyMap;
     VelocityTakeProfile filenameHintTake;

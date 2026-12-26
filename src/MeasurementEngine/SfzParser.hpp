@@ -255,8 +255,13 @@ public:
 
                 ref.velocityMin = velocityLow / 127.0f;
                 ref.velocityMax = velocityHigh / 127.0f;
-                ref.velocityRangeKnown = hasVelocityLow || hasVelocityHigh;
-                ref.hasExplicitVelocityMapping = ref.velocityRangeKnown;
+                // SFZ specifies lovel=0 and hivel=127 when omitted. Preserve
+                // that default as a full-range mapping, while keeping the
+                // explicit flag false so diagnostics distinguish authored
+                // velocity layers from a single region covering all velocities.
+                ref.velocityRangeKnown = true;
+                ref.hasExplicitVelocityMapping =
+                    hasVelocityLow || hasVelocityHigh;
                 ref.hasVelocityHint = false;
                 ref.midiVelocityMin = velocityLow == 0 ? 1 : velocityLow;
                 ref.midiVelocityMax = velocityHigh;
