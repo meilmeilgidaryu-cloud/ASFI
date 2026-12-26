@@ -1506,6 +1506,66 @@ int main() {
     assert(std::abs(energyNormalized[1].amplitude /
                     energyNormalized[0].amplitude - 0.5f) < 1.0e-5f);
 
+    // A stiff piano string's 20th partial can sit close to the 30th integer
+    // harmonic. The renderer must recover its actual stiff-string mode number,
+    // not blend it toward the incorrectly rounded 30th-mode frequency.
+    {
+        constexpr float stiffF0 = 110.0f;
+        constexpr float stiffB = 0.003f;
+        constexpr int actualMode = 20;
+        const float measuredFrequency =
+            inharmonicPartialFreq(stiffF0, stiffB, actualMode);
+        const PartialRefiner::RefinedPartial highStiffPartial{
+            measuredFrequency, 1.0f, 0.2f, 0.98f, 2.0f, 30
+        };
+        const auto corrected = PartialRefiner::toEnginePartials(
+            std::vector<PartialRefiner::RefinedPartial>{highStiffPartial},
+            stiffF0, stiffB);
+        assert(corrected.size() == 1);
+        assert(std::abs(corrected.front().frequencyRatio -
+                        measuredFrequency / stiffF0) < 1.0e-4f);
+    }
+
+    // A measured static key already contains the string partial bank. It must
+    // render identically at full velocity whether or not it also has a
+    // dedicated velocity Take; a second synthetic waveguide would add an
+    // unrelated fundamental and create beating.
+    {
+        KeyProfile staticMeasured;
+        staticMeasured.fundamentalHz = midiNoteToHz(60);
+        staticMeasured.partials = {
+            {1.0f, 0.60f, 0.1f, 1.2f, 0.0f, 1.0f},
+            {2.0002f, 0.28f, 0.3f, 1.8f, 0.0f, 0.95f},
+            {3.0010f, 0.12f, 0.7f, 2.4f, 0.0f, 0.90f}
+        };
+        staticMeasured.decay.numStages = 1;
+        staticMeasured.decay.stages[0] = {0.0f, 0.7f};
+        staticMeasured.hasMeasuredVelocityTake = false;
+        KeyProfile withVelocityTake = staticMeasured;
+        withVelocityTake.hasMeasuredVelocityTake = true;
+
+        Voice staticVoice;
+        Voice takeVoice;
+        staticVoice.prepare(48000.0f);
+        takeVoice.prepare(48000.0f);
+        NoteOnEvent fullVelocity;
+        fullVelocity.midiNote = 60;
+        fullVelocity.velocity = 1.0f;
+        staticVoice.noteOn(fullVelocity, staticMeasured, {});
+        takeVoice.noteOn(fullVelocity, withVelocityTake, {});
+
+        std::array<float, 1024> staticLeft{}, staticRight{};
+        std::array<float, 1024> takeLeft{}, takeRight{};
+        staticVoice.processBlock(
+            staticLeft.data(), staticRight.data(), staticLeft.size());
+        takeVoice.processBlock(
+            takeLeft.data(), takeRight.data(), takeLeft.size());
+        for (size_t frame = 0; frame < staticLeft.size(); ++frame) {
+            assert(std::abs(staticLeft[frame] - takeLeft[frame]) < 1.0e-7f);
+            assert(std::abs(staticRight[frame] - takeRight[frame]) < 1.0e-7f);
+        }
+    }
+
     // A persistent non-harmonic peak is recorded as a body resonance mode,
     // separately from the note's harmonic partial series.
     std::vector<float> resonantNote(16384);
