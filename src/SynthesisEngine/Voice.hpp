@@ -13,6 +13,7 @@
 #include "SympatheticResonance.hpp"
 #include "MechanicalNoise.hpp"
 #include <cmath>
+#include <memory>
 
 namespace sfs {
 
@@ -42,6 +43,11 @@ public:
         toneFilter_.setLowpass(8000.0f, 0.707f, sampleRate);
         residualFilter_.setHighShelf(3000.0f, 0.7f, -3.0f, sampleRate);
         residualBank_.setupResidualBands(sampleRate);
+        if (!transientState_)
+            transientState_ = std::make_unique<TransientState>();
+        transientState_->toneFilter.setLowpass(8000.0f, 0.707f, sampleRate);
+        transientState_->toneFilter.reset();
+        transientState_->dcBlock.reset();
         dcBlock_.reset();
         brightness_ = 0.5f;
     }
@@ -189,6 +195,13 @@ public:
         }
         residualBank_.applyBandEnergy(safeBandEnergy, sampleRate_);
         residualBank_.reset();
+        if (transientState_) {
+            transientState_->toneFilter.reset();
+            transientState_->dcBlock.reset();
+        }
+        prepareResidualEnvelope_(key.residual);
+        if (!pendingKeyOnTrigger_)
+            triggerResidualEnvelope_();
 
         // Keep tone filter on current brightness
         setBrightness(brightness_);
@@ -226,9 +239,14 @@ public:
         waveguide_.reset();
         waveguideEnabled_ = false;
         mech_.reset();
+        resetResidualEnvelope_();
         toneFilter_.reset();
         residualFilter_.reset();
         residualBank_.reset();
+        if (transientState_) {
+            transientState_->toneFilter.reset();
+            transientState_->dcBlock.reset();
+        }
         dcBlock_.reset();
     }
 
@@ -314,6 +332,17 @@ public:
     }
 
 private:
+    struct TransientState {
+        BiquadFilter toneFilter;
+        DCBlocker dcBlock;
+        float amplitude = 0.0f;
+        float attack = 0.0f;
+        float decay = 1.0f;
+        float attackCoefficient = 1.0f;
+        float decayCoefficient = 0.99f;
+        bool envelopeActive = false;
+    };
+
     void updateStereoPan_() noexcept {
         // Piano perspective: low keys sit left, high keys right. Width=0 is
         // mono-centred; width=1 spans the keyboard with equal-power panning.
@@ -345,6 +374,65 @@ private:
         releaseCoeff_ = std::exp(-sampleInterval_ / std::max(release, 0.01f));
     }
 
+    void prepareResidualEnvelope_(const NoiseStatistics& stats) noexcept {
+        if (!transientState_)
+            return;
+        auto& envelope = *transientState_;
+        const float energy = std::isfinite(stats.energy)
+            ? clamp(stats.energy, 0.0f, 0.35f) : 0.0f;
+        envelope.amplitude = energy * velocity_ * 0.12f;
+
+        const float attackMs = std::isfinite(stats.attackMs)
+            ? clamp(stats.attackMs, 0.1f, 100.0f) : 5.0f;
+        const float attackSeconds = attackMs * 0.001f;
+        constexpr float kLogTen = 2.302585092994046f;
+        envelope.attackCoefficient = clamp(
+            -std::expm1(-kLogTen /
+                (attackSeconds * std::max(sampleRate_, 1.0f))),
+            0.0f, 1.0f);
+
+        const float decayRate = std::isfinite(stats.decayRate) &&
+                stats.decayRate > 0.1f
+            ? clamp(stats.decayRate, 5.0f, 120.0f) : 20.0f;
+        envelope.decayCoefficient = decayFactor(
+            decayRate, std::max(sampleRate_, 1.0f));
+        resetResidualEnvelope_();
+    }
+
+    void triggerResidualEnvelope_() noexcept {
+        if (!transientState_)
+            return;
+        auto& envelope = *transientState_;
+        envelope.attack = 0.0f;
+        envelope.decay = 1.0f;
+        envelope.envelopeActive = envelope.amplitude > 1.0e-8f;
+    }
+
+    void resetResidualEnvelope_() noexcept {
+        if (!transientState_)
+            return;
+        auto& envelope = *transientState_;
+        envelope.attack = 0.0f;
+        envelope.decay = 1.0f;
+        envelope.envelopeActive = false;
+    }
+
+    float nextResidualEnvelope_() noexcept {
+        if (!transientState_ || !transientState_->envelopeActive)
+            return 0.0f;
+        auto& envelope = *transientState_;
+        envelope.attack +=
+            (1.0f - envelope.attack) * envelope.attackCoefficient;
+        envelope.decay *= envelope.decayCoefficient;
+        const float value =
+            envelope.amplitude * envelope.attack * envelope.decay;
+        if (!std::isfinite(value) || envelope.decay < 1.0e-5f) {
+            resetResidualEnvelope_();
+            return 0.0f;
+        }
+        return value;
+    }
+
     float renderOne_() noexcept {
         if (!isActive()) return 0.0f;
 
@@ -360,11 +448,13 @@ private:
             // unmeasured/default voice keeps its procedural 0% start.
             gain_ = key_ && key_->hasMeasuredAttackTiming ? 0.1f : 0.0f;
             mech_.triggerKeyOn(velocity_);
+            triggerResidualEnvelope_();
             pendingKeyOnTrigger_ = false;
         }
 
-        const float residualScale = (key_ && key_->residual.energy > 0.0f)
-            ? key_->residual.energy * velocity_ * 0.12f : 0.0f;
+        const bool residualWasActive =
+            transientState_ && transientState_->envelopeActive;
+        const float residualScale = nextResidualEnvelope_();
 
         // Modulate each partial by the measured residual time envelope.
         // The profile stores only the delta from the already-applied global
@@ -403,16 +493,30 @@ private:
         sample += modal_.process() * (0.20f * resonanceScale_);
         if (waveguideEnabled_)
             sample += waveguide_.process() * (0.25f * resonanceScale_);
+
+        // Percussive and mechanical transients have their own measured decay
+        // curves. Keep them outside the harmonic note-decay multiplier below,
+        // otherwise their independently measured tails are attenuated twice.
+        float residualSample = 0.0f;
         if (residualScale > 0.0f) {
             float residual = noise_.process() * residualScale;
-            residual = useParallelResidual_
+            residualSample = useParallelResidual_
                 ? residualBank_.processCascade(residual)
                 : residualFilter_.process(residual);
-            sample += residual;
+        } else if (residualWasActive) {
+            // Do not let the residual filter's state ring after the measured
+            // percussive envelope has reached its noise floor.
+            residualBank_.reset();
+            residualFilter_.reset();
         }
-        sample += mech_.process() * mechanicalNoiseGain_;
-        sample = toneFilter_.process(sample);
-        sample = dcBlock_.process(sample);
+        const float mechanicalSample =
+            mech_.process() * mechanicalNoiseGain_;
+        const float transientInput = residualSample + mechanicalSample;
+        const float filteredTransient = transientState_
+            ? transientState_->dcBlock.process(
+                transientState_->toneFilter.process(transientInput))
+            : 0.0f;
+        sample = dcBlock_.process(toneFilter_.process(sample));
 
         age_ += sampleInterval_;
         if (state_ == VoiceState::Attack) {
@@ -438,7 +542,8 @@ private:
             : 1.0f;
         const float velocityGain = key_ && key_->hasMeasuredVelocityTake
             ? 1.0f : velocity_;
-        return sample * measuredDecay * gain_ * masterGain_ * velocityGain;
+        const float commonGain = gain_ * masterGain_ * velocityGain;
+        return (sample * measuredDecay + filteredTransient) * commonGain;
     }
     ResonatorSoA soa_;          // SIMD SoA partial bank
     std::array<float, ResonatorSoA::kMax> partialBaseGain_{};
@@ -454,6 +559,7 @@ private:
     ParallelBiquadBank residualBank_;
     bool useParallelResidual_ = true;
     DCBlocker dcBlock_;
+    std::unique_ptr<TransientState> transientState_;
     const KeyProfile* key_ = nullptr;
 
     float sampleRate_ = 48000.0f;
