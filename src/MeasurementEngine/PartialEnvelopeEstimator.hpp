@@ -72,7 +72,11 @@ public:
             const auto& partial = partials[partialIndex];
             const double frequency =
                 static_cast<double>(fundamentalHz) * partial.frequencyRatio;
-            if (!std::isfinite(frequency) || frequency < 20.0 ||
+            // A 12–40 ms Hann window cannot reliably isolate bass
+            // partials whose neighbouring modes are separated by only a
+            // few tens of hertz. Leave those to the existing broadband and
+            // resonator decay models rather than recording spectral leakage.
+            if (!std::isfinite(frequency) || frequency < 180.0 ||
                 frequency >= static_cast<double>(sampleRate) * 0.42)
                 continue;
 
