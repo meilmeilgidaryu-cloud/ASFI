@@ -33,6 +33,26 @@
 #include <thread>
 #include <stdexcept>
 
+// Keep the large InstrumentProfile return slot out of the already sizeable
+// smoke-test main stack frame. On Windows Debug, MSVC reserves storage for a
+// by-value return even when the caller discards it and measureLibrary throws
+// early on an empty directory.
+static bool measureLibraryThrows(
+    sfs::MeasurementEngine& engine,
+    const std::string& directory,
+    std::string* errorText = nullptr)
+{
+    try {
+        auto discardedProfile = engine.measureLibrary(directory);
+        (void)discardedProfile;
+        return false;
+    } catch (const std::runtime_error& error) {
+        if (errorText)
+            *errorText = error.what();
+        return true;
+    }
+}
+
 int main() {
     using namespace sfs;
 
@@ -2289,13 +2309,9 @@ int main() {
                       << " | " << progress.completed << "/"
                       << progress.total << std::endl;
         });
-    bool emptyLibraryRejected = false;
     reportTestStage("empty-library: starting no-sample scan");
-    try {
-        (void)emptyLibraryEngine.measureLibrary(emptyLibraryDir.string());
-    } catch (const std::runtime_error&) {
-        emptyLibraryRejected = true;
-    }
+    const bool emptyLibraryRejected = measureLibraryThrows(
+        emptyLibraryEngine, emptyLibraryDir.string());
     assert(emptyLibraryRejected);
     assert(filenameScanCompletionReported);
     assert(sfzMappingStageReported);
@@ -2308,24 +2324,18 @@ int main() {
         [](const MeasurementProgressInfo&) {
             throw std::runtime_error("simulated scan UI notification failure");
         });
-    bool emptyLibraryStillRejected = false;
-    try {
-        (void)throwingScanProgressEngine.measureLibrary(emptyLibraryDir.string());
-    } catch (const std::runtime_error& error) {
-        emptyLibraryStillRejected =
-            std::string(error.what()).find("No usable WAV samples") != std::string::npos;
-    }
+    std::string throwingScanError;
+    const bool emptyLibraryStillRejected = measureLibraryThrows(
+        throwingScanProgressEngine, emptyLibraryDir.string(),
+        &throwingScanError);
     assert(emptyLibraryStillRejected);
+    assert(throwingScanError.find("No usable WAV samples") != std::string::npos);
     reportTestStage("empty-library: throwing progress callback rejected");
 
     MeasurementEngine cancelledLibraryEngine;
     cancelledLibraryEngine.requestCancel();
-    bool cancelledBeforeScan = false;
-    try {
-        (void)cancelledLibraryEngine.measureLibrary(emptyLibraryDir.string());
-    } catch (const std::runtime_error&) {
-        cancelledBeforeScan = true;
-    }
+    const bool cancelledBeforeScan = measureLibraryThrows(
+        cancelledLibraryEngine, emptyLibraryDir.string());
     assert(cancelledBeforeScan);
     reportTestStage("empty-library: cancellation check passed");
 
