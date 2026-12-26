@@ -817,12 +817,10 @@ private:
     void ensureRenderer_() {
         if (renderer_) return;
         ParallelRenderConfig config;
-        // The current ThreadPool dispatch uses a mutex and std::function jobs.
-        // Keep it out of the real-time callback until a bounded lock-free
-        // worker handoff is implemented and measured. The serial-only renderer
-        // also avoids creating any idle worker threads for this engine.
-        config.minVoicesForParallel = kMaxPolyphony + 1;
-        config.useParallel = false;
+        // The real-time renderer uses persistent workers, fixed buffers, and
+        // atomic generation handoff instead of queue/mutex job submission.
+        config.minVoicesForParallel = 12;
+        config.useParallel = true;
         renderer_ = std::make_unique<ParallelVoiceRenderer>(config);
     }
 
