@@ -17,6 +17,7 @@
 #include <memory>
 #include <limits>
 #include <algorithm>
+#include <cmath>
 
 namespace sfs {
 
