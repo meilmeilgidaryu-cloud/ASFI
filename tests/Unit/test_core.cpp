@@ -633,15 +633,19 @@ int main() {
         out << "<region> sample=A0.wav key=a0\n"
                "<region> sample=A-sharp0.wav pitch_keycenter=a#0\n"
                "<region> sample=D-flat4.wav key=db4\n"
+               // Ivy Piano in 162 has C4 Take regions without pitch_keycenter;
+               // their key is defined only by lokey/hikey.
+               "<region> sample=C4.wav lokey=c4 hikey=c4\n"
                "<region> sample=C8.wav lokey=c8 hikey=c8\n";
     }
     const auto noteNameRegions =
         SfzParser::parse(noteNameSfzPath.string(), sfzDir.string());
-    assert(noteNameRegions.size() == 4);
+    assert(noteNameRegions.size() == 5);
     assert(noteNameRegions[0].midiNote == 21);  // A0
     assert(noteNameRegions[1].midiNote == 22);  // A#0
     assert(noteNameRegions[2].midiNote == 61);  // Db4 / C#4
-    assert(noteNameRegions[3].midiNote == 108); // C8
+    assert(noteNameRegions[3].midiNote == 60);  // C4 from lokey/hikey only
+    assert(noteNameRegions[4].midiNote == 108); // C8
     static constexpr const char* sharpNoteNames[12] = {
         "C", "C#", "D", "D#", "E", "F",
         "F#", "G", "G#", "A", "A#", "B"
@@ -715,6 +719,12 @@ int main() {
         assert(fallback.articulation == KontaktArticulation::Unknown);
         assert(fallback.mic == KontaktMicPosition::Ambient);
     }
+    const auto pedalOnClose = KontaktMapper::parseSamplePath(
+        (ivyCloseDir / "88-PedalOnPianissimo1Close.flac").string());
+    assert(pedalOnClose.valid);
+    assert(pedalOnClose.midiNote == 108);
+    assert(pedalOnClose.articulation == KontaktArticulation::Unknown);
+    assert(pedalOnClose.mic == KontaktMicPosition::Close);
 
     const auto discoveredSfz = SfzParser::findSfzFiles(wavTestDir.string());
     assert(discoveredSfz.size() == 5);
