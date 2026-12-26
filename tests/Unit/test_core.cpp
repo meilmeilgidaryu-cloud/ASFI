@@ -41,6 +41,10 @@ int main() {
     assert(measurementLog.logLines.size() == 250);
     assert(measurementLog.logLines.front() == "Measurement event 0");
     assert(measurementLog.logLines.back() == "Measurement event 249");
+    const std::string copiedLogText = measurementLog.joinedLogText();
+    assert(copiedLogText.find("Measurement event 0\r\n") == 0);
+    assert(copiedLogText.find("\r\nMeasurement event 249") != std::string::npos);
+    assert(copiedLogText.find("Measurement event 248") != std::string::npos);
 
     auto reportTestStage = [](const char* stage) {
         std::cerr << "[ASFI test] " << stage << std::endl;

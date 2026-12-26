@@ -85,6 +85,18 @@ struct MeasurementStudioState {
     void addLog(const std::string& line) {
         logLines.push_back(line);
     }
+
+    // Return every stored entry in Windows-friendly text form for clipboard
+    // export. The UI's scroll position never limits the exported history.
+    std::string joinedLogText() const {
+        std::string result;
+        for (size_t i = 0; i < logLines.size(); ++i) {
+            if (i != 0)
+                result += "\r\n";
+            result += logLines[i];
+        }
+        return result;
+    }
 };
 
 // ---------------------------------------------------------------------------
