@@ -7,6 +7,7 @@
 #include "HPSS.hpp"
 #include "PartialRefiner.hpp"
 #include "UnisonDetuneEstimator.hpp"
+#include "UnisonPartialPhasorEstimator.hpp"
 #include <vector>
 #include <cmath>
 #include <algorithm>
@@ -23,6 +24,7 @@ public:
         std::array<float, 3> stringDetuneCents{0.0f, 0.0f, 0.0f};
         bool stringDetuningMeasured = false;
         std::vector<Partial> partials;
+        std::vector<UnisonPartialPhasors> unisonPartials;
         std::vector<ModalResonatorParams> bodyModes;
         MultiStageDecay decay;
         NoiseStatistics residual;
@@ -584,6 +586,46 @@ public:
                     }
                 }
             }
+        }
+
+        // Estimate each string's complex contribution at every usable partial.
+        // Only retain a complete, well-conditioned fit; otherwise the renderer
+        // keeps the original measured composite partial unchanged.
+        if (result.stringDetuningMeasured && result.numStrings >= 2) {
+            std::vector<UnisonPartialPhasors> perPartial(result.partials.size());
+            bool anyMeasuredPhasor = false;
+            for (size_t partialIndex = 0;
+                 partialIndex < result.partials.size(); ++partialIndex) {
+                const auto& partial = result.partials[partialIndex];
+                if (!std::isfinite(partial.frequencyRatio) ||
+                    partial.frequencyRatio < 0.5f ||
+                    partial.frequencyRatio > 48.0f ||
+                    !std::isfinite(partial.amplitude) ||
+                    partial.amplitude <= 0.0f ||
+                    partial.confidence < 0.10f)
+                    continue;
+
+                const float partialFrequency =
+                    measuredF0 * partial.frequencyRatio;
+                const auto fit = UnisonPartialPhasorEstimator::estimate(
+                    samples, numSamples, sampleRate, partialFrequency,
+                    result.numStrings, result.stringDetuneCents,
+                    result.onsetDelayMs, result.attackTime,
+                    partial.decayRate);
+                if (!fit.measured)
+                    continue;
+
+                auto& stored = perPartial[partialIndex];
+                stored.frequencyRatios = fit.frequencyRatios;
+                stored.amplitudeWeights = fit.amplitudeWeights;
+                stored.phaseRadians = fit.phaseRadians;
+                stored.confidence = fit.confidence;
+                stored.stringCount = static_cast<uint8_t>(fit.stringCount);
+                stored.measured = true;
+                anyMeasuredPhasor = true;
+            }
+            if (anyMeasuredPhasor)
+                result.unisonPartials = std::move(perPartial);
         }
 
         const float separationRatio = hEnergy + pEnergy > 1.0e-8f
