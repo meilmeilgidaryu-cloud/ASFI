@@ -829,6 +829,18 @@ int main() {
     assert(resonancePeak != resonanceAnalysis.bodyModes.end());
     assert(std::abs(resonancePeak->frequency - 1500.0f) < 120.0f);
 
+    // The same harmonic content at a quiet recorded layer level must remain
+    // measurable. Piano sample banks contain much quieter velocity layers and
+    // long decays than the synthetic full-scale analysis fixture.
+    std::vector<float> quietResonantNote(resonantNote.size());
+    std::transform(resonantNote.begin(), resonantNote.end(),
+                   quietResonantNote.begin(),
+                   [](float sample) { return sample * 0.0125f; });
+    const auto quietResonanceAnalysis = AnalysisPipeline::analyze(
+        quietResonantNote.data(), quietResonantNote.size(), 48000.0f, 440.0f);
+    assert(!quietResonanceAnalysis.partials.empty());
+    assert(quietResonanceAnalysis.confidence > 0.05f);
+
     // Microphone annotation parsing does not infer a distance from a generic
     // "close" label, but records explicitly named type, angle, distance and delay.
     KontaktSampleRef micMetadata;
