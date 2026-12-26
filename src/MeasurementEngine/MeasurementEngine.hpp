@@ -488,12 +488,17 @@ public:
                 }
                 failure += " NCW audio decoding is supported, but audio alone does not identify the instrument's MIDI zone mapping. Provide an SFZ mapping with sample/key/velocity opcodes, or use Kontakt to export accessible samples and their zone map. Copy-protected Kontakt content may not permit batch conversion.";
             } else if (kontaktAssets.nkiInstruments > 0 ||
+                       kontaktAssets.nkmMultis > 0 ||
+                       kontaktAssets.nkbBanks > 0 ||
+                       kontaktAssets.nkpPresets > 0 ||
                        kontaktAssets.nkxMonoliths > 0) {
-                failure = "The selected folder contains Kontakt instrument/container files (NKI=" +
+                failure = "The selected folder contains Kontakt preset/container files (NKI=" +
                     std::to_string(kontaktAssets.nkiInstruments) +
                     ", NKM=" + std::to_string(kontaktAssets.nkmMultis) +
+                    ", NKB=" + std::to_string(kontaktAssets.nkbBanks) +
+                    ", NKP=" + std::to_string(kontaktAssets.nkpPresets) +
                     ", NKX=" + std::to_string(kontaktAssets.nkxMonoliths) +
-                    "), but no supported external audio samples or SFZ mapping. NKI/NKM contain instrument mapping and NKX contains monolithic library data; their internal zones and embedded audio are not yet imported by ASFI. ASFI does not bypass Kontakt library copy protection. Measurement requires accessible external audio plus SFZ mapping, or an authorized unprotected export from Kontakt.";
+                    "), but no supported external audio samples or SFZ mapping. These Kontakt presets and monoliths are not standalone WAV/NCW streams; their internal zones and embedded audio are not yet imported by ASFI. ASFI does not bypass Kontakt library copy protection. Measurement requires accessible external audio plus SFZ mapping, or an authorized unprotected export from Kontakt.";
             } else if (discoveredAudioFiles > 0) {
                 failure = "Found " + std::to_string(discoveredAudioFiles) +
                     " supported audio files and parsed " +
