@@ -473,6 +473,7 @@ private:
         destination.decay = source.decay;
         destination.residual = source.residual;
         destination.hammer = source.hammer;
+        destination.onsetDelayMs = source.onsetDelayMs;
         destination.attackTime = source.attackTime;
         destination.releaseTime = source.releaseTime;
         destination.keyOffNoiseGain = source.keyOffNoiseGain;
@@ -548,8 +549,14 @@ private:
         destination.fundamentalHz =
             std::max(1.0f, take.fundamentalHz) * pitchRatio;
         destination.inharmonicityB = take.inharmonicityB;
+        // SFZ sample start latency and the measured amplitude-envelope attack
+        // are independent properties. Keep both so the voice can wait for the
+        // actual acoustic onset before beginning its attack ramp.
+        destination.onsetDelayMs = clamp(
+            std::isfinite(take.attackDelayMs) ? take.attackDelayMs : 0.0f,
+            0.0f, 250.0f);
         destination.attackTime = clamp(
-            take.attackTime + std::max(0.0f, take.attackDelayMs) * 0.001f,
+            std::isfinite(take.attackTime) ? take.attackTime : 0.005f,
             0.0005f, 1.0f);
         destination.releaseTime = take.releaseTime;
         destination.decay = take.decay;
