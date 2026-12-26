@@ -139,6 +139,13 @@ public:
         return 0.0f;
     }
 
+    float frequencyForMidiNote(int midiNote) const noexcept {
+        for (size_t i = 0; i < active_; ++i)
+            if (midiNotes_[i] == midiNote)
+                return frequencies_[i];
+        return 0.0f;
+    }
+
     float process() noexcept {
         if (pedal_ < 0.01f || active_ == 0) return 0.0f;
         float sum = 0.0f;
@@ -253,11 +260,20 @@ private:
             if (matchedOld == previousCount) {
                 resonators_[i].setup(
                     frequency, nextDecayRates[i], sampleRate_);
-            } else if (std::abs(previousDecayRates[matchedOld] -
-                                nextDecayRates[i]) > 1.0e-4f) {
-                // Preserve the phase/state while applying the newly measured
-                // damping from the matching key profile.
-                resonators_[i].setDecayRate(nextDecayRates[i]);
+            } else {
+                const float previousFrequency =
+                    previousFrequencies[matchedOld];
+                const float frequencyTolerance =
+                    std::max(0.01f, frequency * 1.0e-5f);
+                if (std::abs(previousFrequency - frequency) >
+                    frequencyTolerance)
+                    resonators_[i].setFrequency(frequency);
+                if (std::abs(previousDecayRates[matchedOld] -
+                             nextDecayRates[i]) > 1.0e-4f) {
+                    // Preserve the phase/state while applying newly measured
+                    // tuning and damping from the matching key profile.
+                    resonators_[i].setDecayRate(nextDecayRates[i]);
+                }
             }
             resonators_[i].setGain(safeGain * 0.08f);
             frequencies_[i] = frequency;
