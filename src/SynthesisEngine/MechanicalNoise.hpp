@@ -12,6 +12,44 @@
 
 namespace sfs {
 
+// Convert one retained event measurement into the numeric controls used by
+// the procedural transient renderer. The source recording is never retained
+// or rendered; only its measured RMS, decay and normalized spectral shape are
+// copied. Category-level values provide a conservative fallback for fields
+// that the event analyzer does not measure directly (for example, rise time).
+inline NoiseStatistics makeNoiseStatisticsFromEvent(
+    const AcousticEventProfile& event,
+    const NoiseStatistics& categoryFallback) noexcept {
+    if (!event.measured || !std::isfinite(event.rmsLevel) ||
+        event.rmsLevel <= 1.0e-8f)
+        return categoryFallback;
+
+    NoiseStatistics result = categoryFallback;
+    result.energy = std::clamp(event.rmsLevel, 0.0f, 1.0f);
+
+    if (std::isfinite(event.decayRate) && event.decayRate > 0.1f)
+        result.decayRate = std::clamp(event.decayRate, 0.1f, 100.0f);
+
+    if (std::isfinite(event.transientness))
+        result.roughness = std::clamp(event.transientness, 0.0f, 1.0f);
+
+    float maximumBandEnergy = 0.0f;
+    for (const float value : event.bandEnergy) {
+        if (std::isfinite(value) && value > 0.0f)
+            maximumBandEnergy = std::max(maximumBandEnergy, value);
+    }
+    if (maximumBandEnergy > 1.0e-12f) {
+        const float inverseMaximum = 1.0f / maximumBandEnergy;
+        for (size_t band = 0; band < result.bandEnergy.size(); ++band) {
+            const float value = event.bandEnergy[band];
+            result.bandEnergy[band] = std::isfinite(value)
+                ? std::clamp(value * inverseMaximum, 0.0f, 1.0f) : 0.0f;
+        }
+    }
+
+    return result;
+}
+
 // Procedural mechanical transients are deliberately silent until a matching
 // category has been measured. A generic noise burst is not a substitute for
 // missing hammer, key-release, or pedal measurements.
