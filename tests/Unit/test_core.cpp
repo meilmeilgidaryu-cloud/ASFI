@@ -2097,7 +2097,8 @@ int main() {
     float immediateFirstL = 0.0f, immediateFirstR = 0.0f;
     delayedOnsetVoice.processBlock(&delayedFirstL, &delayedFirstR, 1);
     immediateOnsetVoice.processBlock(&immediateFirstL, &immediateFirstR, 1);
-    assert(std::abs(delayedOnsetVoice.currentEnergy() - 0.1f) < 0.005f);
+    assert(std::abs(delayedOnsetVoice.currentEnergy() -
+                    0.1f * delayedOnsetNote.velocity) < 0.002f);
     assert(std::abs(delayedFirstL - immediateFirstL) < 1e-7f);
     assert(std::abs(delayedFirstR - immediateFirstR) < 1e-7f);
 
