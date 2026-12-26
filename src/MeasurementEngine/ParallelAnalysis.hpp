@@ -118,7 +118,9 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
                             key.bodyModes = analysis.bodyModes;
                             key.decay = analysis.decay;
                             key.residual = analysis.residual;
+                            key.onsetDelayMs = analysis.onsetDelayMs;
                             key.attackTime = analysis.attackTime;
+                            key.hasMeasuredAttackTiming = true;
                             key.confidence = analysis.confidence;
                             key.releaseTime = analysis.releaseTime;
                             key.keyOffNoiseGain =
