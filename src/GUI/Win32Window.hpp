@@ -123,6 +123,7 @@ public:
     using MeasureFn = std::function<void(const std::string& path)>;
     using CancelMeasureFn = std::function<void()>;
     using DeviceFn = std::function<void(const std::string& deviceId)>;
+    using PresetActionFn = std::function<void(int presetIndex)>;
 
     void setNoteOnCallback(NoteFn cb) { noteOnCb_ = std::move(cb); }
     void setNoteOffCallback(NoteOffFn cb) { noteOffCb_ = std::move(cb); }
@@ -137,9 +138,15 @@ public:
     void setMidiDeviceCallback(DeviceFn cb) {
         midiDeviceCb_ = std::move(cb);
     }
+    void setLoadPresetCallback(PresetActionFn cb) {
+        loadPresetCb_ = std::move(cb);
+    }
+    void setDeletePresetCallback(PresetActionFn cb) {
+        deletePresetCb_ = std::move(cb);
+    }
 
 private:
-    enum class Tab { Play = 0, Sound = 1, Measure = 2, Settings = 3 };
+    enum class Tab { Play = 0, Sound = 1, Measure = 2, Settings = 3, Presets = 4 };
     static constexpr UINT kFolderDialogResultMessage = WM_APP + 0x31;
 
     struct FolderDialogResult {
@@ -350,6 +357,12 @@ private:
                             GET_WHEEL_DELTA_WPARAM(wParam) / WHEEL_DELTA;
                         self->scrollMeasurementLogBy_(-notches * 72);
                     }
+                } else if (self->activeTab_ == Tab::Presets) {
+                    if (contains(self->presetListViewport_, cursor.x, cursor.y)) {
+                        const int notches =
+                            GET_WHEEL_DELTA_WPARAM(wParam) / WHEEL_DELTA;
+                        self->scrollPresetList_(-notches);
+                    }
                 } else {
                     self->shiftKeyboardOctave(
                         GET_WHEEL_DELTA_WPARAM(wParam) > 0 ? 1 : -1);
@@ -425,6 +438,7 @@ private:
             case Tab::Sound: drawSoundPage(dc, w, top, bottom); break;
             case Tab::Measure: drawMeasurePage(dc, w, top, bottom); break;
             case Tab::Settings: drawSettingsPage(dc, w, top, bottom); break;
+            case Tab::Presets: drawPresetsPage(dc, w, top, bottom); break;
         }
         drawFooter(dc, w, h);
     }
@@ -472,15 +486,15 @@ private:
     void drawTabs(HDC dc, int width) {
         const int x0 = 24;
         const int y0 = 88;
-        const int tabW = 144;
+        const int tabW = 132;
         const int gap = 8;
-        const std::array<std::wstring, 4> names{
-            L"PLAY", L"SOUND", L"MEASUREMENT", L"SETTINGS"
+        const std::array<std::wstring, 5> names{
+            L"PLAY", L"SOUND", L"MEASUREMENT", L"SETTINGS", L"PRESETS"
         };
-        const std::array<std::wstring, 4> hints{
-            L"F1", L"F2", L"F3", L"F4"
+        const std::array<std::wstring, 5> hints{
+            L"F1", L"F2", L"F3", L"F4", L"F5"
         };
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < 5; ++i) {
             RECT area = rect(x0 + i * (tabW + gap), y0,
                              x0 + i * (tabW + gap) + tabW, y0 + 42);
             tabRects_[static_cast<size_t>(i)] = area;
@@ -1127,6 +1141,156 @@ private:
         requestRedraw();
     }
 
+    void drawPresetsPage(HDC dc, int width, int top, int bottom) {
+        drawPageHeading(dc, L"Instrument presets",
+                        L"Choose a measured instrument, switch its tone, or remove a preset from your library.");
+
+        const auto& browser = component_->presets();
+        const int margin = 24;
+        const int gap = 16;
+        const int listWidth = (width - margin * 2 - gap) * 62 / 100;
+        presetListCard_ = rect(margin, top + 58,
+                               margin + listWidth, bottom - 6);
+        const int detailLeft = presetListCard_.right + gap;
+        RECT detailCard = rect(detailLeft, top + 58, width - margin, bottom - 6);
+        drawCard(dc, presetListCard_);
+        drawCard(dc, detailCard);
+
+        drawText(dc, L"PRESET LIBRARY",
+                 rect(presetListCard_.left + 18, presetListCard_.top + 14,
+                      presetListCard_.right - 18, presetListCard_.top + 40),
+                 10, kAccent, true);
+        drawText(dc, std::to_wstring(browser.presets.size()) + L" PRESETS",
+                 rect(presetListCard_.right - 150, presetListCard_.top + 14,
+                      presetListCard_.right - 18, presetListCard_.top + 40),
+                 8, kMuted, true, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+
+        const int rowTop = presetListCard_.top + 52;
+        const int rowBottom = presetListCard_.bottom - 18;
+        presetListViewport_ = rect(presetListCard_.left + 14, rowTop,
+                                   presetListCard_.right - 14, rowBottom);
+        constexpr int rowHeight = 62;
+        const int visibleRows = std::max(
+            1, (presetListViewport_.bottom - presetListViewport_.top) / rowHeight);
+        const int maxOffset = std::max(
+            0, static_cast<int>(browser.presets.size()) - visibleRows);
+        presetScrollOffset_ = std::clamp(presetScrollOffset_, 0, maxOffset);
+        if (browser.selectedIndex >= 0 &&
+            browser.selectedIndex < static_cast<int>(browser.presets.size())) {
+            if (browser.selectedIndex < presetScrollOffset_)
+                presetScrollOffset_ = browser.selectedIndex;
+            else if (browser.selectedIndex >= presetScrollOffset_ + visibleRows)
+                presetScrollOffset_ = browser.selectedIndex - visibleRows + 1;
+        }
+
+        presetRowRects_.clear();
+        presetRowIndices_.clear();
+        for (int row = 0; row < visibleRows; ++row) {
+            const int index = presetScrollOffset_ + row;
+            if (index >= static_cast<int>(browser.presets.size()))
+                break;
+            const auto& entry = browser.presets[static_cast<size_t>(index)];
+            const int y = presetListViewport_.top + row * rowHeight;
+            RECT area = rect(presetListViewport_.left, y,
+                             presetListViewport_.right, y + rowHeight - 6);
+            const bool selected = index == browser.selectedIndex;
+            const bool active = entry.name == component_->currentProfileName();
+            roundedFill(dc, area,
+                        selected ? RGB(32, 70, 75) : kSurfaceRaised,
+                        8, selected ? RGB(56, 139, 132) : kBorder);
+            drawText(dc, toWide(entry.name),
+                     rect(area.left + 14, area.top + 5,
+                          area.right - 100, area.top + 29),
+                     12, selected ? kAccent : kText, true,
+                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            const std::wstring typeLabel = entry.isBuiltin
+                ? L"BUILT-IN" : toWide(entry.category);
+            drawText(dc, typeLabel,
+                     rect(area.left + 14, area.top + 31,
+                          area.right - 100, area.bottom - 3),
+                     8, kMuted, true, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            if (active) {
+                roundedFill(dc, rect(area.right - 88, area.top + 14,
+                                     area.right - 12, area.top + 38),
+                            RGB(28, 75, 67), 6);
+                drawText(dc, L"ACTIVE",
+                         rect(area.right - 84, area.top + 15,
+                              area.right - 16, area.top + 37),
+                         8, kAccent, true,
+                         DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            } else if (entry.isBuiltin) {
+                drawText(dc, L"DEFAULT",
+                         rect(area.right - 88, area.top + 12,
+                              area.right - 12, area.bottom - 8),
+                         8, kMuted, true,
+                         DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            }
+            presetRowRects_.push_back(area);
+            presetRowIndices_.push_back(index);
+        }
+
+        drawText(dc, L"PRESET DETAILS",
+                 rect(detailCard.left + 18, detailCard.top + 14,
+                      detailCard.right - 18, detailCard.top + 40),
+                 10, kAccentBlue, true);
+        const bool hasSelection =
+            browser.selectedIndex >= 0 &&
+            browser.selectedIndex < static_cast<int>(browser.presets.size());
+        const PresetEntry* selectedEntry = hasSelection
+            ? &browser.presets[static_cast<size_t>(browser.selectedIndex)]
+            : nullptr;
+        drawText(dc, selectedEntry ? toWide(selectedEntry->name) : L"No preset selected",
+                 rect(detailCard.left + 18, detailCard.top + 58,
+                      detailCard.right - 18, detailCard.top + 100),
+                 17, kText, true, DT_LEFT | DT_TOP | DT_WORDBREAK);
+        line(dc, detailCard.left + 18, detailCard.top + 112,
+             detailCard.right - 18, detailCard.top + 112, kBorder);
+
+        drawText(dc, L"ACTIVE INSTRUMENT",
+                 rect(detailCard.left + 18, detailCard.top + 132,
+                      detailCard.right - 18, detailCard.top + 152),
+                 8, kMuted, true);
+        drawText(dc, toWide(component_->currentProfileName()),
+                 rect(detailCard.left + 18, detailCard.top + 155,
+                      detailCard.right - 18, detailCard.top + 196),
+                 12, kText, true, DT_LEFT | DT_TOP | DT_WORDBREAK);
+        drawText(dc, L"LIBRARY STATUS",
+                 rect(detailCard.left + 18, detailCard.top + 214,
+                      detailCard.right - 18, detailCard.top + 234),
+                 8, kMuted, true);
+        drawText(dc, toWide(browser.statusMessage),
+                 rect(detailCard.left + 18, detailCard.top + 237,
+                      detailCard.right - 18, detailCard.top + 304),
+                 9, kMuted, false, DT_LEFT | DT_TOP | DT_WORDBREAK);
+        const bool canLoad = selectedEntry != nullptr;
+        const bool canDelete = selectedEntry != nullptr &&
+                               !selectedEntry->isBuiltin &&
+                               !selectedEntry->path.empty();
+        presetLoadButton_ = rect(detailCard.left + 18, detailCard.bottom - 108,
+                                 detailCard.right - 18, detailCard.bottom - 62);
+        presetDeleteButton_ = rect(detailCard.left + 18, detailCard.bottom - 54,
+                                   detailCard.right - 18, detailCard.bottom - 12);
+        drawButton(dc, presetLoadButton_, L"LOAD SELECTED PRESET",
+                   canLoad ? kAccent : kMuted);
+        drawButton(dc, presetDeleteButton_,
+                   canDelete ? L"DELETE PRESET" : L"BUILT-IN PRESET",
+                   canDelete ? kWarning : kMuted);
+        drawText(dc, L"DELETE removes the saved preset file. The sound already loaded in memory remains active until you switch instruments.",
+                 rect(detailCard.left + 18, detailCard.bottom - 176,
+                      detailCard.right - 18, detailCard.bottom - 116),
+                 8, kMuted, false, DT_LEFT | DT_TOP | DT_WORDBREAK);
+    }
+
+    void scrollPresetList_(int delta) {
+        if (!component_)
+            return;
+        const int step = delta < 0 ? 3 : -3;
+        const int maxOffset = std::max(
+            0, static_cast<int>(component_->presets().presets.size()) - 1);
+        presetScrollOffset_ = std::clamp(presetScrollOffset_ + step, 0, maxOffset);
+        requestRedraw();
+    }
+
     void drawSettingsPage(HDC dc, int width, int top, int bottom) {
         drawPageHeading(dc, L"Device & performance settings",
                         L"Select Windows audio and MIDI devices and set the maximum simultaneous voices.");
@@ -1394,6 +1558,22 @@ private:
         if (key == VK_F2) { activeTab_ = Tab::Sound; requestRedraw(); return; }
         if (key == VK_F3) { activeTab_ = Tab::Measure; requestRedraw(); return; }
         if (key == VK_F4) { activeTab_ = Tab::Settings; requestRedraw(); return; }
+        if (key == VK_F5) { activeTab_ = Tab::Presets; requestRedraw(); return; }
+        if (activeTab_ == Tab::Presets && key == VK_DELETE) {
+            const auto& presets = component_->presets().presets;
+            const int selected = component_->presets().selectedIndex;
+            if (selected >= 0 && selected < static_cast<int>(presets.size()) &&
+                !presets[static_cast<size_t>(selected)].isBuiltin &&
+                MessageBoxW(hwnd_,
+                    L"Delete the selected preset from your library? This cannot be undone.",
+                    L"Delete instrument preset",
+                    MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES) {
+                if (deletePresetCb_)
+                    deletePresetCb_(selected);
+                requestRedraw();
+            }
+            return;
+        }
         if (key == VK_SPACE) {
             if (!sustainKeyDown_) {
                 sustainKeyDown_ = true;
@@ -1475,9 +1655,42 @@ private:
             }
             return;
         }
-        for (int i = 0; i < 4; ++i) {
-            if (contains(tabRects_[static_cast<size_t>(i)], x, y)) {
+        for (size_t i = 0; i < tabRects_.size(); ++i) {
+            if (contains(tabRects_[i], x, y)) {
                 activeTab_ = static_cast<Tab>(i);
+                requestRedraw();
+                return;
+            }
+        }
+
+        if (activeTab_ == Tab::Presets) {
+            for (size_t row = 0; row < presetRowRects_.size(); ++row) {
+                if (contains(presetRowRects_[row], x, y)) {
+                    component_->presets().selectedIndex =
+                        presetRowIndices_[row];
+                    requestRedraw();
+                    return;
+                }
+            }
+            if (contains(presetLoadButton_, x, y)) {
+                const int selected = component_->presets().selectedIndex;
+                if (loadPresetCb_)
+                    loadPresetCb_(selected);
+                requestRedraw();
+                return;
+            }
+            if (contains(presetDeleteButton_, x, y)) {
+                const auto& presets = component_->presets().presets;
+                const int selected = component_->presets().selectedIndex;
+                if (selected >= 0 && selected < static_cast<int>(presets.size()) &&
+                    !presets[static_cast<size_t>(selected)].isBuiltin &&
+                    MessageBoxW(hwnd_,
+                        L"Delete the selected preset from your library? This cannot be undone.",
+                        L"Delete instrument preset",
+                        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES) {
+                    if (deletePresetCb_)
+                        deletePresetCb_(selected);
+                }
                 requestRedraw();
                 return;
             }
@@ -1776,7 +1989,14 @@ private:
     int logThumbGrabOffset_ = 0;
     bool logFollowLatest_ = true;
     bool draggingLogScrollbar_ = false;
-    std::array<RECT, 4> tabRects_{};
+    std::array<RECT, 5> tabRects_{};
+    RECT presetListCard_{};
+    RECT presetListViewport_{};
+    RECT presetLoadButton_{};
+    RECT presetDeleteButton_{};
+    int presetScrollOffset_ = 0;
+    std::vector<RECT> presetRowRects_;
+    std::vector<int> presetRowIndices_;
     RECT audioDeviceButton_{};
     RECT midiDeviceButton_{};
     std::array<RECT, 4> polyphonyPresetButtons_{};
@@ -1793,6 +2013,8 @@ private:
     CancelMeasureFn cancelMeasureCb_;
     DeviceFn audioDeviceCb_;
     DeviceFn midiDeviceCb_;
+    PresetActionFn loadPresetCb_;
+    PresetActionFn deletePresetCb_;
 };
 
 } // namespace sfs
