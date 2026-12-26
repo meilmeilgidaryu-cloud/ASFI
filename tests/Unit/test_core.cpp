@@ -388,7 +388,8 @@ int main() {
         assert(unchangedFallback.decayRate == categoryFallback.decayRate);
         assert(unchangedFallback.bandEnergy == categoryFallback.bandEnergy);
 
-        InstrumentProfile eventProfile;
+        auto eventProfileStorage = std::make_unique<InstrumentProfile>();
+        auto& eventProfile = *eventProfileStorage;
         const auto makeEventTake = [&](SampleEventType type, int midiNote,
                                        int velocityMin, int velocityMax,
                                        int measuredVelocity, bool explicitRange,
