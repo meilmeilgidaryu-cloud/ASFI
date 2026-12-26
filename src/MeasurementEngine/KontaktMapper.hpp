@@ -576,7 +576,7 @@ private:
     }
 
     static int detectMidiNote(const std::string& name,
-                              const std::string& /*fullPath*/) {
+                              const std::string& fullPath) {
         // Parse an actual musical note token before considering standalone
         // numeric MIDI labels. Underscores and punctuation delimit tokens.
         for (size_t i = 0; i < name.size(); ++i) {
