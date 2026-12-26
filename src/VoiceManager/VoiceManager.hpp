@@ -63,6 +63,8 @@ public:
         sustainReleaseVelocity_.fill(0.5f);
         attackScaleAtVoiceStart_.fill(1.0f);
         releaseScaleAtVoiceStart_.fill(1.0f);
+        hammerEventTakeCursors_.fill(0);
+        keyReleaseEventTakeCursors_.fill(0);
         pitchBendSemitones_ = 0.0f;
         sympathetic_.prepare(sampleRate);
         activeCount_ = 0;
@@ -78,6 +80,8 @@ public:
         for (auto& slotCursors : roundRobinCursors_)
             slotCursors.fill(0);
         primaryRoundRobinCursors_.fill(0);
+        hammerEventTakeCursors_.fill(0);
+        keyReleaseEventTakeCursors_.fill(0);
 
         if (!profile_) {
             updateSympatheticFromProfile();
@@ -92,19 +96,108 @@ public:
         // Also reset stats when the new profile has no learned noise data,
         // preventing a previous instrument's noise model from leaking over.
         if (voices_) {
-            const NoiseStatistics defaultNoise{};
-            const auto& hammer = profile_->hasLearnedNoise
-                ? profile_->hammerNoise : defaultNoise;
-            const auto& keyOff = profile_->hasLearnedNoise
-                ? profile_->keyOffNoise : defaultNoise;
-            const auto& pedal = profile_->hasLearnedNoise
-                ? profile_->pedalNoise : defaultNoise;
             for (size_t i = 0; i < maxVoices_; ++i) {
-                if (voices_[i].isActive())
-                    voices_[i].setNoiseStats(hammer, keyOff, pedal);
+                if (!voices_[i].isActive())
+                    continue;
+                const int midiVelocity = std::clamp(
+                    static_cast<int>(std::lround(
+                        voices_[i].velocity() * 127.0f)), 1, 127);
+                setVoiceNoiseStats_(
+                    voices_[i], voices_[i].midiNote(), midiVelocity, 0, 0);
             }
         }
         updateSympatheticFromProfile();
+    }
+
+    // Select the closest measured non-sustain event for one key/velocity.
+    // Equal-ranked Takes rotate through roundRobinCursor without allocating
+    // memory or reading their source files on the audio thread.
+    static const SampleEventProfile* selectMeasuredEventTake(
+        const InstrumentProfile& profile, SampleEventType requestedType,
+        int midiNote, int midiVelocity, uint32_t roundRobinCursor = 0) noexcept {
+        if (midiNote < kMidiNoteMin || midiNote > kMidiNoteMax)
+            return nullptr;
+
+        struct Score {
+            int mappingRank = 0;
+            int velocityRangeDistance = 0;
+            int velocityCenterDistance = 0;
+        };
+        const int velocity = std::clamp(midiVelocity, 1, 127);
+        const auto scoreFor = [&](const SampleEventProfile& event,
+                                  Score& score) noexcept {
+            const bool matchingType = event.eventType == requestedType ||
+                (requestedType == SampleEventType::KeyRelease &&
+                 event.eventType == SampleEventType::NoteRelease);
+            if (!matchingType || event.midiNote != midiNote ||
+                !event.hasAudioFeatures || !event.audioFeatures.measured ||
+                !std::isfinite(event.audioFeatures.rmsLevel) ||
+                event.audioFeatures.rmsLevel <= 1.0e-8f)
+                return false;
+
+            if (event.hasExplicitVelocityMapping) {
+                score.mappingRank = 0;
+            } else if (event.hasVelocityHint) {
+                score.mappingRank = 1;
+            } else if (event.measuredVelocity > 0) {
+                score.mappingRank = 2;
+            } else {
+                score.mappingRank = 3;
+            }
+
+            const int low = std::clamp(
+                static_cast<int>(event.velocityMin), 1, 127);
+            const int high = std::clamp(
+                static_cast<int>(event.velocityMax), low, 127);
+            score.velocityRangeDistance = velocity < low
+                ? low - velocity
+                : (velocity > high ? velocity - high : 0);
+            score.velocityCenterDistance = event.measuredVelocity > 0
+                ? std::abs(static_cast<int>(event.measuredVelocity) - velocity)
+                : 0;
+            return true;
+        };
+        const auto better = [](const Score& a, const Score& b) noexcept {
+            if (a.mappingRank != b.mappingRank)
+                return a.mappingRank < b.mappingRank;
+            if (a.velocityRangeDistance != b.velocityRangeDistance)
+                return a.velocityRangeDistance < b.velocityRangeDistance;
+            return a.velocityCenterDistance < b.velocityCenterDistance;
+        };
+        const auto equal = [](const Score& a, const Score& b) noexcept {
+            return a.mappingRank == b.mappingRank &&
+                   a.velocityRangeDistance == b.velocityRangeDistance &&
+                   a.velocityCenterDistance == b.velocityCenterDistance;
+        };
+
+        Score bestScore{};
+        bool haveBest = false;
+        size_t bestCount = 0;
+        for (const auto& event : profile.sampleEventTakes) {
+            Score score;
+            if (!scoreFor(event, score))
+                continue;
+            if (!haveBest || better(score, bestScore)) {
+                bestScore = score;
+                haveBest = true;
+                bestCount = 1;
+            } else if (equal(score, bestScore)) {
+                ++bestCount;
+            }
+        }
+        if (!haveBest || bestCount == 0)
+            return nullptr;
+
+        const size_t selected = static_cast<size_t>(roundRobinCursor) % bestCount;
+        size_t matchingIndex = 0;
+        for (const auto& event : profile.sampleEventTakes) {
+            Score score;
+            if (scoreFor(event, score) && equal(score, bestScore)) {
+                if (matchingIndex++ == selected)
+                    return &event;
+            }
+        }
+        return nullptr;
     }
 
     void setMicBlend(const MicBlendSettings& b) {
@@ -210,13 +303,21 @@ public:
         voices_[idx].setHammerNoiseGain(hammerNoiseGain_);
         voices_[idx].setMechanicalNoiseGain(mechanicalNoiseGain_);
         voices_[idx].setStereoWidth(stereoWidth_);
-        // Slots are prepared in advance; initialize the slot's noise model
-        // here rather than rewriting every idle voice during profile reload.
-        const NoiseStatistics defaultNoise{};
-        voices_[idx].setNoiseStats(
-            profile_->hasLearnedNoise ? profile_->hammerNoise : defaultNoise,
-            profile_->hasLearnedNoise ? profile_->keyOffNoise : defaultNoise,
-            profile_->hasLearnedNoise ? profile_->pedalNoise : defaultNoise);
+        // Use note/velocity-specific measured event features when available.
+        // The source PCM is never touched here; the profile contains only
+        // numeric analysis results. Missing event data falls back to measured
+        // category statistics, or remains silent when that category is absent.
+        const size_t eventKeyIndex =
+            ev.midiNote >= kMidiNoteMin && ev.midiNote <= kMidiNoteMax
+                ? static_cast<size_t>(ev.midiNote - kMidiNoteMin)
+                : kNumKeys;
+        const uint32_t hammerCursor = eventKeyIndex < kNumKeys
+            ? hammerEventTakeCursors_[eventKeyIndex]++ : 0;
+        const uint32_t keyReleaseCursor = eventKeyIndex < kNumKeys
+            ? keyReleaseEventTakeCursors_[eventKeyIndex]++ : 0;
+        setVoiceNoiseStats_(
+            voices_[idx], ev.midiNote, midiVelocity,
+            hammerCursor, keyReleaseCursor);
         voices_[idx].noteOn(adjustedEvent, voiceKeys_[idx],
                             profile_->soundboardModes, masterGain_);
         if (ev.midiNote >= 0 && ev.midiNote < static_cast<int>(heldNotes_.size()))
@@ -405,6 +506,41 @@ public:
     }
 
 private:
+    NoiseStatistics eventNoiseFor_(
+        SampleEventType eventType, int midiNote, int midiVelocity,
+        const NoiseStatistics& categoryFallback,
+        uint32_t roundRobinCursor) const noexcept {
+        if (!profile_)
+            return categoryFallback;
+        const auto* take = selectMeasuredEventTake(
+            *profile_, eventType, midiNote, midiVelocity, roundRobinCursor);
+        return take
+            ? makeNoiseStatisticsFromEvent(
+                  take->audioFeatures, categoryFallback)
+            : categoryFallback;
+    }
+
+    void setVoiceNoiseStats_(
+        Voice& voice, int midiNote, int midiVelocity,
+        uint32_t hammerCursor, uint32_t keyReleaseCursor) const noexcept {
+        const NoiseStatistics noMeasurement{};
+        const NoiseStatistics& hammerFallback = profile_ && profile_->hasLearnedNoise
+            ? profile_->hammerNoise : noMeasurement;
+        const NoiseStatistics& keyReleaseFallback =
+            profile_ && profile_->hasLearnedNoise
+                ? profile_->keyOffNoise : noMeasurement;
+        const NoiseStatistics& pedalFallback = profile_ && profile_->hasLearnedNoise
+            ? profile_->pedalNoise : noMeasurement;
+
+        const NoiseStatistics hammer = eventNoiseFor_(
+            SampleEventType::HammerAction, midiNote, midiVelocity,
+            hammerFallback, hammerCursor);
+        const NoiseStatistics keyRelease = eventNoiseFor_(
+            SampleEventType::KeyRelease, midiNote, midiVelocity,
+            keyReleaseFallback, keyReleaseCursor);
+        voice.setNoiseStats(hammer, keyRelease, pedalFallback);
+    }
+
     // Transparent block peak limiting protects WASAPI/VST float output from
     // overload without adding saturation harmonics. Gain reduction is
     // instantaneous at block boundaries; recovery is smoothed over 120 ms.
@@ -1584,6 +1720,8 @@ private:
     mutable std::array<uint16_t, kNumKeys> primaryRoundRobinCursors_{};
     mutable std::array<std::array<uint16_t, kNumKeys>, kMaxMicSlots>
         roundRobinCursors_{};
+    std::array<uint32_t, kNumKeys> hammerEventTakeCursors_{};
+    std::array<uint32_t, kNumKeys> keyReleaseEventTakeCursors_{};
     SympatheticResonance sympathetic_;
     const InstrumentProfile* profile_ = nullptr;
     MicBlendSettings micBlend_{};
