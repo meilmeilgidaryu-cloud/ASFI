@@ -572,8 +572,9 @@ private:
         destination.decay = take.decay;
         destination.residual = take.residual;
         destination.confidence = take.confidence;
-        destination.hasMeasuredAttackTiming =
-            destination.hasMeasuredAttackTiming || take.measured;
+        // A measured Take overrides the static anchor's timing
+        // provenance; do not infer measurement from the base profile.
+        destination.hasMeasuredAttackTiming = take.measured;
         destination.hasMeasuredVelocityTake = true;
 
         const float layerGain = relativeTakeLevel_(takeSet, take);
@@ -772,6 +773,8 @@ private:
 
                 onsetDelaySum += static_cast<double>(
                     micScratch->onsetDelayMs) * weight;
+                const bool micHasMeasuredAttack =
+                    micScratch->hasMeasuredAttackTiming;
                 if (firstMic) {
                     copyKeyProfileInto_(*micScratch, out);
                     for (auto& partial : out.partials)
@@ -784,6 +787,8 @@ private:
                 }
 
                 const float combinedWeight = accumulatedWeight + weight;
+                out.hasMeasuredAttackTiming =
+                    out.hasMeasuredAttackTiming && micHasMeasuredAttack;
                 out.fundamentalHz =
                     (out.fundamentalHz * accumulatedWeight +
                      micScratch->fundamentalHz * weight) / combinedWeight;
@@ -913,6 +918,11 @@ private:
                 out.attackTime =
                     (out.attackTime * weightSum +
                      source.attackTime * weight) / (weightSum + weight);
+                out.onsetDelayMs =
+                    (out.onsetDelayMs * weightSum +
+                     source.onsetDelayMs * weight) / (weightSum + weight);
+                out.hasMeasuredAttackTiming =
+                    out.hasMeasuredAttackTiming && source.hasMeasuredAttackTiming;
                 const size_t commonCount =
                     std::min(out.partials.size(), source.partials.size());
                 for (size_t i = 0; i < commonCount; ++i)
