@@ -333,16 +333,24 @@ private:
                 if (result && self->component_) {
                     if (!result->path.empty()) {
                         if (result->isResultDirectory) {
-                            self->component_->measurement().resultDirectory =
-                                result->path;
-                            self->component_->measurement().statusMessage =
-                                "Measurement output folder selected.";
-                            self->component_->measurement().addLog(
-                                "Measurement output directory: " + result->path);
-                            if (self->resultDirectoryCb_)
-                                self->resultDirectoryCb_(result->path);
-                            self->component_->statusText =
-                                "Measurement output folder selected.";
+                            if (isMeasureActive(
+                                    self->component_->measurement().phase)) {
+                                self->component_->measurement().statusMessage =
+                                    "The output folder cannot change during measurement.";
+                                self->component_->statusText =
+                                    self->component_->measurement().statusMessage;
+                            } else {
+                                self->component_->measurement().resultDirectory =
+                                    result->path;
+                                self->component_->measurement().statusMessage =
+                                    "Measurement output folder selected.";
+                                self->component_->measurement().addLog(
+                                    "Measurement output directory: " + result->path);
+                                if (self->resultDirectoryCb_)
+                                    self->resultDirectoryCb_(result->path);
+                                self->component_->statusText =
+                                    "Measurement output folder selected.";
+                            }
                         } else {
                             self->component_->measurement().libraryPath =
                                 std::move(result->path);
