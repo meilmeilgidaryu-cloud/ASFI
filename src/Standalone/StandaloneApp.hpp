@@ -20,6 +20,7 @@
 #include <fstream>
 #include <cstdlib>
 #include <cwchar>
+#include <mutex>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -744,6 +745,7 @@ private:
 
     std::filesystem::path saveMeasuredPreset_(
         const InstrumentProfile& profile, bool replaceVcsLProfile) const {
+        std::lock_guard<std::mutex> lock(presetFileMutex_);
         std::error_code error;
         std::filesystem::create_directories(presetDirectory_, error);
         if (error)
@@ -822,8 +824,15 @@ private:
         }
 
         std::error_code error;
-        const bool removed = std::filesystem::remove(
-            std::filesystem::u8path(entry.path), error);
+        bool removed = false;
+        {
+            // Serialize deletion with a background measurement save. If the
+            // user deletes a preset while it is being regenerated, the save
+            // completes first and the explicit delete wins.
+            std::lock_guard<std::mutex> lock(presetFileMutex_);
+            removed = std::filesystem::remove(
+                std::filesystem::u8path(entry.path), error);
+        }
         if (!removed || error) {
             browser.statusMessage = "Preset deletion failed: " +
                 (error ? error.message() : entry.name);
@@ -1071,6 +1080,7 @@ private:
     MainComponent gui_;
     MeasurementEngine measurement_;
     std::filesystem::path presetDirectory_;
+    std::mutex presetFileMutex_;
     std::atomic<bool> measuring_{false};
     bool mediaFoundationInitialized_ = false;
 #ifdef _WIN32
