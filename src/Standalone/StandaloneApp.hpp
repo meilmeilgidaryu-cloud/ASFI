@@ -1161,15 +1161,22 @@ private:
                 std::filesystem::u8path(stem + ".sfsp");
             auto reportPath = outputDirectory /
                 std::filesystem::u8path(stem + ".txt");
-            if (!std::filesystem::exists(profilePath, error) &&
-                !std::filesystem::exists(reportPath, error)) {
-                result.profilePath = profilePath;
-                result.reportPath = reportPath;
-                break;
-            }
+            const bool profileExists =
+                std::filesystem::exists(profilePath, error);
             if (error) {
                 result.error = "Cannot inspect output folder: " + error.message();
                 return result;
+            }
+            const bool reportExists =
+                std::filesystem::exists(reportPath, error);
+            if (error) {
+                result.error = "Cannot inspect output folder: " + error.message();
+                return result;
+            }
+            if (!profileExists && !reportExists) {
+                result.profilePath = profilePath;
+                result.reportPath = reportPath;
+                break;
             }
             ++suffix;
         }
@@ -1428,15 +1435,27 @@ private:
                     if (!measurementMessage.savedReportPath.empty())
                         state.addLog("Measurement report saved: " +
                                      measurementMessage.savedReportPath);
-                    const auto& entries = gui_.presets().presets;
+                    auto& entries = gui_.presets().presets;
+                    bool savedEntryFound = false;
                     for (size_t index = 0; index < entries.size(); ++index) {
                         if ((!measurementMessage.savedProfilePath.empty() &&
                              entries[index].path == measurementMessage.savedProfilePath) ||
                             (measurementMessage.savedProfilePath.empty() &&
                              entries[index].name == profileName)) {
                             gui_.presets().selectedIndex = static_cast<int>(index);
+                            savedEntryFound = true;
                             break;
                         }
+                    }
+                    // Keep the newly saved profile visible even if the output
+                    // folder was changed again before this queued UI message
+                    // was processed.
+                    if (!savedEntryFound &&
+                        !measurementMessage.savedProfilePath.empty()) {
+                        gui_.addPreset({profileName, "Measured instrument",
+                            measurementMessage.savedProfilePath, false, false});
+                        gui_.presets().selectedIndex =
+                            static_cast<int>(gui_.presets().presets.size() - 1);
                     }
                 } else {
                     measurementMessage.status =
