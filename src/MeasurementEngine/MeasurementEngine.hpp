@@ -1334,8 +1334,14 @@ public:
                 std::array<float, 3> robustDetunes{};
                 if (UnisonDetuneEstimator::aggregateDetunings(
                         micMeasurements->second, key.numStrings,
-                        robustDetunes))
+                        robustDetunes)) {
                     key.stringDetuneCents = robustDetunes;
+                } else {
+                    // Conflicting Take estimates mean the split is not
+                    // repeatable for this note/mic. Keep the composite measured
+                    // partial bank instead of retaining the first noisy split.
+                    key.stringDetuneCents = {0.0f, 0.0f, 0.0f};
+                }
             }
         }
 
