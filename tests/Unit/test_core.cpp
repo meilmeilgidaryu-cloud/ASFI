@@ -2327,6 +2327,10 @@ int main() {
         static_cast<size_t>(MicSlot::Close)][39] = velocityKey;
     serializationSource->hasMicProfiles = true;
     serializationSource->defaultMicBlend = {0.7f, 0.2f, 0.1f, 0.0f};
+    // Replace the factory's procedural 24-partial fixture with a one-partial
+    // measured profile so the one-entry phasor vector remains index-aligned.
+    serializationSource->keys[39].partials.clear();
+    serializationSource->keys[39].unisonPartials.clear();
     serializationSource->micKeys[static_cast<size_t>(MicSlot::Close)][39] =
         serializationSource->keys[39];
     serializationSource->micKeys[static_cast<size_t>(MicSlot::Close)][39]
@@ -2396,6 +2400,12 @@ int main() {
     unpitchedEvent.hasAudioFeatures = true;
     serializationSource->sampleEventTakes.push_back(unpitchedEvent);
 
+    assert(serializationSource->keys[39].partials.size() ==
+           serializationSource->keys[39].unisonPartials.size());
+    assert(serializationSource->micKeys[static_cast<size_t>(MicSlot::Close)][39]
+               .partials.size() ==
+           serializationSource->micKeys[static_cast<size_t>(MicSlot::Close)][39]
+               .unisonPartials.size());
     reportTestStage("starting: profile save/load round trip");
     assert(saveInstrumentProfile(*serializationSource, serializedProfilePathUtf8));
     reportTestStage("completed: profile save; starting profile load");
