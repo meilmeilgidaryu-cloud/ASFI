@@ -539,10 +539,29 @@ private:
         return clamp(std::pow(relativeLevel, 0.75f), 0.12f, 1.0f);
     }
 
+    static float continuousTakeVelocityGain_(
+        const VelocityTakeProfile& take, int requestedVelocity) noexcept {
+        const int minimum = std::clamp(take.midiVelocityMin, 1, 127);
+        const int maximum = std::clamp(take.midiVelocityMax, minimum, 127);
+        const int center = take.midiVelocity >= 1
+            ? std::clamp(take.midiVelocity, minimum, maximum)
+            : (minimum + maximum) / 2;
+        const float halfRange = std::max(
+            1.0f, 0.5f * static_cast<float>(maximum - minimum));
+        const float position = clamp(
+            (static_cast<float>(std::clamp(requestedVelocity, 1, 127) - center) /
+             halfRange),
+            -1.0f, 1.0f);
+        // A selected SFZ velocity layer still needs a continuous dynamic
+        // response inside its mapped MIDI range. Keep the measured sample
+        // layer centered at unity and provide +/-6 dB across that range.
+        return std::pow(10.0f, position * (6.0f / 20.0f));
+    }
+
     static void copyVelocityTakeInto_(
         const KeyProfile& base, const VelocityTakeProfile& take,
         const KeyVelocityTakes& takeSet, int sourceNote, int targetNote,
-        KeyProfile& destination) {
+        int requestedVelocity, KeyProfile& destination) {
         const float pitchRatio = pitchRatioForNotes_(sourceNote, targetNote);
         copyKeyProfileInto_(base, destination, pitchRatio);
 
@@ -581,9 +600,13 @@ private:
         destination.hasMeasuredAttackTiming = take.measured;
         destination.hasMeasuredVelocityTake = true;
 
-        const float layerGain = relativeTakeLevel_(takeSet, take);
+        const float layerGain =
+            relativeTakeLevel_(takeSet, take) *
+            continuousTakeVelocityGain_(take, requestedVelocity);
         for (auto& partial : destination.partials)
             partial.amplitude *= layerGain;
+        for (auto& mode : destination.bodyModes)
+            mode.gain *= layerGain;
 
         // The analyzer's per-band decay is more informative than the legacy
         // harmonic-number heuristic. Retain the existing partial estimate when
@@ -641,7 +664,7 @@ private:
             advanceRoundRobin);
         if (take) {
             copyVelocityTakeInto_(base, *take, takeSet, sourceNote,
-                                  midiNote, destination);
+                                  midiNote, midiVelocity, destination);
         } else {
             copyKeyProfileInto_(
                 base, destination, pitchRatioForNotes_(sourceNote, midiNote));
@@ -670,7 +693,7 @@ private:
             advanceRoundRobin);
         if (take) {
             copyVelocityTakeInto_(base, *take, takeSet, sourceNote,
-                                  midiNote, destination);
+                                  midiNote, midiVelocity, destination);
         } else {
             copyKeyProfileInto_(
                 base, destination, pitchRatioForNotes_(sourceNote, midiNote));
