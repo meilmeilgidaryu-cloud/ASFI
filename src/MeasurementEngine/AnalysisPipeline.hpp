@@ -231,15 +231,10 @@ public:
                     magnitude <= averageMagnitude[bin + 1])
                     continue;
 
-                const int nearestHarmonic = std::max(
-                    1, static_cast<int>(std::lround(frequency / expectedF0)));
-                const float harmonicHz = nearestHarmonic * expectedF0;
-                const float harmonicDistanceCents = 1200.0f *
-                    std::log2(std::max(1.0f, frequency) /
-                              std::max(1.0f, harmonicHz));
-                if (std::abs(harmonicDistanceCents) < 85.0f)
-                    continue;
-
+                // Do not classify peaks against integer harmonics here.
+                // Piano strings follow the stiff-string series and can be
+                // more than 85 cents above an integer harmonic at high order.
+                // The final string-vs-body decision is made after B is fitted.
                 const float bandwidth = std::max(
                     1.0f, frequencies[bin + 1] - frequencies[bin - 1]);
                 const float q = clamp(frequency / bandwidth, 1.0f, 30.0f);
@@ -271,16 +266,6 @@ public:
                 resonanceCandidates.push_back(candidate);
             }
         }
-        std::sort(resonanceCandidates.begin(), resonanceCandidates.end(),
-            [](const auto& left, const auto& right) {
-                return left.strength > right.strength;
-            });
-        constexpr size_t kMaximumMeasuredBodyModes = 6;
-        if (resonanceCandidates.size() > kMaximumMeasuredBodyModes)
-            resonanceCandidates.resize(kMaximumMeasuredBodyModes);
-        result.bodyModes.reserve(resonanceCandidates.size());
-        for (const auto& candidate : resonanceCandidates)
-            result.bodyModes.push_back(candidate.mode);
         for (float& energy : result.spectralBandEnergy)
             energy *= invSpectralFrames;
 
@@ -424,6 +409,68 @@ public:
         PartialRefiner::estimateEnginePhases(
             result.partials, samples, numSamples, sampleRate,
             measuredF0, result.onsetDelayMs);
+
+        // Filter independent body resonances against the fitted stiff-string
+        // series, not integer harmonics. For a piano partial
+        // f(n)=n*f0*sqrt(1+B*n^2), upper modes can be shifted by more than
+        // 85 cents from n*f0. Those real string peaks previously became
+        // separately excited pure-tone body modes and sounded like whistles.
+        const auto matchesStiffStringPartial = [&](float candidateHz) {
+            if (!std::isfinite(candidateHz) || candidateHz <= 0.0f ||
+                !std::isfinite(measuredF0) || measuredF0 <= 0.0f)
+                return false;
+
+            const auto matchesAtB = [&](float b) {
+                for (int harmonic = 1; harmonic <= 64; ++harmonic) {
+                    const float expected = inharmonicPartialFreq(
+                        measuredF0, b, harmonic);
+                    if (!std::isfinite(expected) || expected <= 0.0f)
+                        continue;
+                    const float cents = 1200.0f * std::log2(
+                        candidateHz / expected);
+                    if (std::abs(cents) <= 68.0f)
+                        return true;
+                    if (expected > candidateHz * 1.10f)
+                        break;
+                }
+                return false;
+            };
+
+            if (std::isfinite(inh.B) && inh.confidence >= 0.35f)
+                return matchesAtB(std::clamp(inh.B, 0.0f, 0.02f));
+
+            // If B cannot be fitted reliably (short/quiet note), be
+            // conservative: do not excite a narrow body mode if it could
+            // plausibly be a piano string partial over the bounded B range.
+            // This deliberately prefers omitting an uncertain body resonance
+            // over creating a long-lived electronic whistle.
+            constexpr float kMaximumFallbackInharmonicity = 0.02f;
+            constexpr float kFallbackBStep = 0.00025f;
+            for (float b = 0.0f; b <=
+                 kMaximumFallbackInharmonicity + 0.5f * kFallbackBStep;
+                 b += kFallbackBStep) {
+                if (matchesAtB(b))
+                    return true;
+            }
+            return false;
+        };
+
+        std::vector<ResonanceCandidate> bodyOnlyCandidates;
+        bodyOnlyCandidates.reserve(resonanceCandidates.size());
+        for (const auto& candidate : resonanceCandidates) {
+            if (!matchesStiffStringPartial(candidate.mode.frequency))
+                bodyOnlyCandidates.push_back(candidate);
+        }
+        std::sort(bodyOnlyCandidates.begin(), bodyOnlyCandidates.end(),
+            [](const auto& left, const auto& right) {
+                return left.strength > right.strength;
+            });
+        constexpr size_t kMaximumMeasuredBodyModes = 6;
+        if (bodyOnlyCandidates.size() > kMaximumMeasuredBodyModes)
+            bodyOnlyCandidates.resize(kMaximumMeasuredBodyModes);
+        result.bodyModes.reserve(bodyOnlyCandidates.size());
+        for (const auto& candidate : bodyOnlyCandidates)
+            result.bodyModes.push_back(candidate.mode);
 
         // String count is a physical piano register estimate; independent
         // string detuning is enabled only when the source waveform resolves
