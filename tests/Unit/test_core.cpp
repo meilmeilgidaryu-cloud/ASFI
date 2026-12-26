@@ -2295,10 +2295,13 @@ int main() {
     reportTestStage("empty-library: Kontakt inventory returned empty");
 
     MeasurementEngine emptyLibraryEngine;
+    bool preparationStageReported = false;
     bool filenameScanCompletionReported = false;
     bool sfzMappingStageReported = false;
     emptyLibraryEngine.setProgressCallback(
         [&](const MeasurementProgressInfo& progress) {
+            if (progress.stage == "Preparing measurement")
+                preparationStageReported = true;
             if (progress.stage == "Sample filename scan complete")
                 filenameScanCompletionReported =
                     progress.completed == progress.total;
@@ -2310,12 +2313,15 @@ int main() {
                       << progress.total << std::endl;
         });
     reportTestStage("empty-library: starting no-sample scan");
+    std::string emptyLibraryError;
     const bool emptyLibraryRejected = measureLibraryThrows(
-        emptyLibraryEngine, emptyLibraryDir.string());
+        emptyLibraryEngine, emptyLibraryDir.string(), &emptyLibraryError);
     assert(emptyLibraryRejected);
-    assert(filenameScanCompletionReported);
-    assert(sfzMappingStageReported);
-    reportTestStage("empty-library: first scan rejected with detailed progress");
+    assert(emptyLibraryError.find("No usable WAV samples") != std::string::npos);
+    assert(preparationStageReported);
+    assert(!filenameScanCompletionReported);
+    assert(!sfzMappingStageReported);
+    reportTestStage("empty-library: empty root rejected before recursive scan");
 
     // Progress notification failures during the initial scan are advisory and
     // must not replace the real empty-library diagnostic.
