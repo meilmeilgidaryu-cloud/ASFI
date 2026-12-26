@@ -259,8 +259,10 @@ public:
         return "Unknown";
     }
 
-    InstrumentProfile measureLibrary(const std::string& directory,
-                                     const std::string& profileName = "Measured Multi-Mic") {
+    InstrumentProfile measureLibrary(
+        const std::string& directory,
+        const std::string& profileName = "Measured Multi-Mic",
+        const std::string& selectedSfzFile = "") {
         lastReport_.clear();
         auto profileStorage = std::make_unique<InstrumentProfile>();
         InstrumentProfile& p = *profileStorage;
@@ -280,7 +282,13 @@ public:
         std::vector<KontaktSampleRef> allSamples;
         emitProgress_(0.01f, "Discovering SFZ mappings",
                       "Searching for SFZ definition files", 0, 0, 0);
-        auto sfzFiles = SfzParser::findSfzFiles(directory);
+        // When the caller selects one SFZ instrument inside a larger
+        // collection (for example VCSL's Kawai grand), measure only that
+        // mapping. Filename metadata is scanned under 'directory', which is
+        // expected to be the selected instrument's own sample folder.
+        auto sfzFiles = selectedSfzFile.empty()
+            ? SfzParser::findSfzFiles(directory)
+            : std::vector<std::string>{selectedSfzFile};
         emitProgress_(0.02f, "Parsing SFZ mappings",
                       std::to_string(sfzFiles.size()) + " SFZ files found",
                       0, sfzFiles.size(), 0);
