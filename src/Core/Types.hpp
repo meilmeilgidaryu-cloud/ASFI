@@ -309,6 +309,10 @@ struct KeyProfile {
     float keyOffNoiseGain = 0.05f;
     float confidence = 1.0f;
 
+    // Runtime-only marker: the selected velocity Take already carries its
+    // measured layer loudness. Do not apply the legacy velocity amplitude
+    // multiplier a second time in the voice renderer.
+    bool hasMeasuredVelocityTake = false;
 };
 
 // One tonal profile per microphone slot
