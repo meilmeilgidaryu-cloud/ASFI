@@ -32,6 +32,18 @@ public:
 
     float decayRate() const noexcept { return decayRate_; }
 
+    // Retune measured key frequency without clearing the current oscillator
+    // state; profile updates can alter tuning while a sympathetic tail rings.
+    void setFrequency(float frequencyHz) noexcept {
+        if (!std::isfinite(frequencyHz))
+            return;
+        frequencyHz_ = std::clamp(
+            frequencyHz, 0.0f, sampleRate_ * 0.49f);
+        updateCoefficients_();
+    }
+
+    float frequencyHz() const noexcept { return frequencyHz_; }
+
     void setGain(float g) noexcept {
         gain_ = std::isfinite(g) ? g : 0.0f;
     }
