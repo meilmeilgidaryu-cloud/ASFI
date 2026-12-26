@@ -1391,7 +1391,7 @@ private:
                 shortMs(waitMs(component_->audioParallelMaxDispatchNs)) +
                 L" ms | CSV: " + toWide(component_->audioDiagnosticsFile)
         };
-        for (size_t row = 0; row < std::size(diagnostics); ++row) {
+        for (size_t row = 0; row < 8; ++row) {
             const int y = audioCard.top + 403 + static_cast<int>(row) * 17;
             drawText(dc, diagnostics[row],
                      rect(audioCard.left + 18, y,
