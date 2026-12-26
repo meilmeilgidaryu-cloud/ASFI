@@ -1,9 +1,16 @@
 #include "MeasurementEngine/MeasurementEngine.hpp"
 #include "Core/InstrumentProfile.hpp"
+#include "VoiceManager/VoiceManager.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
 #include <cwchar>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -31,6 +38,234 @@ std::string wideToUtf8(const wchar_t* value) {
 #else
     return std::string(value, value + std::wcslen(value));
 #endif
+}
+
+struct AudioRenderMetrics {
+    double sumSquares = 0.0;
+    size_t sampleFrames = 0;
+    float peak = 0.0f;
+
+    double rms() const noexcept {
+        return sampleFrames > 0
+            ? std::sqrt(sumSquares / static_cast<double>(sampleFrames))
+            : 0.0;
+    }
+};
+
+bool appendRenderedFrames(
+    sfs::VoiceManager& synth,
+    size_t frames,
+    std::vector<int16_t>& interleavedPcm,
+    AudioRenderMetrics* metrics) {
+    std::array<float, sfs::VoiceManager::kMaxBlock> left{};
+    std::array<float, sfs::VoiceManager::kMaxBlock> right{};
+
+    while (frames > 0) {
+        const size_t count = std::min(frames, sfs::VoiceManager::kMaxBlock);
+        synth.processBlock(left.data(), right.data(), count);
+        for (size_t frame = 0; frame < count; ++frame) {
+            if (!std::isfinite(left[frame]) || !std::isfinite(right[frame]))
+                return false;
+
+            const float l = std::clamp(left[frame], -1.0f, 1.0f);
+            const float r = std::clamp(right[frame], -1.0f, 1.0f);
+            interleavedPcm.push_back(static_cast<int16_t>(
+                std::lrint(l * 32767.0f)));
+            interleavedPcm.push_back(static_cast<int16_t>(
+                std::lrint(r * 32767.0f)));
+
+            if (metrics) {
+                metrics->peak = std::max(
+                    metrics->peak, std::max(std::abs(left[frame]),
+                                             std::abs(right[frame])));
+                metrics->sumSquares += 0.5 *
+                    (static_cast<double>(left[frame]) * left[frame] +
+                     static_cast<double>(right[frame]) * right[frame]);
+                ++metrics->sampleFrames;
+            }
+        }
+        frames -= count;
+    }
+    return true;
+}
+
+void writeU16(std::ofstream& output, uint16_t value) {
+    const char bytes[2] = {
+        static_cast<char>(value & 0xffu),
+        static_cast<char>((value >> 8) & 0xffu)
+    };
+    output.write(bytes, sizeof(bytes));
+}
+
+void writeU32(std::ofstream& output, uint32_t value) {
+    const char bytes[4] = {
+        static_cast<char>(value & 0xffu),
+        static_cast<char>((value >> 8) & 0xffu),
+        static_cast<char>((value >> 16) & 0xffu),
+        static_cast<char>((value >> 24) & 0xffu)
+    };
+    output.write(bytes, sizeof(bytes));
+}
+
+std::string pathToUtf8(const std::filesystem::path& path) {
+    const auto value = path.u8string();
+    return std::string(reinterpret_cast<const char*>(value.data()),
+                       value.size());
+}
+
+bool renderAndValidateKawaiProfile(
+    const sfs::InstrumentProfile& profile,
+    const std::string& presetPath) {
+    constexpr int sampleRate = 48000;
+    sfs::VoiceManager synth;
+    synth.prepare(static_cast<float>(sampleRate), 16);
+    synth.setProfile(&profile);
+    synth.setMasterGain(0.7f);
+    synth.setStereoWidth(0.7f);
+
+    size_t playableNotes = 0;
+    size_t velocityVariantNotes = 0;
+    for (int midiNote = sfs::kMidiNoteMin;
+         midiNote <= sfs::kMidiNoteMax; ++midiNote) {
+        const auto soft = synth.blendedKey(midiNote, 32);
+        const auto hard = synth.blendedKey(midiNote, 112);
+        if (soft.partials.empty() || hard.partials.empty() ||
+            !std::isfinite(soft.fundamentalHz) ||
+            !std::isfinite(hard.fundamentalHz) ||
+            soft.fundamentalHz <= 0.0f || hard.fundamentalHz <= 0.0f)
+            continue;
+
+        const float expected = sfs::midiNoteToHz(midiNote);
+        if (std::abs(soft.fundamentalHz / expected - 1.0f) > 0.05f ||
+            std::abs(hard.fundamentalHz / expected - 1.0f) > 0.05f)
+            continue;
+
+        bool validPartials = true;
+        bool velocityDiffers =
+            soft.partials.size() != hard.partials.size() ||
+            std::abs(soft.attackTime - hard.attackTime) > 1.0e-4f;
+        const size_t common = std::min(
+            soft.partials.size(), hard.partials.size());
+        for (size_t index = 0; index < common; ++index) {
+            const auto& a = soft.partials[index];
+            const auto& b = hard.partials[index];
+            if (!std::isfinite(a.frequencyRatio) ||
+                !std::isfinite(a.amplitude) ||
+                !std::isfinite(b.frequencyRatio) ||
+                !std::isfinite(b.amplitude)) {
+                validPartials = false;
+                break;
+            }
+            if (std::abs(a.frequencyRatio - b.frequencyRatio) > 1.0e-4f ||
+                std::abs(a.amplitude - b.amplitude) > 1.0e-4f)
+                velocityDiffers = true;
+        }
+        if (!validPartials)
+            continue;
+        ++playableNotes;
+        if (velocityDiffers)
+            ++velocityVariantNotes;
+    }
+
+    std::cout << "[ASFI] SYNTHESIS COVERAGE: playable-notes="
+              << playableNotes << "/" << sfs::kNumKeys
+              << " velocity-variant-notes=" << velocityVariantNotes << "\n";
+    if (playableNotes != sfs::kNumKeys || velocityVariantNotes < 20) {
+        std::cerr << "[ASFI] ERROR: synthesis coverage/velocity routing failed.\n";
+        return false;
+    }
+
+    std::filesystem::path previewFile =
+        std::filesystem::u8path(presetPath);
+    previewFile.replace_extension(".preview.wav");
+    std::vector<int16_t> pcm;
+    pcm.reserve(static_cast<size_t>(sampleRate) * 12 * 2);
+    AudioRenderMetrics lowC4;
+    AudioRenderMetrics highC4;
+    struct PreviewNote {
+        int midiNote;
+        float velocity;
+        AudioRenderMetrics* metrics;
+    };
+    const PreviewNote notes[] = {
+        {48, 0.25f, nullptr},
+        {48, 0.88f, nullptr},
+        {60, 0.25f, &lowC4},
+        {60, 0.88f, &highC4},
+        {72, 0.88f, nullptr}
+    };
+
+    for (const auto& note : notes) {
+        sfs::NoteOnEvent on;
+        on.midiNote = note.midiNote;
+        on.velocity = note.velocity;
+        synth.noteOn(on);
+        if (!appendRenderedFrames(
+                synth, static_cast<size_t>(sampleRate),
+                pcm, note.metrics)) {
+            std::cerr << "[ASFI] ERROR: non-finite sample in synthesized preview.\n";
+            return false;
+        }
+
+        sfs::NoteOffEvent off;
+        off.midiNote = note.midiNote;
+        synth.noteOff(off);
+        if (!appendRenderedFrames(
+                synth, static_cast<size_t>(sampleRate / 2), pcm, nullptr)) {
+            std::cerr << "[ASFI] ERROR: non-finite release tail in synthesized preview.\n";
+            return false;
+        }
+        synth.allNotesOff();
+    }
+
+    const double lowRms = lowC4.rms();
+    const double highRms = highC4.rms();
+    if (lowRms < 1.0e-5 || highRms < 1.0e-5 ||
+        highRms <= lowRms * 1.25) {
+        std::cerr << "[ASFI] ERROR: low/high velocity render dynamics are invalid. "
+                  << "C4 RMS soft=" << lowRms
+                  << " hard=" << highRms << "\n";
+        return false;
+    }
+
+    if (pcm.size() >
+        (std::numeric_limits<uint32_t>::max() - 36u) / sizeof(int16_t)) {
+        std::cerr << "[ASFI] ERROR: synthesized preview is too large for PCM WAV.\n";
+        return false;
+    }
+    const uint32_t dataBytes =
+        static_cast<uint32_t>(pcm.size() * sizeof(int16_t));
+    std::ofstream output(previewFile, std::ios::binary);
+    if (!output)
+        throw std::runtime_error(
+            "Could not create synthesized preview: " + pathToUtf8(previewFile));
+
+    output.write("RIFF", 4);
+    writeU32(output, 36u + dataBytes);
+    output.write("WAVEfmt ", 8);
+    writeU32(output, 16u);
+    writeU16(output, 1u);
+    writeU16(output, 2u);
+    writeU32(output, sampleRate);
+    writeU32(output, sampleRate * 4u);
+    writeU16(output, 4u);
+    writeU16(output, 16u);
+    output.write("data", 4);
+    writeU32(output, dataBytes);
+    output.write(reinterpret_cast<const char*>(pcm.data()),
+                 static_cast<std::streamsize>(dataBytes));
+    output.close();
+    if (!output)
+        throw std::runtime_error(
+            "Failed writing synthesized preview: " + pathToUtf8(previewFile));
+
+    std::cout << "[ASFI] SYNTHESIS PREVIEW READY: "
+              << pathToUtf8(previewFile)
+              << " | frames=" << pcm.size() / 2
+              << " | C4 soft RMS=" << lowRms
+              << " | C4 hard RMS=" << highRms
+              << " | hard peak=" << highC4.peak << "\n";
+    return true;
 }
 
 } // namespace
@@ -169,6 +404,9 @@ int wmain(int argc, wchar_t** argv) {
             std::cerr << "[ASFI] ERROR: preset serialization changed measured coverage.\n";
             return 6;
         }
+
+        if (!renderAndValidateKawaiProfile(verify, outputPath))
+            return 7;
 
         std::cout << "[ASFI] PRESET READY: " << outputPath << "\n"
                   << "[ASFI] tonal-keys=" << savedMetrics.tonalKeys
