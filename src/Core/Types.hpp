@@ -304,9 +304,9 @@ struct KeyProfile {
     HammerModel hammer;
     std::vector<ModalResonatorParams> bodyModes;
 
-    // Runtime delay to the measured 10%-of-peak acoustic onset, kept
-    // separate from the Take's 10%-to-90% envelope attack duration.
-    // The serialized source value remains VelocityTakeProfile::attackDelayMs.
+    // Runtime delay to the measured 10%-of-peak acoustic onset, separate
+    // from the 10%-to-90% envelope attack duration. Populated by single-sample
+    // analysis and by the selected velocity Take when a Take is available.
     float onsetDelayMs = 0.0f;
     float attackTime = 0.005f;
     float releaseTime = 0.1f;
