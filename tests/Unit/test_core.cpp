@@ -445,6 +445,22 @@ int main() {
         assert(VoiceManager::selectMeasuredEventTake(
             eventProfile, SampleEventType::HammerAction, 60, 64) ==
             &eventProfile.sampleEventTakes[3]);
+        const std::vector<size_t> key60HammerCandidates{1, 2, 3, 9999};
+        const auto* indexedSoftTake = VoiceManager::selectMeasuredEventTakeFromIndices(
+            eventProfile, key60HammerCandidates,
+            SampleEventType::HammerAction, 32, 1);
+        const auto* indexedHardTake = VoiceManager::selectMeasuredEventTakeFromIndices(
+            eventProfile, key60HammerCandidates,
+            SampleEventType::HammerAction, 96, 0);
+        const auto* indexedReleaseTake = VoiceManager::selectMeasuredEventTakeFromIndices(
+            eventProfile, std::vector<size_t>{4},
+            SampleEventType::KeyRelease, 64, 0);
+        assert(indexedSoftTake == softTake1);
+        assert(indexedHardTake == hardTake);
+        assert(indexedReleaseTake == releaseTake);
+        assert(VoiceManager::selectMeasuredEventTakeFromIndices(
+            eventProfile, std::vector<size_t>{9999},
+            SampleEventType::HammerAction, 32) == nullptr);
     }
 
     // SFZ tune is in cents and transpose is converted from semitones.
