@@ -61,7 +61,7 @@ public:
     }
 
     void process(float** outputs, int numChannels, int numSamples,
-                 const float* /*midiIn*/ = nullptr, int /*numMidi*/ = 0) noexcept {
+                 const float* /*midiIn*/ = nullptr, int /*numMidi*/ = 0) {
         if (!outputs || numChannels <= 0 || numSamples <= 0)
             return;
 
