@@ -445,15 +445,25 @@ int main() {
         assert(VoiceManager::selectMeasuredEventTake(
             eventProfile, SampleEventType::HammerAction, 60, 64) ==
             &eventProfile.sampleEventTakes[3]);
-        const std::vector<size_t> key60HammerCandidates{0, 1, 2, 3, 9999};
+        VoiceManager::EventTakeIndexByKey hammerIndices{};
+        VoiceManager::EventTakeIndexByKey keyReleaseIndices{};
+        VoiceManager::buildMeasuredEventTakeIndices(
+            eventProfile, hammerIndices, keyReleaseIndices);
+        const size_t c4KeyIndex = static_cast<size_t>(60 - kMidiNoteMin);
+        const size_t cSharp4KeyIndex = static_cast<size_t>(61 - kMidiNoteMin);
+        assert(hammerIndices[c4KeyIndex].size() == 3);
+        assert(keyReleaseIndices[c4KeyIndex].size() == 1);
+        assert(hammerIndices[cSharp4KeyIndex].size() == 1);
+        assert(keyReleaseIndices[cSharp4KeyIndex].empty());
+
         const auto* indexedSoftTake = VoiceManager::selectMeasuredEventTakeFromIndices(
-            eventProfile, key60HammerCandidates,
+            eventProfile, hammerIndices[c4KeyIndex],
             SampleEventType::HammerAction, 60, 32, 1);
         const auto* indexedHardTake = VoiceManager::selectMeasuredEventTakeFromIndices(
-            eventProfile, key60HammerCandidates,
+            eventProfile, hammerIndices[c4KeyIndex],
             SampleEventType::HammerAction, 60, 96, 0);
         const auto* indexedReleaseTake = VoiceManager::selectMeasuredEventTakeFromIndices(
-            eventProfile, std::vector<size_t>{4},
+            eventProfile, keyReleaseIndices[c4KeyIndex],
             SampleEventType::KeyRelease, 60, 64, 0);
         assert(indexedSoftTake == softTake1);
         assert(indexedHardTake == hardTake);
@@ -462,7 +472,7 @@ int main() {
             eventProfile, std::vector<size_t>{9999},
             SampleEventType::HammerAction, 60, 32) == nullptr);
         assert(VoiceManager::selectMeasuredEventTakeFromIndices(
-            eventProfile, std::vector<size_t>{0},
+            eventProfile, hammerIndices[cSharp4KeyIndex],
             SampleEventType::HammerAction, 60, 32) == nullptr);
     }
 
