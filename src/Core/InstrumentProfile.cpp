@@ -866,10 +866,26 @@ std::unique_ptr<InstrumentProfile> createDefaultPianoProfileStorage() {
         for (int n = 1; n <= nPartials; ++n) {
             Partial& pr = key.partials[static_cast<size_t>(n - 1)];
             pr.frequencyRatio = inharmonicPartialFreq(1.0f, key.inharmonicityB, n);
-            float brightness = 1.0f - 0.4f * t;
-            pr.amplitude = (1.0f / static_cast<float>(n)) * brightness * (0.8f + 0.2f * std::sin(n * 0.7f));
-            pr.phase = 0.0f;
-            pr.decayRate = 0.8f + 0.15f * static_cast<float>(n) + 2.0f * t;
+            const float harmonic = static_cast<float>(n);
+            const float brightness = 1.0f - 0.4f * t;
+            // A 1/n spectrum with every partial starting at zero phase is
+            // strongly buzzy and resembles an electronic organ more than a
+            // piano. Use a steeper spectral slope, progressive high-partial
+            // roll-off, and deterministic phase dispersion for this explicitly
+            // procedural fallback. Measured presets continue to use measured
+            // amplitudes, phases, and damping without this approximation.
+            const float spectralShape =
+                std::pow(harmonic, -1.30f) *
+                std::exp(-0.030f * (harmonic - 1.0f) *
+                         (0.55f + 0.70f * t));
+            pr.amplitude = brightness * spectralShape *
+                (0.92f + 0.08f * std::sin(harmonic * 0.73f + t));
+            pr.phase = std::remainder(
+                0.17f * harmonic * harmonic +
+                0.013f * static_cast<float>(midi) * harmonic,
+                kTwoPi);
+            pr.decayRate = 0.8f +
+                (0.18f + 0.10f * t) * harmonic + 1.5f * t;
             pr.confidence = 0.7f;
         }
 
