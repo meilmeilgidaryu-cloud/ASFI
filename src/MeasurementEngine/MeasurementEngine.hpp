@@ -858,7 +858,7 @@ public:
                     std::to_string(completed) + " / " +
                     std::to_string(total) + " Takes";
                 if (lastCompleted) {
-                    detail += " | latest: " + midiNoteName_(lastCompleted->midiNote) +
+                    detail += " | latest started: " + midiNoteName_(lastCompleted->midiNote) +
                         " / " + micSlotName(lastCompleted->mic) + " / " +
                         sampleFileName_(lastCompleted->path);
                 }
