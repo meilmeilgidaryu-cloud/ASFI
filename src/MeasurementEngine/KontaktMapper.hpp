@@ -49,10 +49,18 @@ enum class KontaktMicPosition {
 struct KontaktAssetInventory {
     size_t ncwFiles = 0;
     size_t nkiInstruments = 0;
+    size_t nkmMultis = 0;
+    size_t nkbBanks = 0;
+    size_t nkpPresets = 0;
     size_t nkxMonoliths = 0;
     size_t nkcCaches = 0;
     size_t nkrResources = 0;
     size_t nicntManifests = 0;
+    std::uintmax_t ncwBytes = 0;
+    std::uintmax_t nkxBytes = 0;
+    std::vector<std::string> ncwExamples;
+    std::vector<std::string> nkiExamples;
+    std::vector<std::string> nkxExamples;
 };
 
 struct KontaktSampleRef {
@@ -98,6 +106,24 @@ public:
             root, std::filesystem::directory_options::skip_permission_denied,
             error);
         const std::filesystem::recursive_directory_iterator end;
+        const auto rememberExample = [](std::vector<std::string>& examples,
+                                        const std::filesystem::path& path) {
+            constexpr size_t kMaxExamples = 8;
+            if (examples.size() >= kMaxExamples)
+                return;
+            const auto name8 = path.filename().u8string();
+            examples.emplace_back(
+                reinterpret_cast<const char*>(name8.data()), name8.size());
+        };
+        const auto addFileBytes = [](std::uintmax_t& total,
+                                     const std::filesystem::path& path) {
+            std::error_code sizeError;
+            const std::uintmax_t bytes =
+                std::filesystem::file_size(path, sizeError);
+            if (!sizeError && bytes <=
+                    std::numeric_limits<std::uintmax_t>::max() - total)
+                total += bytes;
+        };
         while (!error && it != end) {
             std::error_code entryError;
             if (it->is_regular_file(entryError) && !entryError) {
@@ -109,12 +135,30 @@ public:
                     extension.begin(), [](unsigned char ch) {
                         return static_cast<char>(std::tolower(ch));
                     });
-                if (extension == ".ncw") ++inventory.ncwFiles;
-                else if (extension == ".nki") ++inventory.nkiInstruments;
-                else if (extension == ".nkx") ++inventory.nkxMonoliths;
-                else if (extension == ".nkc") ++inventory.nkcCaches;
-                else if (extension == ".nkr") ++inventory.nkrResources;
-                else if (extension == ".nicnt") ++inventory.nicntManifests;
+                if (extension == ".ncw") {
+                    ++inventory.ncwFiles;
+                    addFileBytes(inventory.ncwBytes, it->path());
+                    rememberExample(inventory.ncwExamples, it->path());
+                } else if (extension == ".nki") {
+                    ++inventory.nkiInstruments;
+                    rememberExample(inventory.nkiExamples, it->path());
+                } else if (extension == ".nkm") {
+                    ++inventory.nkmMultis;
+                } else if (extension == ".nkb") {
+                    ++inventory.nkbBanks;
+                } else if (extension == ".nkp") {
+                    ++inventory.nkpPresets;
+                } else if (extension == ".nkx") {
+                    ++inventory.nkxMonoliths;
+                    addFileBytes(inventory.nkxBytes, it->path());
+                    rememberExample(inventory.nkxExamples, it->path());
+                } else if (extension == ".nkc") {
+                    ++inventory.nkcCaches;
+                } else if (extension == ".nkr") {
+                    ++inventory.nkrResources;
+                } else if (extension == ".nicnt") {
+                    ++inventory.nicntManifests;
+                }
             }
             it.increment(error);
             if (error)
