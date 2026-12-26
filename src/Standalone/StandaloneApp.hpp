@@ -614,6 +614,7 @@ private:
         const auto installedMarker = presetDirectory_ / L".factory-presets-installed";
         if (std::filesystem::is_directory(factoryDirectory, error) &&
             !std::filesystem::exists(installedMarker, error)) {
+            bool factoryCopyComplete = true;
             for (std::filesystem::directory_iterator it(factoryDirectory, error), end;
                  !error && it != end; it.increment(error)) {
                 if (!it->is_regular_file(error) ||
@@ -624,13 +625,16 @@ private:
                     it->path(), destination,
                     std::filesystem::copy_options::skip_existing, error);
                 if (error) {
+                    factoryCopyComplete = false;
                     error.clear();
                     continue;
                 }
             }
-            std::ofstream marker(installedMarker, std::ios::binary);
-            if (marker)
-                marker << "Factory presets copied once. User deletions are permanent.\n";
+            if (factoryCopyComplete) {
+                std::ofstream marker(installedMarker, std::ios::binary);
+                if (marker)
+                    marker << "Factory presets copied once. User deletions are permanent.\n";
+            }
         }
         refreshPresetEntries_();
     }
@@ -811,7 +815,7 @@ private:
         if (index < 0 || index >= static_cast<int>(browser.presets.size()))
             return;
         const auto entry = browser.presets[static_cast<size_t>(index)];
-        if (entry.isBuiltin || entry.path.empty()) {
+        if (!isPresetDeletable(entry)) {
             browser.statusMessage = "The built-in default profile cannot be deleted.";
             gui_.statusText = browser.statusMessage;
             return;
@@ -966,9 +970,9 @@ private:
             if (measurementMessage.profile) {
                 auto measuredProfile = measurementMessage.profile;
                 profileHistory_.push_back(measuredProfile);
+                refreshPresetEntries_();
+                const std::string profileName = measuredProfile->name;
                 if (profileQueue_.tryPush(measuredProfile)) {
-                    refreshPresetEntries_();
-                    const std::string profileName = measuredProfile->name;
                     state.addLog("Measured profile activated: " + profileName);
                     state.addLog("Preset stored in: " +
                                  browserPathForProfile_(profileName));
@@ -982,6 +986,7 @@ private:
                 } else {
                     measurementMessage.status =
                         "Measurement saved, but profile activation queue is busy.";
+                    measurementMessage.progress.detail = measurementMessage.status;
                 }
             }
             const auto& progress = measurementMessage.progress;
