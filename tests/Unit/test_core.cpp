@@ -1563,6 +1563,7 @@ int main() {
     assert(std::abs(resonancePeak->frequency - 1500.0f) < 120.0f);
     assert(resonancePeak->decay >= 0.35f);
     assert(resonancePeak->decay <= 45.0f);
+    reportTestStage("body resonance assertions passed");
     for (const auto& partial : resonanceAnalysis.partials) {
         const float frequency =
             resonanceAnalysis.fundamentalHz * partial.frequencyRatio;
@@ -1599,6 +1600,7 @@ int main() {
         }
         assert(maximumModeSample < 0.015f);
     }
+    reportTestStage("modal bank 48000-frame stability passed");
 
     // Leading sample silence and the measured attack must not be folded into
     // the decay fit. The broadband decay envelope starts at the 90% attack
@@ -1617,8 +1619,10 @@ int main() {
              0.22f * std::sin(2.0f * kPi * 880.0f * t + 0.31f) +
              0.11f * std::sin(2.0f * kPi * 1320.0f * t + 0.57f));
     }
+    reportTestStage("starting: preroll decay analysis");
     const auto prerollDecayAnalysis = AnalysisPipeline::analyze(
         prerollDecayNote.data(), prerollDecayNote.size(), 48000.0f, 440.0f);
+    reportTestStage("completed: preroll decay analysis");
     assert(!prerollDecayAnalysis.partials.empty());
     assert(prerollDecayAnalysis.onsetDelayMs > 10.0f);
     assert(prerollDecayAnalysis.attackTime > 0.001f);
@@ -1644,8 +1648,10 @@ int main() {
     std::transform(resonantNote.begin(), resonantNote.end(),
                    quietResonantNote.begin(),
                    [](float sample) { return sample * 0.0125f; });
+    reportTestStage("starting: quiet partial analysis");
     const auto quietResonanceAnalysis = AnalysisPipeline::analyze(
         quietResonantNote.data(), quietResonantNote.size(), 48000.0f, 440.0f);
+    reportTestStage("completed: quiet partial analysis");
     assert(!quietResonanceAnalysis.partials.empty());
     assert(quietResonanceAnalysis.confidence > 0.05f);
 
@@ -1663,9 +1669,11 @@ int main() {
             0.65f * std::sin(2.0f * kPi * 440.0f * time) +
             0.20f * std::sin(2.0f * kPi * 880.0f * time + 0.3f);
     }
+    reportTestStage("starting: precise onset analysis");
     const auto preciseOnsetAnalysis = AnalysisPipeline::analyze(
         preciseOnsetFixture.data(), preciseOnsetFixture.size(),
         onsetFixtureRate, 440.0f);
+    reportTestStage("completed: precise onset analysis");
     const float expectedOnsetMs =
         1000.0f * static_cast<float>(onsetFixtureStart) / onsetFixtureRate;
     assert(!preciseOnsetAnalysis.partials.empty());
@@ -1685,9 +1693,11 @@ int main() {
             0.65f * std::sin(2.0f * kPi * 440.0f * time) +
             0.20f * std::sin(2.0f * kPi * 880.0f * time + 0.3f);
     }
+    reportTestStage("starting: transient rejection analysis");
     const auto transientOnsetAnalysis = AnalysisPipeline::analyze(
         transientOnsetFixture.data(), transientOnsetFixture.size(),
         transientFixtureRate, 440.0f);
+    reportTestStage("completed: transient rejection analysis");
     const float expectedTransientNoteMs =
         1000.0f * static_cast<float>(transientFixtureStart) /
         transientFixtureRate;
