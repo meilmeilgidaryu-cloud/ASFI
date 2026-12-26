@@ -140,7 +140,7 @@ private:
 
         for (size_t i = 0; i < nextCount; ++i) {
             const float frequency = nextFrequencies[i];
-            bool foundExisting = false;
+            size_t matchedOld = previousCount;
             for (size_t old = 0; old < previousCount; ++old) {
                 if (reused[old])
                     continue;
@@ -149,27 +149,20 @@ private:
                 if (std::abs(oldFrequency - frequency) <= tolerance) {
                     resonators_[i] = previousResonators[old];
                     reused[old] = true;
-                    foundExisting = true;
+                    matchedOld = old;
                     break;
                 }
             }
 
-            if (!foundExisting) {
+            if (matchedOld == previousCount) {
                 resonators_[i].setup(
                     frequency, nextDecayRates[i], sampleRate_);
-            } else if (std::abs(previousDecayRates[
-                           static_cast<size_t>(std::find(
-                               previousFrequencies.begin(),
-                               previousFrequencies.begin() +
-                                   static_cast<std::ptrdiff_t>(previousCount),
-                               previousFrequencies[0]) -
-                               previousFrequencies.begin())] -
-                           nextDecayRates[i]) > 1.0e-4f) {
-                // The matching old entry is located below by pitch. This
-                // branch is intentionally handled in the explicit matcher
-                // below; it is not used for the same-layout fast path.
+            } else if (std::abs(previousDecayRates[matchedOld] -
+                                nextDecayRates[i]) > 1.0e-4f) {
+                // Preserve the phase/state while applying the newly measured
+                // damping from the matching key profile.
+                resonators_[i].setDecayRate(nextDecayRates[i]);
             }
-            resonators_[i].setDecayRate(nextDecayRates[i]);
             resonators_[i].setGain(safeGain * 0.08f);
             frequencies_[i] = frequency;
             decayRates_[i] = nextDecayRates[i];
