@@ -7,6 +7,7 @@
 #include "Audio/WasapiDevice.hpp"
 #include "MIDI/MidiHandler.hpp"
 #include "DSP/FDNReverb.hpp"
+#include "DSP/StereoPeakLimiter.hpp"
 #include "GUI/MainComponent.hpp"
 #include "MeasurementEngine/MeasurementEngine.hpp"
 #include "Core/Types.hpp"
@@ -128,8 +129,10 @@ public:
                 float* blockRight = right + offset;
                 voiceManager_.processBlock(blockLeft, blockRight, blockFrames);
 
-                for (size_t i = 0; i < blockFrames; ++i) {
+                for (size_t i = 0; i < blockFrames; ++i)
                     reverb_.process(blockLeft[i], blockRight[i]);
+                finalLimiter_.process(blockLeft, blockRight, blockFrames);
+                for (size_t i = 0; i < blockFrames; ++i) {
                     peakL = std::max(peakL, std::abs(blockLeft[i]));
                     peakR = std::max(peakR, std::abs(blockRight[i]));
                 }
@@ -158,6 +161,7 @@ public:
             reverb_.prepare(rate);
             reverb_.setMix(0.18f);
             reverb_.setDecay(2.2f);
+            finalLimiter_.prepare(rate);
         };
         if (!audio_.initialize(audioSettings_, audioCallback_,
                                audioFormatCallback_))
@@ -1237,6 +1241,7 @@ private:
     WasapiDevice audio_;
     MidiHandler midi_;
     FDNReverb reverb_;
+    StereoPeakLimiter finalLimiter_;
     MainComponent gui_;
     MeasurementEngine measurement_;
     std::filesystem::path presetDirectory_;
