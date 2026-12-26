@@ -1597,6 +1597,52 @@ int main() {
                             cents[stringIndex]) < 0.65f);
     }
 
+    // The renderer expands only measured or explicitly supplied string
+    // offsets. An unresolved multi-string key stays a single composite bank.
+    {
+        KeyProfile unresolvedKey;
+        unresolvedKey.numStrings = 3;
+        std::array<float, StringExcitationModel::kMaximumStrings> detunes{};
+        assert(StringExcitationModel::resolveDetunings(
+                   unresolvedKey, detunes) == 1);
+        assert(detunes[0] == 0.0f && detunes[1] == 0.0f && detunes[2] == 0.0f);
+
+        KeyProfile measuredUnisonKey;
+        measuredUnisonKey.numStrings = 3;
+        measuredUnisonKey.stringDetuneCents = {-2.4f, 0.0f, 2.4f};
+        assert(StringExcitationModel::resolveDetunings(
+                   measuredUnisonKey, detunes) == 3);
+        const float detuneMean =
+            (detunes[0] + detunes[1] + detunes[2]) / 3.0f;
+        assert(std::abs(detuneMean) < 1.0e-6f);
+        assert(std::abs(detunes[0] + 2.4f) < 1.0e-6f);
+        assert(std::abs(detunes[2] - 2.4f) < 1.0e-6f);
+
+        KeyProfile bassUnisonKey;
+        bassUnisonKey.numStrings = 1;
+        bassUnisonKey.stringDetuneCents = {4.0f, 0.0f, 0.0f};
+        assert(StringExcitationModel::resolveDetunings(
+                   bassUnisonKey, detunes) == 1);
+        assert(detunes[0] == 0.0f);
+
+        KeyProfile malformedUnisonKey;
+        malformedUnisonKey.numStrings = 3;
+        malformedUnisonKey.stringDetuneCents = {
+            std::numeric_limits<float>::quiet_NaN(), 100.0f, -100.0f
+        };
+        assert(StringExcitationModel::resolveDetunings(
+                   malformedUnisonKey, detunes) == 3);
+        for (float cents : detunes) {
+            assert(std::isfinite(cents));
+            assert(std::abs(cents) <= 12.0f);
+        }
+        assert(ResonatorSoA::kMax == kMaxPartialsPerVoice * 3);
+        assert(StringExcitationModel::frequencyWithDetuning(440.0f, -1.0f) <
+               440.0f);
+        assert(StringExcitationModel::frequencyWithDetuning(440.0f, 1.0f) >
+               440.0f);
+    }
+
     // A stiff piano string's 20th partial can sit close to the 30th integer
     // harmonic. The renderer must recover its actual stiff-string mode number,
     // not blend it toward the incorrectly rounded 30th-mode frequency.
