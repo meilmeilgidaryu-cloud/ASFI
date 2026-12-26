@@ -85,7 +85,7 @@ public:
 
     static std::vector<KontaktSampleRef> scanLibrary(
         const std::string& rootDir,
-        const std::function<void(size_t, const std::string&)>& discoveryProgress = {},
+        const std::function<void(size_t, size_t, const std::string&)>& discoveryProgress = {},
         const std::function<void(size_t, size_t, const std::string&)>& parseProgress = {}) {
         std::vector<KontaktSampleRef> result;
         auto wavs = WavLoader::findAudioFiles(rootDir, discoveryProgress);
