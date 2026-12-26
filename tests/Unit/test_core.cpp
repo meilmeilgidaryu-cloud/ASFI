@@ -1515,6 +1515,88 @@ int main() {
     assert(std::abs(energyNormalized[1].amplitude /
                     energyNormalized[0].amplitude - 0.5f) < 1.0e-5f);
 
+    // Piano unison strings produce several close spectral lines. Estimate
+    // the individual cent offsets from their sustained upper partial, and do
+    // not invent split strings when the source contains only one oscillator.
+    {
+        constexpr float unisonRate = 48000.0f;
+        constexpr float unisonCenter = 1760.0f;
+        constexpr size_t unisonFrames = 120000;
+        const std::array<float, 3> expectedDetune{-2.4f, 0.0f, 2.4f};
+        const std::array<float, 3> stringAmplitudes{0.45f, 0.40f, 0.35f};
+        const std::array<float, 3> stringPhases{0.20f, -0.80f, 1.10f};
+        std::vector<float> unisonSignal(unisonFrames, 0.0f);
+        for (size_t frame = 0; frame < unisonSignal.size(); ++frame) {
+            const float time = static_cast<float>(frame) / unisonRate;
+            for (size_t stringIndex = 0; stringIndex < 3; ++stringIndex) {
+                const float frequency = unisonCenter *
+                    centsToRatio(expectedDetune[stringIndex]);
+                unisonSignal[frame] += stringAmplitudes[stringIndex] *
+                    std::cos(kTwoPi * frequency * time +
+                             stringPhases[stringIndex]);
+            }
+        }
+        const auto unison = UnisonDetuneEstimator::estimate(
+            unisonSignal.data(), unisonSignal.size(), unisonRate,
+            unisonCenter, 3, 0.0f, 0.0f);
+        assert(unison.measured);
+        assert(unison.stringCount == 3);
+        for (size_t stringIndex = 0; stringIndex < 3; ++stringIndex)
+            assert(std::abs(unison.detuneCents[stringIndex] -
+                            expectedDetune[stringIndex]) < 0.35f);
+
+        std::vector<float> singleStringSignal(unisonFrames);
+        for (size_t frame = 0; frame < singleStringSignal.size(); ++frame) {
+            const float time = static_cast<float>(frame) / unisonRate;
+            singleStringSignal[frame] =
+                0.7f * std::cos(kTwoPi * unisonCenter * time + 0.4f);
+        }
+        const auto singleString = UnisonDetuneEstimator::estimate(
+            singleStringSignal.data(), singleStringSignal.size(), unisonRate,
+            unisonCenter, 3, 0.0f, 0.0f);
+        assert(!singleString.measured);
+        assert(singleString.detuneCents[0] == 0.0f);
+        assert(singleString.detuneCents[1] == 0.0f);
+        assert(singleString.detuneCents[2] == 0.0f);
+    }
+
+    // Verify the complete analysis path can recover unison offsets from a
+    // multi-string piano note, not just from a pre-isolated synthetic partial.
+    {
+        constexpr float unisonF0 = 261.6256f;
+        constexpr float unisonRate = 48000.0f;
+        constexpr size_t unisonFrames = 120000;
+        const std::array<float, 3> cents{-2.4f, 0.0f, 2.4f};
+        const std::array<float, 3> phases{0.20f, -0.80f, 1.10f};
+        std::vector<float> pianoUnison(unisonFrames, 0.0f);
+        for (size_t frame = 0; frame < pianoUnison.size(); ++frame) {
+            const float time = static_cast<float>(frame) / unisonRate;
+            const float envelope = std::exp(-time * 0.18f);
+            for (size_t stringIndex = 0; stringIndex < 3; ++stringIndex) {
+                const float tuning = centsToRatio(cents[stringIndex]);
+                for (int harmonic = 1; harmonic <= 8; ++harmonic) {
+                    const float order = static_cast<float>(harmonic);
+                    const float frequency = inharmonicPartialFreq(
+                        unisonF0, 0.0002f, harmonic) * tuning;
+                    const float amplitude =
+                        0.65f * std::pow(order, -1.25f) /
+                        static_cast<float>(3);
+                    pianoUnison[frame] += envelope * amplitude *
+                        std::cos(kTwoPi * frequency * time +
+                                 phases[stringIndex] * order);
+                }
+            }
+        }
+        const auto analysis = AnalysisPipeline::analyze(
+            pianoUnison.data(), pianoUnison.size(), unisonRate, unisonF0);
+        assert(!analysis.partials.empty());
+        assert(analysis.numStrings == 3);
+        assert(analysis.stringDetuningMeasured);
+        for (size_t stringIndex = 0; stringIndex < 3; ++stringIndex)
+            assert(std::abs(analysis.stringDetuneCents[stringIndex] -
+                            cents[stringIndex]) < 0.65f);
+    }
+
     // A stiff piano string's 20th partial can sit close to the 30th integer
     // harmonic. The renderer must recover its actual stiff-string mode number,
     // not blend it toward the incorrectly rounded 30th-mode frequency.
