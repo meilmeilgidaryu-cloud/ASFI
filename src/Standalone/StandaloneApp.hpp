@@ -39,7 +39,16 @@ private:
         bool cancelled = false;
         std::string status;
         std::vector<std::string> pitchDiagnostics;
+        std::string savedProfilePath;
+        std::string savedReportPath;
         std::shared_ptr<InstrumentProfile> profile;
+    };
+
+    struct MeasurementSaveResult {
+        std::filesystem::path profilePath;
+        std::filesystem::path reportPath;
+        std::string reportError;
+        std::string error;
     };
 
     struct MeasurementTarget {
@@ -276,6 +285,9 @@ public:
                 window_.setMeasureCallback([this](const std::string& path) {
                     startMeasurementAsync(path);
                 });
+                window_.setResultDirectoryCallback([this](const std::string& path) {
+                    setMeasurementResultDirectory_(path);
+                });
                 window_.setCancelMeasureCallback([this]() {
                     cancelMeasurement();
                 });
@@ -314,6 +326,10 @@ public:
             measurementThread_.join();
 
         const MeasurementTarget target = resolveMeasurementTarget_(path);
+        const std::string resultDirectory =
+            gui_.measurement().resultDirectory.empty()
+                ? pathToUtf8_(presetDirectory_)
+                : gui_.measurement().resultDirectory;
         measurement_.resetCancel();
         gui_.measurement().cancelRequested = false;
         gui_.measurement().progress = 0.0f;
@@ -338,13 +354,14 @@ public:
         gui_.measurement().phase = MeasurementStudioState::Phase::SelectingLibrary;
         gui_.measurement().statusMessage = "Starting measurement...";
         gui_.measurement().addLog("Measurement source: " + path);
+        gui_.measurement().addLog("Measurement output directory: " + resultDirectory);
         if (target.isVcslKawai) {
             gui_.measurement().addLog("Instrument scope: " + target.sfzFile);
             gui_.measurement().addLog("Instrument samples: " + target.sampleDirectory);
         }
         gui_.statusText = "Measuring...";
 
-        measurementThread_ = std::thread([this, target]() {
+        measurementThread_ = std::thread([this, target, resultDirectory]() {
             try {
                 auto measured = measurement_.measureLibrary(
                     target.sampleDirectory, target.profileName, target.sfzFile);
@@ -378,11 +395,16 @@ public:
                     newProfile->model = "Grand Piano, Kawai";
                 }
 
-                const std::filesystem::path savedPath =
-                    saveMeasuredPreset_(*newProfile, target.isVcslKawai);
-                const std::string savedStatus = savedPath.empty()
-                    ? "Preset save failed; measured profile is available in this session."
-                    : "Preset saved: " + pathToUtf8_(savedPath);
+                const MeasurementSaveResult saved = saveMeasuredResults_(
+                    *newProfile, std::filesystem::u8path(resultDirectory),
+                    target.sampleDirectory, measurement_.lastReport(),
+                    pitchDiagnostics);
+                const std::string savedStatus = saved.profilePath.empty()
+                    ? "Result save failed: " + saved.error
+                    : "Profile saved: " + pathToUtf8_(saved.profilePath) +
+                      (saved.reportPath.empty()
+                          ? " | report unavailable: " + saved.reportError
+                          : " | report saved: " + pathToUtf8_(saved.reportPath));
                 const std::string completedStatus =
                     "Measurement done – confidence " +
                     std::to_string(newProfile->overallConfidence).substr(0, 4) +
@@ -402,6 +424,10 @@ public:
                 message.complete = true;
                 message.status = completedStatus;
                 message.pitchDiagnostics = std::move(pitchDiagnostics);
+                message.savedProfilePath = saved.profilePath.empty()
+                    ? std::string() : pathToUtf8_(saved.profilePath);
+                message.savedReportPath = saved.reportPath.empty()
+                    ? std::string() : pathToUtf8_(saved.reportPath);
                 message.profile = std::move(newProfile);
                 measurementUiQueue_.tryPush(std::move(message));
             } catch (const std::exception& error) {
@@ -883,6 +909,7 @@ private:
             gui_.setPresetStatus("Cannot create preset folder: " + error.message());
             return;
         }
+        initializeMeasurementResultDirectory_();
 
         // Factory presets are copied once into the user's writable data folder.
         // The marker intentionally survives preset deletion, so deleted factory
@@ -916,38 +943,121 @@ private:
         refreshPresetEntries_();
     }
 
+    void initializeMeasurementResultDirectory_() {
+        auto& state = gui_.measurement();
+        std::filesystem::path directory = presetDirectory_;
+        const auto preferenceFile =
+            presetDirectory_.parent_path() / L"measurement-output-directory.txt";
+        std::ifstream preference(preferenceFile, std::ios::binary);
+        std::string savedPath;
+        if (preference && std::getline(preference, savedPath) &&
+            !savedPath.empty()) {
+            const auto candidate = std::filesystem::u8path(savedPath);
+            std::error_code error;
+            if (std::filesystem::is_directory(candidate, error))
+                directory = candidate;
+        }
+
+        std::error_code error;
+        std::filesystem::create_directories(directory, error);
+        if (error) {
+            directory = presetDirectory_;
+            error.clear();
+        }
+        state.resultDirectory = pathToUtf8_(directory.lexically_normal());
+    }
+
+    void setMeasurementResultDirectory_(const std::string& selectedPath) {
+        if (measuring_.load(std::memory_order_acquire)) {
+            gui_.measurement().statusMessage =
+                "The measurement output folder cannot change during analysis.";
+            gui_.statusText = gui_.measurement().statusMessage;
+            return;
+        }
+
+        std::error_code error;
+        auto directory = std::filesystem::u8path(selectedPath);
+        if (selectedPath.empty() ||
+            !std::filesystem::is_directory(directory, error)) {
+            gui_.measurement().statusMessage =
+                "The selected measurement output folder is not available.";
+            gui_.statusText = gui_.measurement().statusMessage;
+            return;
+        }
+        directory = std::filesystem::absolute(directory, error);
+        if (error)
+            directory = std::filesystem::u8path(selectedPath);
+        directory = directory.lexically_normal();
+
+        auto& state = gui_.measurement();
+        state.resultDirectory = pathToUtf8_(directory);
+        const auto preferenceFile =
+            presetDirectory_.parent_path() / L"measurement-output-directory.txt";
+        std::ofstream preference(preferenceFile, std::ios::binary | std::ios::trunc);
+        if (preference) {
+            preference << state.resultDirectory << "\n";
+            state.addLog("Measurement output directory saved: " +
+                         state.resultDirectory);
+            state.statusMessage = "Measurement output folder selected.";
+        } else {
+            state.addLog("WARNING: Could not persist the measurement output folder preference.");
+            state.statusMessage =
+                "Output folder selected for this session; preference could not be saved.";
+        }
+        refreshPresetEntries_();
+        gui_.statusText = state.statusMessage;
+    }
+
     void refreshPresetEntries_() {
         auto& browser = gui_.presets();
         browser.presets.clear();
         browser.presets.push_back(
             {"Default Acoustic Piano", "Factory", "", false, true});
 
-        std::error_code error;
-        if (std::filesystem::is_directory(presetDirectory_, error)) {
-            for (std::filesystem::directory_iterator it(presetDirectory_, error), end;
+        std::vector<std::filesystem::path> searchDirectories{presetDirectory_};
+        const auto outputDirectory =
+            std::filesystem::u8path(gui_.measurement().resultDirectory);
+        if (!gui_.measurement().resultDirectory.empty() &&
+            outputDirectory.lexically_normal() != presetDirectory_.lexically_normal())
+            searchDirectories.push_back(outputDirectory);
+
+        std::vector<std::string> seenPaths;
+        for (const auto& directory : searchDirectories) {
+            std::error_code error;
+            if (!std::filesystem::is_directory(directory, error))
+                continue;
+            for (std::filesystem::directory_iterator it(directory, error), end;
                  !error && it != end; it.increment(error)) {
                 if (error)
                     break;
                 if (!it->is_regular_file(error) ||
                     it->path().extension() != L".sfsp")
                     continue;
-                const auto stem = it->path().stem().u8string();
+                const auto fullPath = it->path().lexically_normal();
+                const std::string encodedPath = pathToUtf8_(fullPath);
+                if (std::find(seenPaths.begin(), seenPaths.end(), encodedPath) !=
+                    seenPaths.end())
+                    continue;
+                seenPaths.push_back(encodedPath);
+                const auto stem = fullPath.stem().u8string();
                 const std::string name(
                     reinterpret_cast<const char*>(stem.data()), stem.size());
                 browser.presets.push_back({
-                    name, "Measured instrument", pathToUtf8_(it->path()),
-                    false, false});
+                    name, "Measured instrument", encodedPath, false, false});
             }
         }
         std::sort(browser.presets.begin() + 1, browser.presets.end(),
             [](const PresetEntry& a, const PresetEntry& b) {
-                return a.name < b.name;
+                if (a.name != b.name)
+                    return a.name < b.name;
+                return a.path < b.path;
             });
         if (browser.selectedIndex < 0 ||
             browser.selectedIndex >= static_cast<int>(browser.presets.size()))
             browser.selectedIndex = 0;
         browser.statusMessage = std::to_string(browser.presets.size() - 1) +
-            " saved preset(s) | " + pathToUtf8_(presetDirectory_);
+            " saved preset(s) | " + pathToUtf8_(presetDirectory_) +
+            " | output: " + gui_.measurement().resultDirectory;
     }
 
     MeasurementTarget resolveMeasurementTarget_(const std::string& selectedPath) const {
@@ -1019,17 +1129,22 @@ private:
         return pathToUtf8_(presetDirectory_);
     }
 
-    std::filesystem::path saveMeasuredPreset_(
-        const InstrumentProfile& profile, bool replaceVcsLProfile) {
+    MeasurementSaveResult saveMeasuredResults_(
+        const InstrumentProfile& profile,
+        const std::filesystem::path& outputDirectory,
+        const std::string& sourceDirectory,
+        const std::string& engineReport,
+        const std::vector<std::string>& pitchDiagnostics) {
+        MeasurementSaveResult result;
         std::lock_guard<std::mutex> lock(presetFileMutex_);
         std::error_code error;
-        std::filesystem::create_directories(presetDirectory_, error);
-        if (error)
-            return {};
+        std::filesystem::create_directories(outputDirectory, error);
+        if (error) {
+            result.error = "Cannot create output folder: " + error.message();
+            return result;
+        }
 
-        std::string filename = replaceVcsLProfile
-            ? "VCSL Kawai Grand"
-            : profile.name;
+        std::string filename = profile.name;
         for (char& ch : filename) {
             if (ch == '<' || ch == '>' || ch == ':' || ch == '"' ||
                 ch == '/' || ch == '\\' || ch == '|' || ch == '?' || ch == '*')
@@ -1038,20 +1153,70 @@ private:
         if (filename.empty() || filename == "." || filename == "..")
             filename = "Measured Instrument";
 
-        auto destination = presetDirectory_ / std::filesystem::u8path(filename + ".sfsp");
-        if (!replaceVcsLProfile) {
-            int suffix = 2;
-            while (std::filesystem::exists(destination, error) && !error) {
-                destination = presetDirectory_ /
-                    std::filesystem::u8path(filename + " (" +
-                                            std::to_string(suffix++) + ").sfsp");
+        int suffix = 1;
+        for (;;) {
+            const std::string stem = suffix == 1
+                ? filename : filename + " (" + std::to_string(suffix) + ")";
+            const auto profilePath = outputDirectory /
+                std::filesystem::u8path(stem + ".sfsp");
+            auto reportPath = outputDirectory /
+                std::filesystem::u8path(stem + ".txt");
+            const bool profileExists =
+                std::filesystem::exists(profilePath, error);
+            if (error) {
+                result.error = "Cannot inspect output folder: " + error.message();
+                return result;
             }
+            const bool reportExists =
+                std::filesystem::exists(reportPath, error);
+            if (error) {
+                result.error = "Cannot inspect output folder: " + error.message();
+                return result;
+            }
+            if (!profileExists && !reportExists) {
+                result.profilePath = profilePath;
+                result.reportPath = reportPath;
+                break;
+            }
+            ++suffix;
         }
 
-        const std::string encodedPath = pathToUtf8_(destination);
-        if (!saveInstrumentProfile(profile, encodedPath))
-            return {};
-        return destination;
+        if (!saveInstrumentProfile(profile, pathToUtf8_(result.profilePath))) {
+            result.error = "Measured profile could not be written.";
+            result.profilePath.clear();
+            result.reportPath.clear();
+            return result;
+        }
+
+        std::ofstream report(result.reportPath, std::ios::binary | std::ios::trunc);
+        if (!report) {
+            result.reportError = "Companion text report could not be written.";
+            result.reportPath.clear();
+            return result;
+        }
+        report << "ASFI MEASUREMENT REPORT\r\n"
+               << "Profile: " << profile.name << "\r\n"
+               << "Manufacturer: " << profile.manufacturer << "\r\n"
+               << "Model: " << profile.model << "\r\n"
+               << "Source directory: " << sourceDirectory << "\r\n"
+               << "Overall confidence: " << profile.overallConfidence << "\r\n"
+               << "Profile sample rate: " << profile.sampleRateUsed << " Hz\r\n"
+               << "\r\n=== SFZ VELOCITY PITCH DIAGNOSTICS ===\r\n";
+        if (pitchDiagnostics.empty())
+            report << "No SFZ velocity pitch warnings were emitted.\r\n";
+        else
+            for (const auto& line : pitchDiagnostics)
+                report << line << "\r\n";
+        report << "\r\n=== MEASUREMENT ENGINE REPORT ===\r\n"
+               << engineReport << "\r\n";
+        report.flush();
+        if (!report.good()) {
+            result.reportError = "Text report write failed.";
+            std::error_code removeError;
+            std::filesystem::remove(result.reportPath, removeError);
+            result.reportPath.clear();
+        }
+        return result;
     }
 
     void loadPreset_(int index) {
@@ -1264,14 +1429,33 @@ private:
                 const std::string profileName = measuredProfile->name;
                 if (profileQueue_.tryPush(measuredProfile)) {
                     state.addLog("Measured profile activated: " + profileName);
-                    state.addLog("Preset stored in: " +
-                                 browserPathForProfile_(profileName));
-                    const auto& entries = gui_.presets().presets;
+                    if (!measurementMessage.savedProfilePath.empty())
+                        state.addLog("Measured profile saved: " +
+                                     measurementMessage.savedProfilePath);
+                    if (!measurementMessage.savedReportPath.empty())
+                        state.addLog("Measurement report saved: " +
+                                     measurementMessage.savedReportPath);
+                    auto& entries = gui_.presets().presets;
+                    bool savedEntryFound = false;
                     for (size_t index = 0; index < entries.size(); ++index) {
-                        if (entries[index].name == profileName) {
+                        if ((!measurementMessage.savedProfilePath.empty() &&
+                             entries[index].path == measurementMessage.savedProfilePath) ||
+                            (measurementMessage.savedProfilePath.empty() &&
+                             entries[index].name == profileName)) {
                             gui_.presets().selectedIndex = static_cast<int>(index);
+                            savedEntryFound = true;
                             break;
                         }
+                    }
+                    // Keep the newly saved profile visible even if the output
+                    // folder was changed again before this queued UI message
+                    // was processed.
+                    if (!savedEntryFound &&
+                        !measurementMessage.savedProfilePath.empty()) {
+                        gui_.addPreset({profileName, "Measured instrument",
+                            measurementMessage.savedProfilePath, false, false});
+                        gui_.presets().selectedIndex =
+                            static_cast<int>(gui_.presets().presets.size() - 1);
                     }
                 } else {
                     measurementMessage.status =

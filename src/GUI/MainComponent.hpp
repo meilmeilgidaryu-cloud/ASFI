@@ -62,6 +62,8 @@ struct MeasurementStudioState {
 
     Phase phase = Phase::Idle;
     std::string libraryPath;
+    // Destination for the measured .sfsp profile and companion text report.
+    std::string resultDirectory;
     std::string statusMessage = "Ready to measure";
     std::string stageMessage = "Ready";
     std::string detailMessage;
