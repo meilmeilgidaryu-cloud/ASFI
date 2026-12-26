@@ -18,6 +18,7 @@
 #include "MeasurementEngine/SfzParser.hpp"
 #include "MeasurementEngine/VelocityPitchDiagnostics.hpp"
 #include "MeasurementEngine/UnisonPartialPhasorEstimator.hpp"
+#include "MeasurementEngine/PartialEnvelopeEstimator.hpp"
 #include "MeasurementEngine/UnisonPartialPhasorEstimator.hpp"
 #include "VoiceManager/VoiceManager.hpp"
 #include "SynthesisEngine/Voice.hpp"
@@ -1777,6 +1778,70 @@ int main() {
         assert(!rejected.measured);
     }
 
+    // Time-varying partial measurement must recover changes relative to
+    // the broadband decay and existing single-rate partial damping model.
+    {
+        constexpr float sampleRate = 48000.0f;
+        constexpr size_t frames = 6u * 48000u;
+        constexpr float attackTime = 0.04f;
+        constexpr float broadbandRate = 0.35f;
+        constexpr float partialRate = 1.2f;
+        constexpr float partialFrequency = 880.0f;
+        MultiStageDecay broadbandDecay;
+        broadbandDecay.numStages = 1;
+        broadbandDecay.stages[0] = {0.0f, broadbandRate};
+
+        std::vector<float> signal(frames, 0.0f);
+        for (size_t frame = 0; frame < frames; ++frame) {
+            const float time = static_cast<float>(frame) / sampleRate;
+            const float attack = 1.0f - 0.9f *
+                std::exp(-2.302585092994046f * time / attackTime);
+            const float broadband = std::exp(-broadbandRate * time);
+            const float partialDecay = std::exp(-partialRate * time);
+            const float residualShape = 1.0f + 0.70f *
+                (1.0f - std::exp(-time / 1.5f));
+            const float amplitude =
+                0.55f * attack * broadband * partialDecay * residualShape;
+            signal[frame] = amplitude *
+                std::cos(kTwoPi * partialFrequency * time + 0.23f);
+        }
+
+        Partial measuredPartial;
+        measuredPartial.frequencyRatio = 2.0f;
+        measuredPartial.amplitude = 0.55f;
+        measuredPartial.phase = 0.23f;
+        measuredPartial.decayRate = partialRate;
+        measuredPartial.confidence = 0.95f;
+        const std::vector<Partial> partials{measuredPartial};
+        const auto envelopes = PartialEnvelopeEstimator::estimate(
+            signal.data(), signal.size(), sampleRate, 440.0f,
+            0.0f, attackTime, broadbandDecay, partials);
+        assert(envelopes.size() == 1);
+        assert(envelopes[0].measured);
+        assert(envelopes[0].validKnots >= 9);
+        assert(std::abs(envelopes[0].evaluate(0.32f) - 1.0f) < 1.0e-4f);
+        assert(envelopes[0].evaluate(2.56f) > 1.15f);
+        assert(envelopes[0].evaluate(2.56f) < 1.8f);
+        assert(envelopes[0].confidence > 0.5f);
+
+        PartialAmplitudeEnvelope neutralEnvelope;
+        assert(!neutralEnvelope.measured);
+        assert(neutralEnvelope.evaluate(1.0f) == 1.0f);
+        neutralEnvelope.measured = true;
+        neutralEnvelope.validKnots = static_cast<uint8_t>(
+            PartialAmplitudeEnvelope::kKnotCount);
+        neutralEnvelope.confidence = 1.0f;
+        neutralEnvelope.residualScale[0] = 0.75f;
+        neutralEnvelope.residualScale[1] = 1.25f;
+        assert(std::abs(neutralEnvelope.evaluate(0.03f) - 1.0f) < 1.0e-6f);
+
+        const auto shortSource = PartialEnvelopeEstimator::estimate(
+            signal.data(), 12000, sampleRate, 440.0f,
+            0.0f, attackTime, broadbandDecay, partials);
+        assert(shortSource.size() == 1);
+        assert(!shortSource[0].measured);
+    }
+
     // Verify the complete analysis path can recover unison offsets from a
     // multi-string piano note, not just from a pre-isolated synthetic partial.
     {
@@ -1816,6 +1881,12 @@ int main() {
         assert(std::any_of(analysis.unisonPartials.begin(),
                            analysis.unisonPartials.end(),
                            [](const UnisonPartialPhasors& value) {
+                               return value.measured;
+                           }));
+        assert(analysis.partialEnvelopes.size() == analysis.partials.size());
+        assert(std::any_of(analysis.partialEnvelopes.begin(),
+                           analysis.partialEnvelopes.end(),
+                           [](const PartialAmplitudeEnvelope& value) {
                                return value.measured;
                            }));
     }
