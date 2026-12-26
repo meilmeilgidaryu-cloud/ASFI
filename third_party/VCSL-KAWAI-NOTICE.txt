@@ -1,0 +1,21 @@
+VCSL KAWAI GRAND FACTORY PRESET
+================================
+
+Source library: Versilian Community Sample Library (VCSL)
+Instrument mapping: Chordophones/Zithers/Grand Piano, Kawai.sfz
+Sample folder: Chordophones/Zithers/Grand Piano, Kawai/
+Repository: https://github.com/sgossner/VCSL
+Source ref: sfz
+Pinned source commit: dfcf4a4918771eee884b96ad4493de82ef84daf6
+License: CC0 1.0 Universal (public domain dedication)
+
+VCSL repository README: https://github.com/sgossner/VCSL/blob/sfz/README.md
+CC0 legal text: https://creativecommons.org/publicdomain/zero/1.0/
+
+The Windows build temporarily checks out only the Kawai Grand SFZ mapping
+and its associated sample directory, measures the instrument with ASFI's
+measurement engine, and packages the resulting numeric .sfsp instrument
+profile. The original WAV recordings are not included in the ASFI package.
+
+VCSL states that the library is released under CC0. This notice is supplied
+for provenance and attribution; CC0 does not require attribution.
