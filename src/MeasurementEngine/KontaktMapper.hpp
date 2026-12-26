@@ -181,16 +181,35 @@ public:
 
         // NISound starts with an "hsin" item header, followed by a bounded
         // item-data header. Confirm only the outer structure and stop there.
-        if (bytesRead >= 68 && readU32(bytes.data() + 8) == 1 &&
+        if (bytesRead >= 64 && readU32(bytes.data() + 8) == 1 &&
             std::memcmp(bytes.data() + 12, "hsin", 4) == 0) {
             const uint64_t rootLength = readU64(bytes.data());
             const uint64_t itemDataLength = readU64(bytes.data() + 40);
             const uint32_t itemDataVersion = readU32(bytes.data() + 56);
-            const uint32_t childListVersion = readU32(bytes.data() + 60);
-            if (rootLength >= 68 && rootLength <= fileSize &&
-                itemDataLength >= 20 && itemDataLength <= rootLength - 48 &&
+            const uint32_t itemId = readU32(bytes.data() + 52);
+            const uint32_t itemPayloadVersion = readU32(bytes.data() + 60);
+            const bool rootBoundsValid =
+                rootLength <= fileSize && rootLength >= 72 &&
+                itemDataLength >= 24 && itemDataLength <= rootLength - 48 &&
+                40u + itemDataLength <= rootLength - 8;
+            const bool rootItemValid =
                 std::memcmp(bytes.data() + 48, "DSIN", 4) == 0 &&
-                itemDataVersion == 1 && childListVersion == 1) {
+                itemId == 0x76u && itemDataVersion == 1 &&
+                itemPayloadVersion == 1;
+            if (rootBoundsValid && rootItemValid) {
+                // The child-list header follows the complete ItemData block.
+                // Validate it when it fits inside this fixed-size prefix, but
+                // do not read child objects or traverse nested preset payloads.
+                const uint64_t childListOffset = 40u + itemDataLength;
+                if (childListOffset <= bytesRead &&
+                    bytesRead - static_cast<std::streamsize>(childListOffset) >= 8) {
+                    const size_t offset = static_cast<size_t>(childListOffset);
+                    if (readU32(bytes.data() + offset) != 1 ||
+                        readU32(bytes.data() + offset + 4) > 100000u) {
+                        info.error = "NISound child-list header is malformed";
+                        return info;
+                    }
+                }
                 info.format = KontaktPresetFormat::NISound;
                 info.validHeader = true;
                 return info;
