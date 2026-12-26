@@ -1384,7 +1384,7 @@ private:
                       audioCard.right - 18, audioCard.top + 399),
                  8, kAccentBlue, true);
 
-        const auto shortMs = [](float value) {        const auto shortMs = [](float value) {
+        const auto shortMs = [](float value) {
             std::wstring text = std::to_wstring(value);
             const size_t decimal = text.find(L'.');
             if (decimal != std::wstring::npos)

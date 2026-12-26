@@ -186,7 +186,9 @@ bool WasapiDevice::initialize(const AudioSettings& settings,
                               AudioFormatCallback formatCallback) {
     shutdown();
 
-    if (!callback || settings.sampleRate <= 0 || settings.bufferSize <= 0)
+    if (!callback || settings.sampleRate < 8000 ||
+        settings.sampleRate > 384000 || settings.bufferSize < 16 ||
+        settings.bufferSize > 65536)
         return false;
 
     settings_ = settings;
