@@ -14,8 +14,11 @@ and measures only:
 
 The build runs the same ASFI measurement engine used by Measurement Studio,
 then saves and reloads `FactoryPresets/VCSL Kawai Grand.sfsp` to verify the
-profile serialization before packaging. The original VCSL WAV samples are
-temporary build inputs and are not included in the distributable.
+profile serialization before packaging. The original VCSL WAV samples are temporary build inputs and are not
+included in the distributable. The Release verification renders selected notes
+through the algorithmic synthesizer only to calculate finite-value, RMS, and
+velocity-dynamic checks in transient buffers. It does not write, retain, cache,
+or package a synthesized WAV preview or any other audio asset.
 
 VCSL is released under CC0 1.0 Universal. See
 `third_party/VCSL-KAWAI-NOTICE.txt` for the source revision and provenance.
