@@ -128,7 +128,7 @@ public:
         const size_t decayStartIndex = std::min(
             foundAttack ? attackIdx : onsetIdx, envelope.size() - 1);
         const std::vector<float> decayEnvelope(
-            envelope.begin() + static_cast<std::ptrdiff_t>(decayStartIndex),
+            envelope.begin() + decayStartIndex,
             envelope.end());
         result.decay = DecayFitter::fit(
             decayEnvelope, sampleRate / static_cast<float>(hop),
