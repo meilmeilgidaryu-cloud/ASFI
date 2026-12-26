@@ -127,13 +127,6 @@ jobs:
         $factoryPresetDirectory = Join-Path $stage "FactoryPresets"
         New-Item -ItemType Directory -Force -Path $factoryPresetDirectory | Out-Null
         Copy-Item -LiteralPath $factoryPreset -Destination $factoryPresetDirectory
-        $factoryPreview = Join-Path $env:GITHUB_WORKSPACE "FactoryPresets/VCSL Kawai Grand.preview.wav"
-        if (-not (Test-Path -LiteralPath $factoryPreview -PathType Leaf)) {
-          throw "VCSL Kawai Grand synthesized preview is missing"
-        }
-        Copy-Item -LiteralPath $factoryPreview -Destination $factoryPresetDirectory
-
-
         # Bundle the matching MSVC 14.x runtime for systems without a separately
         # installed Visual C++ Redistributable. Copy the complete x64 CRT set so
         # both the standalone EXE and VST3 module keep their app-local runtime.
@@ -156,6 +149,21 @@ jobs:
           if (-not (Test-Path -LiteralPath (Join-Path $stage $requiredRuntime) -PathType Leaf)) {
             throw "Required app-local MSVC runtime file was not staged: $requiredRuntime"
           }
+        }
+
+        # Algorithmic instrument packages must contain numeric profiles and
+        # executable DSP only; never ship source or synthesized audio files.
+        $shippedAudioAssets = Get-ChildItem -LiteralPath $stage -File -Recurse |
+          Where-Object {
+            $_.Extension.ToLowerInvariant() -in @(
+              ".wav", ".wave", ".rf64", ".aif", ".aiff", ".aifc",
+              ".flac", ".mp3", ".m4a", ".aac", ".wma", ".mp4",
+              ".ogg", ".opus", ".caf", ".snd", ".au", ".pcm", ".raw"
+            )
+          }
+        if ($shippedAudioAssets) {
+          $names = ($shippedAudioAssets | ForEach-Object { $_.FullName }) -join "; "
+          throw "Audio/sample assets are forbidden in the ASFI distribution: $names"
         }
 
         "Commit: $env:GITHUB_SHA" | Set-Content -Path (Join-Path $stage "BUILD_INFO.txt")
