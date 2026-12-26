@@ -1264,8 +1264,7 @@ private:
                  9, kMuted, false, DT_LEFT | DT_TOP | DT_WORDBREAK);
         const bool canLoad = selectedEntry != nullptr;
         const bool canDelete = selectedEntry != nullptr &&
-                               !selectedEntry->isBuiltin &&
-                               !selectedEntry->path.empty();
+                               isPresetDeletable(*selectedEntry);
         presetLoadButton_ = rect(detailCard.left + 18, detailCard.bottom - 108,
                                  detailCard.right - 18, detailCard.bottom - 62);
         presetDeleteButton_ = rect(detailCard.left + 18, detailCard.bottom - 54,
