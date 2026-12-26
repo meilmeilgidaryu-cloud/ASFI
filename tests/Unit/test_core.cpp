@@ -150,6 +150,59 @@ int main() {
         assert(estimate.confidence > 0.75f);
     }
 
+    // A source recording can be more than 50 cents away from its SFZ
+    // key-center. Coarse robust pitch fitting must recover that physical
+    // source pitch before PartialRefiner applies its harmonic deviation gate,
+    // so the fundamental and low harmonics are not discarded.
+    {
+        constexpr float sampleRate = 48000.0f;
+        constexpr float expectedF0 = 29.135235f; // MIDI 22
+        constexpr float sourceDetuneCents = -112.0f;
+        constexpr float actualF0 =
+            expectedF0 * std::exp2(sourceDetuneCents / 1200.0f);
+        constexpr float inharmonicity = 0.00035f;
+        constexpr size_t frames = 96000;
+        std::vector<float> detunedPiano(frames, 0.0f);
+        for (size_t frame = 0; frame < frames; ++frame) {
+            const float time = static_cast<float>(frame) / sampleRate;
+            const float envelope = std::exp(-1.15f * time);
+            for (int harmonic = 1; harmonic <= 10; ++harmonic) {
+                const float order = static_cast<float>(harmonic);
+                const float frequency = inharmonicPartialFreq(
+                    actualF0, inharmonicity, harmonic);
+                const float amplitude =
+                    0.62f * std::pow(order, -1.22f);
+                detunedPiano[frame] += envelope * amplitude *
+                    std::sin(kTwoPi * frequency * time + 0.11f * order);
+            }
+        }
+
+        const auto detunedAnalysis = AnalysisPipeline::analyze(
+            detunedPiano.data(), detunedPiano.size(), sampleRate, expectedF0);
+        const float measuredOffsetCents = 1200.0f * std::log2(
+            detunedAnalysis.fundamentalHz / expectedF0);
+        const bool retainedFundamental = std::any_of(
+            detunedAnalysis.partials.begin(), detunedAnalysis.partials.end(),
+            [&](const Partial& partial) {
+                const float frequency =
+                    detunedAnalysis.fundamentalHz * partial.frequencyRatio;
+                return std::abs(1200.0f * std::log2(
+                    frequency / detunedAnalysis.fundamentalHz)) < 8.0f;
+            });
+
+        std::cerr << "[ASFI detuned-source regression] MIDI 22 | expected="
+                  << expectedF0 << " Hz | actual=" << actualF0
+                  << " Hz | measured=" << detunedAnalysis.fundamentalHz
+                  << " Hz | offset=" << measuredOffsetCents
+                  << " cents | partials=" << detunedAnalysis.partials.size()
+                  << " | fundamental-partial="
+                  << (retainedFundamental ? "yes" : "no") << std::endl;
+        assert(!detunedAnalysis.partials.empty());
+        assert(std::abs(measuredOffsetCents - sourceDetuneCents) < 20.0f);
+        assert(retainedFundamental);
+        assert(std::abs(detunedAnalysis.inharmonicityB - inharmonicity) < 0.0012f);
+    }
+
     // CQT time spacing follows the capped window; low-note frames no longer
     // skip multiple whole analysis windows.
     {
