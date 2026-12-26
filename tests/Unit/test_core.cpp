@@ -1982,7 +1982,7 @@ int main() {
     assert(hardVelocityKey.partials[1].decayRate >
            hardVelocityKey.partials[0].decayRate * 5.0f);
 
-// Multi-microphone playback must preserve each microphone's measured
+    // Multi-microphone playback must preserve each microphone's measured
     // velocity Take instead of blending only the static per-key best profile.
     KeyProfile& closeMicAnchor =
         measuredTakeProfile.getMicKey(MicSlot::Close, 60);
@@ -2034,6 +2034,8 @@ int main() {
     };
     assert(multiMicSoft.hasMeasuredVelocityTake);
     assert(multiMicHard.hasMeasuredVelocityTake);
+    assert(multiMicSoft.hasMeasuredAttackTiming);
+    assert(multiMicHard.hasMeasuredAttackTiming);
     assert(multiMicSoft.partials.size() == 3);
     assert(multiMicHard.partials.size() == 3);
     assert(hasPartialRatio(multiMicSoft, 2.0f)); // Player soft Take
@@ -2045,7 +2047,7 @@ int main() {
     assert(std::abs(multiMicSoft.attackTime - 0.020f) < 1.0e-5f);
     assert(std::abs(multiMicHard.attackTime - 0.005f) < 1.0e-5f);
 
-        // The playback path must not multiply velocity on top of the sample's
+    // The playback path must not multiply velocity on top of the sample's
     // already measured RMS layer. A pianissimo Take remains audible, while
     // forte is louder but stays within a plausible acoustic dynamic range.
     const auto renderVelocityRms = [&](float velocity) {
