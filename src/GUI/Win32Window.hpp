@@ -18,6 +18,8 @@
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <cstring>
+#include <limits>
 #include <new>
 #include <string>
 #include <thread>
@@ -355,6 +357,12 @@ private:
                 return 0;
             }
             case WM_KEYDOWN:
+                if (self->activeTab_ == Tab::Measure &&
+                    wParam == 'C' &&
+                    (GetKeyState(VK_CONTROL) & 0x8000) != 0) {
+                    self->copyMeasurementLogToClipboard_();
+                    return 0;
+                }
                 self->onKeyDown(static_cast<int>(wParam),
                     (static_cast<uint64_t>(lParam) & (1ull << 30)) != 0);
                 return 0;
@@ -803,9 +811,12 @@ private:
                  10, kAccentBlue, true);
         drawText(dc, std::to_wstring(measurement.logLines.size()) +
                           L" ENTRIES",
-                 rect(libraryCard.right - 184, infoTop,
-                      libraryCard.right - 42, infoTop + 24),
+                 rect(libraryCard.right - 300, infoTop,
+                      libraryCard.right - 170, infoTop + 24),
                  8, kMuted, true, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        logCopyButton_ = rect(libraryCard.right - 156, infoTop - 2,
+                              libraryCard.right - 42, infoTop + 24);
+        drawButton(dc, logCopyButton_, L"COPY ALL", kAccentBlue);
 
         // Reserve a dedicated rail beside the log viewport. The viewport
         // scrolls through every retained entry and wraps long messages.
@@ -1011,6 +1022,81 @@ private:
 
         RestoreDC(dc, saved);
         DeleteObject(logFont);
+    }
+
+    void copyMeasurementLogToClipboard_() {
+        if (!component_) return;
+        auto& measurement = component_->measurement();
+        if (measurement.logLines.empty()) {
+            measurement.statusMessage = "There are no measurement log entries to copy.";
+            component_->statusText = measurement.statusMessage;
+            requestRedraw();
+            return;
+        }
+
+        const std::string utf8 = measurement.joinedLogText();
+        const std::wstring wide = toWide(utf8);
+        if (wide.empty() && !utf8.empty()) {
+            measurement.statusMessage = "Could not convert the measurement log to Unicode text.";
+            component_->statusText = measurement.statusMessage;
+            requestRedraw();
+            return;
+        }
+        if (wide.size() >=
+            (std::numeric_limits<SIZE_T>::max() / sizeof(wchar_t))) {
+            measurement.statusMessage = "Measurement log is too large for the Windows clipboard.";
+            component_->statusText = measurement.statusMessage;
+            requestRedraw();
+            return;
+        }
+
+        const SIZE_T byteCount =
+            (static_cast<SIZE_T>(wide.size()) + 1) * sizeof(wchar_t);
+        HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, byteCount);
+        if (!memory) {
+            measurement.statusMessage = "Could not allocate memory for clipboard export.";
+            component_->statusText = measurement.statusMessage;
+            requestRedraw();
+            return;
+        }
+
+        void* destination = GlobalLock(memory);
+        if (!destination) {
+            GlobalFree(memory);
+            measurement.statusMessage = "Could not lock clipboard export memory.";
+            component_->statusText = measurement.statusMessage;
+            requestRedraw();
+            return;
+        }
+        std::memcpy(destination, wide.c_str(), byteCount);
+        GlobalUnlock(memory);
+
+        if (!OpenClipboard(hwnd_)) {
+            GlobalFree(memory);
+            measurement.statusMessage = "Windows clipboard is busy; try copying again.";
+            component_->statusText = measurement.statusMessage;
+            requestRedraw();
+            return;
+        }
+
+        bool transferred = false;
+        if (EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, memory)) {
+            transferred = true;
+            memory = nullptr; // Clipboard owns the movable global memory now.
+        }
+        CloseClipboard();
+        if (memory)
+            GlobalFree(memory);
+
+        if (transferred) {
+            measurement.statusMessage =
+                std::to_string(measurement.logLines.size()) +
+                " measurement log entries copied to clipboard.";
+        } else {
+            measurement.statusMessage = "Could not place the measurement log on the Windows clipboard.";
+        }
+        component_->statusText = measurement.statusMessage;
+        requestRedraw();
     }
 
     void scrollMeasurementLogBy_(int amount) {
@@ -1370,6 +1456,11 @@ private:
     void onMouseDown(int x, int y) {
         if (!component_) return;
         if (activeTab_ == Tab::Measure &&
+            contains(logCopyButton_, x, y)) {
+            copyMeasurementLogToClipboard_();
+            return;
+        }
+        if (activeTab_ == Tab::Measure &&
             contains(logScrollbarTrack_, x, y)) {
             if (contains(logScrollbarThumb_, x, y)) {
                 draggingLogScrollbar_ = true;
@@ -1675,6 +1766,7 @@ private:
     RECT octaveUpButton_{};
     RECT folderButton_{};
     RECT measureButton_{};
+    RECT logCopyButton_{};
     RECT logViewport_{};
     RECT logScrollbarTrack_{};
     RECT logScrollbarThumb_{};
