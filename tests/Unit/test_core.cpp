@@ -853,6 +853,31 @@ int main() {
         phaseFixture, phasedSine.data(), phasedSine.size(), 48000.0f, 0.0f);
     assert(std::abs(phaseFixture.front().phase - sourcePhase) < 0.05f);
 
+    // Phase must be estimated at the final model-blended render frequency,
+    // and compensate for the resonator's advance-before-first-output step.
+    constexpr float renderedPartialFrequency = 445.0f;
+    std::vector<float> renderedFrequencySine(8192);
+    for (size_t i = 0; i < renderedFrequencySine.size(); ++i) {
+        const float t = static_cast<float>(i) / 48000.0f;
+        renderedFrequencySine[i] = 0.7f * std::cos(
+            2.0f * kPi * renderedPartialFrequency * t + sourcePhase);
+    }
+    std::vector<Partial> renderedPhaseFixture{
+        {renderedPartialFrequency / 440.0f, 1.0f, 0.0f, 0.01f, 0.0f, 1.0f}
+    };
+    PartialRefiner::estimateEnginePhases(
+        renderedPhaseFixture, renderedFrequencySine.data(),
+        renderedFrequencySine.size(), 48000.0f, 440.0f, 0.0f);
+    ResonatorSoA phaseAlignedRenderer;
+    phaseAlignedRenderer.setup(
+        0, renderedPartialFrequency, 0.0f, 1.0f, 48000.0f);
+    phaseAlignedRenderer.exciteAtOutputPhase(
+        0, 0.7f, renderedPhaseFixture.front().phase,
+        renderedPartialFrequency);
+    const float firstRenderedSample = phaseAlignedRenderer.process();
+    assert(std::abs(firstRenderedSample -
+                    renderedFrequencySine.front()) < 0.01f);
+
     // The partial bank must preserve relative spectral ratios while keeping
     // the sum of squared lane amplitudes bounded. Peak-only normalization
     // allowed dense piano spectra to overload the voice and master bus.

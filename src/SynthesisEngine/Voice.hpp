@@ -90,7 +90,9 @@ public:
             // Store the unbent frequency; pitch bend can then retune each lane
             // without resetting its resonator state.
             soa_.setup(written, baseFrequency, decay, amp, sampleRate_);
-            soa_.excite(written, force * 0.75f, p.phase);
+            // Preserve the measured onset phase after detune and pitch bend.
+            soa_.exciteAtOutputPhase(
+                written, force * 0.75f, p.phase, frequency);
             ++written;
         }
         soa_.count = written;
