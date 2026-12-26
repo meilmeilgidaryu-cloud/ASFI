@@ -820,41 +820,79 @@ private:
                  rect(progressCard.left + 18, progressCard.top + 14,
                       progressCard.right - 18, progressCard.top + 42),
                  10, kAccent, true);
-        drawText(dc, phaseName(measurement.phase),
-                 rect(progressCard.left + 18, progressCard.top + 68,
-                      progressCard.right - 18, progressCard.top + 101),
-                 20, kText, true);
+        const std::string stageText = measurement.stageMessage.empty()
+            ? std::string("Waiting for measurement") : measurement.stageMessage;
+        drawText(dc, toWide(stageText),
+                 rect(progressCard.left + 18, progressCard.top + 51,
+                      progressCard.right - 18, progressCard.top + 84),
+                 13, kText, true, DT_LEFT | DT_VCENTER | DT_SINGLELINE |
+                                  DT_END_ELLIPSIS);
         const int percent = static_cast<int>(
             clamp(measurement.progress, 0.0f, 1.0f) * 100.0f);
         drawText(dc, std::to_wstring(percent) + L"%",
-                 rect(progressCard.left + 18, progressCard.top + 116,
-                      progressCard.right - 18, progressCard.top + 160),
-                 30, kAccent, true);
-        drawMeter(dc, rect(progressCard.left + 18, progressCard.top + 168,
-                           progressCard.right - 18, progressCard.top + 180),
+                 rect(progressCard.left + 18, progressCard.top + 88,
+                      progressCard.right - 18, progressCard.top + 130),
+                 28, kAccent, true);
+        drawText(dc, L"OVERALL MEASUREMENT",
+                 rect(progressCard.left + 112, progressCard.top + 101,
+                      progressCard.right - 18, progressCard.top + 122),
+                 8, kMuted, true);
+        drawMeter(dc, rect(progressCard.left + 18, progressCard.top + 137,
+                           progressCard.right - 18, progressCard.top + 149),
                   measurement.progress, kAccent);
-        drawText(dc, toWide(measurement.statusMessage),
-                 rect(progressCard.left + 18, progressCard.top + 197,
-                      progressCard.right - 18, progressCard.top + 252),
+        drawText(dc, toWide(measurement.detailMessage.empty()
+                                ? measurement.statusMessage
+                                : measurement.detailMessage),
+                 rect(progressCard.left + 18, progressCard.top + 161,
+                      progressCard.right - 18, progressCard.top + 225),
                  10, kMuted, false, DT_LEFT | DT_TOP | DT_WORDBREAK);
-        line(dc, progressCard.left + 18, progressCard.top + 250,
-             progressCard.right - 18, progressCard.top + 250, kBorder);
-        drawText(dc, L"KEYS COMPLETED",
-                 rect(progressCard.left + 18, progressCard.top + 265,
-                      progressCard.right - 18, progressCard.top + 287),
+        line(dc, progressCard.left + 18, progressCard.top + 231,
+             progressCard.right - 18, progressCard.top + 231, kBorder);
+        drawText(dc, L"CURRENT STAGE ITEMS",
+                 rect(progressCard.left + 18, progressCard.top + 242,
+                      progressCard.right - 18, progressCard.top + 263),
                  9, kMuted, true);
+        const std::wstring itemCount =
+            measurement.stageTotal > 0
+                ? std::to_wstring(measurement.stageCompleted) + L" / " +
+                      std::to_wstring(measurement.stageTotal)
+                : L"Working";
+        drawText(dc, itemCount,
+                 rect(progressCard.left + 18, progressCard.top + 264,
+                      progressCard.right - 18, progressCard.top + 291),
+                 16, kText, true);
+        const float stageProgress = measurement.stageTotal > 0
+            ? clamp(static_cast<float>(measurement.stageCompleted) /
+                        static_cast<float>(measurement.stageTotal),
+                    0.0f, 1.0f)
+            : 0.0f;
+        drawMeter(dc, rect(progressCard.left + 18, progressCard.top + 296,
+                           progressCard.right - 18, progressCard.top + 305),
+                  stageProgress, kAccentBlue);
+        drawText(dc, L"ACTIVE WORKERS",
+                 rect(progressCard.left + 18, progressCard.top + 315,
+                      progressCard.left + 160, progressCard.top + 336),
+                 8, kMuted, true);
+        drawText(dc, std::to_wstring(measurement.activeWorkers),
+                 rect(progressCard.left + 170, progressCard.top + 311,
+                      progressCard.right - 18, progressCard.top + 339),
+                 13, kAccentBlue, true);
+        drawText(dc, L"NOTE KEYS",
+                 rect(progressCard.left + 18, progressCard.top + 346,
+                      progressCard.left + 160, progressCard.top + 367),
+                 8, kMuted, true);
         drawText(dc, std::to_wstring(measurement.keysCompleted) + L" / 88",
-                 rect(progressCard.left + 18, progressCard.top + 288,
-                      progressCard.right - 18, progressCard.top + 322),
-                 18, kText, true);
+                 rect(progressCard.left + 170, progressCard.top + 342,
+                      progressCard.right - 18, progressCard.top + 370),
+                 13, kText, true);
         drawText(dc, L"CURRENT PROFILE",
-                 rect(progressCard.left + 18, progressCard.top + 334,
-                      progressCard.right - 18, progressCard.top + 354),
+                 rect(progressCard.left + 18, progressCard.top + 385,
+                      progressCard.right - 18, progressCard.top + 405),
                  9, kMuted, true);
         drawText(dc, toWide(component_->currentProfileName()),
-                 rect(progressCard.left + 18, progressCard.top + 356,
-                      progressCard.right - 18, progressCard.top + 390),
-                 11, kText, true);
+                 rect(progressCard.left + 18, progressCard.top + 408,
+                      progressCard.right - 18, progressCard.top + 446),
+                 11, kText, true, DT_LEFT | DT_TOP | DT_WORDBREAK);
     }
 
     void drawMeasurementLog_(HDC dc,

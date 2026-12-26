@@ -1121,9 +1121,19 @@ int main() {
     reportTestStage("empty-library: mic blend checks passed");
 
     MeasurementEngine emptyLibraryEngine;
+    bool filenameScanCompletionReported = false;
+    bool sfzMappingStageReported = false;
     emptyLibraryEngine.setProgressCallback(
-        [](float, const std::string& status, int) {
-            std::cerr << "[ASFI empty-library progress] " << status << std::endl;
+        [&](const MeasurementProgressInfo& progress) {
+            if (progress.stage == "Sample filename scan complete")
+                filenameScanCompletionReported =
+                    progress.completed == progress.total;
+            if (progress.stage == "Parsing SFZ mappings")
+                sfzMappingStageReported = true;
+            std::cerr << "[ASFI empty-library progress] "
+                      << progress.stage << " | " << progress.detail
+                      << " | " << progress.completed << "/"
+                      << progress.total << std::endl;
         });
     bool emptyLibraryRejected = false;
     reportTestStage("empty-library: starting no-sample scan");
@@ -1133,13 +1143,15 @@ int main() {
         emptyLibraryRejected = true;
     }
     assert(emptyLibraryRejected);
-    reportTestStage("empty-library: first scan rejected");
+    assert(filenameScanCompletionReported);
+    assert(sfzMappingStageReported);
+    reportTestStage("empty-library: first scan rejected with detailed progress");
 
     // Progress notification failures during the initial scan are advisory and
     // must not replace the real empty-library diagnostic.
     MeasurementEngine throwingScanProgressEngine;
     throwingScanProgressEngine.setProgressCallback(
-        [](float, const std::string&, int) {
+        [](const MeasurementProgressInfo&) {
             throw std::runtime_error("simulated scan UI notification failure");
         });
     bool emptyLibraryStillRejected = false;
@@ -1188,11 +1200,18 @@ int main() {
     bool progressOnCallerThread = true;
     const auto rejectedJobs = runParallelAnalysis(
         progressJobs, progressTestPool, nullptr,
-        [&](float, const std::string&) {
+        [&](size_t completed, size_t total, size_t activeWorkers,
+            const ParallelNoteJob* latestCompleted) {
             progressCallbackCalled = true;
             progressOnCallerThread =
                 progressOnCallerThread &&
                 std::this_thread::get_id() == progressCaller;
+            assert(completed <= total);
+            assert(total == progressJobs.size());
+            assert(activeWorkers <= progressTestPool.size());
+            if (latestCompleted)
+                assert(latestCompleted->midiNote >= 48 &&
+                       latestCompleted->midiNote < 56);
         });
     assert(rejectedJobs.size() == progressJobs.size());
     assert(progressCallbackCalled);
@@ -1207,7 +1226,7 @@ int main() {
     bool throwingProgressCallbackCalled = false;
     const auto resultsAfterProgressFailure = runParallelAnalysis(
         progressJobs, throwingProgressPool, nullptr,
-        [&](float, const std::string&) {
+        [&](size_t, size_t, size_t, const ParallelNoteJob*) {
             throwingProgressCallbackCalled = true;
             throw std::runtime_error("simulated UI progress failure");
         });
