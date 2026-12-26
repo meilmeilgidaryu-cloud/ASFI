@@ -311,6 +311,8 @@ public:
 
         // 5. Refine partials
         auto refined = PartialRefiner::refine(rawPeaks, expectedF0, sampleRate, 40);
+        PartialRefiner::estimatePhases(
+            refined, samples, numSamples, sampleRate, result.onsetDelayMs);
 
         // 6. Inharmonicity from refined peaks
         std::vector<std::pair<float, float>> peaksForInh;
