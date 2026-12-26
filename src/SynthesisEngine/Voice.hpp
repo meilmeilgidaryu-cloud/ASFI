@@ -42,7 +42,9 @@ public:
         toneFilter_.setLowpass(8000.0f, 0.707f, sampleRate);
         residualFilter_.setHighShelf(3000.0f, 0.7f, -3.0f, sampleRate);
         residualBank_.setupResidualBands(sampleRate);
+        transientToneFilter_.setLowpass(8000.0f, 0.707f, sampleRate);
         dcBlock_.reset();
+        transientDcBlock_.reset();
         brightness_ = 0.5f;
     }
 
@@ -233,7 +235,9 @@ public:
         toneFilter_.reset();
         residualFilter_.reset();
         residualBank_.reset();
+        transientToneFilter_.reset();
         dcBlock_.reset();
+        transientDcBlock_.reset();
     }
 
     // VoiceManager calls this after changing the per-voice key envelope
@@ -476,13 +480,10 @@ private:
         }
         const float mechanicalSample =
             mech_.process() * mechanicalNoiseGain_;
-        sample = toneFilter_.process(sample);
-        residualSample = toneFilter_.process(residualSample);
-        const float filteredMechanical = toneFilter_.process(mechanicalSample);
-        sample = dcBlock_.process(sample);
-        residualSample = dcBlock_.process(residualSample);
-        const float filteredTransient =
-            residualSample + dcBlock_.process(filteredMechanical);
+        const float transientInput = residualSample + mechanicalSample;
+        const float filteredTransient = transientDcBlock_.process(
+            transientToneFilter_.process(transientInput));
+        sample = dcBlock_.process(toneFilter_.process(sample));
 
         age_ += sampleInterval_;
         if (state_ == VoiceState::Attack) {
@@ -524,7 +525,9 @@ private:
     BiquadFilter residualFilter_;
     ParallelBiquadBank residualBank_;
     bool useParallelResidual_ = true;
+    BiquadFilter transientToneFilter_;
     DCBlocker dcBlock_;
+    DCBlocker transientDcBlock_;
     const KeyProfile* key_ = nullptr;
 
     float sampleRate_ = 48000.0f;
