@@ -22,6 +22,7 @@
 #include <cwchar>
 
 #ifdef _WIN32
+#include <windows.h>
 #include <ShlObj.h>
 #include "GUI/Win32Window.hpp"
 #endif
