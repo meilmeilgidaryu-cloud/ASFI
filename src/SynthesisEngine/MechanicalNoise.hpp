@@ -8,6 +8,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 
 namespace sfs {
 
@@ -15,6 +16,13 @@ namespace sfs {
 // category has been measured. A generic noise burst is not a substitute for
 // missing hammer, key-release, or pedal measurements.
 class MechanicalNoise {
+private:
+    struct NoiseFilters {
+        ParallelBiquadBank hammer;
+        ParallelBiquadBank keyOff;
+        ParallelBiquadBank pedal;
+    };
+
 public:
     void prepare(float sampleRate, uint64_t seed = 0xC0FFEEu) {
         sampleRate_ = std::isfinite(sampleRate)
@@ -22,9 +30,10 @@ public:
         hammerNoise_ = PinkNoise(seed ^ 0x9E3779B97F4A7C15ULL);
         keyOffNoise_ = PinkNoise(seed ^ 0xD1B54A32D192ED03ULL);
         pedalNoise_ = PinkNoise(seed ^ 0x94D049BB133111EBULL);
-        prepareFilter_(hammerFilter_, hammerBandEnergy_);
-        prepareFilter_(keyOffFilter_, keyOffBandEnergy_);
-        prepareFilter_(pedalFilter_, pedalBandEnergy_);
+        filters_ = std::make_unique<NoiseFilters>();
+        prepareFilter_(filters_->hammer, hammerBandEnergy_);
+        prepareFilter_(filters_->keyOff, keyOffBandEnergy_);
+        prepareFilter_(filters_->pedal, pedalBandEnergy_);
         reset();
     }
 
@@ -41,7 +50,7 @@ public:
         const bool bandsChanged = bands != hammerBandEnergy_;
         hammerBandEnergy_ = bands;
         if (bandsChanged)
-            configureFilter_(hammerFilter_, hammerBandEnergy_);
+            if (filters_) configureFilter_(filters_->hammer, hammerBandEnergy_);
     }
 
     void setKeyOffStats(const NoiseStatistics& ns) noexcept {
@@ -52,7 +61,7 @@ public:
         const bool bandsChanged = bands != keyOffBandEnergy_;
         keyOffBandEnergy_ = bands;
         if (bandsChanged)
-            configureFilter_(keyOffFilter_, keyOffBandEnergy_);
+            if (filters_) configureFilter_(filters_->keyOff, keyOffBandEnergy_);
     }
 
     void setPedalStats(const NoiseStatistics& ns) noexcept {
@@ -63,7 +72,7 @@ public:
         const bool bandsChanged = bands != pedalBandEnergy_;
         pedalBandEnergy_ = bands;
         if (bandsChanged)
-            configureFilter_(pedalFilter_, pedalBandEnergy_);
+            if (filters_) configureFilter_(filters_->pedal, pedalBandEnergy_);
     }
 
     // The hammer burst uses its own measured energy; key-off gain must never
@@ -95,33 +104,35 @@ public:
     }
 
     float process() noexcept {
+        if (!filters_)
+            return 0.0f;
         float out = 0.0f;
         const bool hammerWasActive = hammerEnvelope_.isActive();
         const float hammerGain = hammerEnvelope_.next();
         if (hammerGain > 0.0f) {
-            const float shaped = hammerFilter_.processCascade(
+            const float shaped = filters_->hammer.processCascade(
                 hammerNoise_.process());
             out += shaped * hammerGain * hammerGainScale_;
         } else if (hammerWasActive) {
-            hammerFilter_.reset();
+            filters_->hammer.reset();
         }
         const bool keyOffWasActive = keyOffEnvelope_.isActive();
         const float keyOffGain = keyOffEnvelope_.next();
         if (keyOffGain > 0.0f) {
-            const float shaped = keyOffFilter_.processCascade(
+            const float shaped = filters_->keyOff.processCascade(
                 keyOffNoise_.process());
             out += shaped * keyOffGain * 0.7f;
         } else if (keyOffWasActive) {
-            keyOffFilter_.reset();
+            filters_->keyOff.reset();
         }
         const bool pedalWasActive = pedalEnvelope_.isActive();
         const float pedalGain = pedalEnvelope_.next();
         if (pedalGain > 0.0f) {
-            const float shaped = pedalFilter_.processCascade(
+            const float shaped = filters_->pedal.processCascade(
                 pedalNoise_.process());
             out += shaped * pedalGain;
         } else if (pedalWasActive) {
-            pedalFilter_.reset();
+            filters_->pedal.reset();
         }
         return std::isfinite(out) ? out : 0.0f;
     }
@@ -130,9 +141,11 @@ public:
         hammerEnvelope_.reset();
         keyOffEnvelope_.reset();
         pedalEnvelope_.reset();
-        hammerFilter_.reset();
-        keyOffFilter_.reset();
-        pedalFilter_.reset();
+        if (filters_) {
+            filters_->hammer.reset();
+            filters_->keyOff.reset();
+            filters_->pedal.reset();
+        }
     }
 
 private:
@@ -244,9 +257,7 @@ private:
     PinkNoise hammerNoise_{0xC0FFEEu};
     PinkNoise keyOffNoise_{0x12345678u};
     PinkNoise pedalNoise_{0x87654321u};
-    ParallelBiquadBank hammerFilter_;
-    ParallelBiquadBank keyOffFilter_;
-    ParallelBiquadBank pedalFilter_;
+    std::unique_ptr<NoiseFilters> filters_;
     BurstEnvelope hammerEnvelope_;
     BurstEnvelope keyOffEnvelope_;
     BurstEnvelope pedalEnvelope_;
