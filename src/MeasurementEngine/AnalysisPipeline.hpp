@@ -104,8 +104,10 @@ public:
             if (envelope[i] >= peak * 0.10f)
                 releaseIdx = i;
         }
-        result.onsetDelayMs = 1000.0f *
+        const float coarseOnsetDelayMs = 1000.0f *
             static_cast<float>(onsetIdx * hop) / sampleRate;
+        result.onsetDelayMs = estimateOnsetDelayMs_(
+            samples, numSamples, sampleRate, peak, coarseOnsetDelayMs);
         result.attackTime = clamp(
             static_cast<float>((attackIdx > onsetIdx ? attackIdx - onsetIdx : 0) * hop) /
                 sampleRate,
@@ -504,6 +506,68 @@ public:
     }
 
 private:
+    // Refine the acoustic-onset measurement independently of the 256-sample
+    // envelope used by the decay fitter. A short trailing RMS window gives
+    // sub-millisecond timing while the look-ahead persistence check rejects
+    // isolated clicks that do not develop into the sustained note.
+    static float estimateOnsetDelayMs_(
+        const float* samples, size_t numSamples, float sampleRate,
+        float referencePeak, float coarseFallbackMs) {
+        if (!samples || numSamples < 16 ||
+            !std::isfinite(sampleRate) || sampleRate <= 0.0f ||
+            !std::isfinite(referencePeak) || referencePeak <= 1.0e-8f)
+            return coarseFallbackMs;
+
+        const size_t windowSamples = std::clamp<size_t>(
+            static_cast<size_t>(std::lround(sampleRate * 0.00025f)),
+            4, 64);
+        if (numSamples <= windowSamples * 2)
+            return coarseFallbackMs;
+
+        std::vector<float> fineEnvelope(numSamples, 0.0f);
+        double rollingEnergy = 0.0;
+        for (size_t frame = 0; frame < numSamples; ++frame) {
+            const float sample = samples[frame];
+            if (!std::isfinite(sample))
+                return coarseFallbackMs;
+            rollingEnergy += static_cast<double>(sample) * sample;
+            if (frame >= windowSamples) {
+                const double expired = samples[frame - windowSamples];
+                rollingEnergy -= expired * expired;
+            }
+            fineEnvelope[frame] = static_cast<float>(std::sqrt(
+                std::max(0.0, rollingEnergy) /
+                static_cast<double>(windowSamples)));
+        }
+
+        const float threshold = std::max(referencePeak * 0.10f, 1.0e-8f);
+        // Require energy to remain above threshold after one complete window.
+        // A single leading click can cross the threshold but cannot satisfy
+        // this condition once its energy has left the rolling window.
+        for (size_t frame = 0;
+             frame + windowSamples < numSamples; ++frame) {
+            if (fineEnvelope[frame] < threshold ||
+                fineEnvelope[frame + windowSamples] < threshold)
+                continue;
+
+            double refinedFrame = static_cast<double>(frame);
+            if (frame > 0) {
+                const float previous = fineEnvelope[frame - 1];
+                const float current = fineEnvelope[frame];
+                if (previous < threshold && current > previous) {
+                    const double fraction = clamp(
+                        static_cast<double>(threshold - previous) /
+                            static_cast<double>(current - previous),
+                        0.0, 1.0);
+                    refinedFrame = static_cast<double>(frame - 1) + fraction;
+                }
+            }
+            return static_cast<float>(
+                1000.0 * refinedFrame / static_cast<double>(sampleRate));
+        }
+        return coarseFallbackMs;
+    }
+
     static void measureStereo(const float* left, const float* right,
                               size_t numSamples, float sampleRate,
                               AnalysisResult& result) {
