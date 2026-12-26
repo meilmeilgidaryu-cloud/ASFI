@@ -1406,8 +1406,12 @@ int main() {
     // A valid measured WAV must populate the static KeyProfile with the same
     // onset/attack data as its velocity Take. This prevents legacy/static
     // fallback voices from silently using the procedural attack envelope.
+    const auto measuredTimingDir =
+        std::filesystem::temp_directory_path() / "ASFI-Measured-Timing";
+    std::filesystem::remove_all(measuredTimingDir);
+    std::filesystem::create_directories(measuredTimingDir);
     const auto measuredTimingWavPath =
-        wavTestDir / "measured-timing-c4.wav";
+        measuredTimingDir / "measured-timing-c4.wav";
     constexpr uint32_t measuredTimingRate = 44100;
     constexpr size_t measuredTimingFrames = 16384;
     constexpr size_t measuredTimingStart = 171;
@@ -1469,6 +1473,7 @@ int main() {
     assert(std::abs(
         measuredTimingResults[0].key.attackTime -
         measuredTimingResults[0].take.attackTime) < 1.0e-6f);
+    std::filesystem::remove_all(measuredTimingDir);
 
     // A progress callback is advisory: if client/UI notification throws,
     // analysis must still finish, join every worker, and return its results.
