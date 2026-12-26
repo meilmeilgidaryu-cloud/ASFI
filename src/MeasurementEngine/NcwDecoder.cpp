@@ -90,21 +90,20 @@ bool decodeNcwChannelBlock(std::ifstream& input,
         readU16Le(headerBytes.data() + 8));
     const uint16_t flags = readU16Le(headerBytes.data() + 10);
 
-    if ((flags & ~uint16_t{0x0003}) != 0) {
-        error = "NCW channel block uses unknown encoding flags";
-        return false;
-    }
-
-    if (encodedBits == 0 || encodedBits == 1 || encodedBits == -1) {
-        error = "NCW channel block uses an unsupported 0/1-bit encoding";
+    // Only bits 0 and 1 are currently defined (mid/side and float).
+    // Preserve forward compatibility by ignoring reserved flag bits, as the
+    // NCW reader does; unknown bits must not make an otherwise valid block
+    // unreadable.
+    if (encodedBits == 0) {
+        error = "NCW channel block uses the unsupported legacy zero-width encoding";
         return false;
     }
 
     const unsigned int width = static_cast<unsigned int>(
         encodedBits < 0 ? -static_cast<int>(encodedBits)
                         : static_cast<int>(encodedBits));
-    if (width < 2 || width > 32) {
-        error = "NCW channel block bit width is outside the supported 2..32 range";
+    if (width < 1 || width > 32) {
+        error = "NCW channel block bit width is outside the supported 1..32 range";
         return false;
     }
 
