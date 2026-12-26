@@ -12,6 +12,7 @@
 #include <functional>
 #include <string>
 #include <thread>
+#include <limits>
 
 namespace sfs {
 
@@ -49,15 +50,19 @@ inline std::vector<ParallelNoteResult>
 runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
                     ThreadPool& pool,
                     std::atomic<bool>* cancel = nullptr,
-                    std::function<void(float, const std::string&)> progress = nullptr) {
+                    std::function<void(size_t, size_t, size_t,
+                                       const ParallelNoteJob*)> progress = nullptr) {
     std::vector<ParallelNoteResult> results(jobs.size());
     std::atomic<size_t> done{0};
+    std::atomic<size_t> activeWorkers{0};
+    std::atomic<size_t> lastCompletedIndex{jobs.size()};
     const size_t total = jobs.size();
     if (total == 0) return results;
 
     try {
         for (size_t i = 0; i < total; ++i) {
             pool.enqueue([&, i]() noexcept {
+                activeWorkers.fetch_add(1, std::memory_order_acq_rel);
                 ParallelNoteResult result;
                 result.midiNote = jobs[i].midiNote;
                 result.mic = jobs[i].mic;
@@ -157,6 +162,8 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
                 }
 
                 results[i] = std::move(result);
+                lastCompletedIndex.store(i, std::memory_order_release);
+                activeWorkers.fetch_sub(1, std::memory_order_acq_rel);
                 done.fetch_add(1, std::memory_order_release);
             });
         }
@@ -176,30 +183,36 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
     const auto notifyProgress = [&](size_t completed) noexcept {
         if (!progress) return;
         try {
-            progress(static_cast<float>(completed) / static_cast<float>(total),
-                     "Parallel analyze " + std::to_string(completed) +
-                         "/" + std::to_string(total));
+            const size_t lastIndex =
+                lastCompletedIndex.load(std::memory_order_acquire);
+            const ParallelNoteJob* latest = lastIndex < total
+                ? &jobs[lastIndex] : nullptr;
+            progress(completed, total,
+                     activeWorkers.load(std::memory_order_acquire), latest);
         } catch (...) {
             // Progress is advisory; analysis results remain authoritative.
         }
     };
-    size_t lastReported = 0;
+    size_t lastReported = std::numeric_limits<size_t>::max();
     auto lastReportTime = std::chrono::steady_clock::now();
     while (done.load(std::memory_order_acquire) < total) {
         const size_t completed = done.load(std::memory_order_acquire);
         const auto now = std::chrono::steady_clock::now();
-        if (progress && completed > lastReported &&
-            now - lastReportTime >= std::chrono::milliseconds(100)) {
+        // Emit a heartbeat even while workers are busy decoding or analyzing
+        // one long sample and the completed counter has not advanced.
+        if (progress &&
+            (completed != lastReported ||
+             now - lastReportTime >= std::chrono::milliseconds(250))) {
             notifyProgress(completed);
             lastReported = completed;
             lastReportTime = now;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        std::this_thread::sleep_for(std::chrono::milliseconds(75));
     }
 
     pool.wait();
     const size_t completed = done.load(std::memory_order_acquire);
-    if (progress && completed > lastReported) {
+    if (progress) {
         notifyProgress(completed);
     }
     return results;
