@@ -37,7 +37,7 @@ public:
         hammerEnergy_ = safeEnergy_(ns.energy);
         hammerAttackMs_ = safeAttack_(ns.attackMs);
         hammerDecay_ = safeDecay_(ns.decayRate, 40.0f);
-        hammerBandEnergy_ = ns.bandEnergy;
+        hammerBandEnergy_ = safeBands_(ns.bandEnergy);
         configureFilter_(hammerFilter_, hammerBandEnergy_);
     }
 
@@ -45,7 +45,7 @@ public:
         keyOffEnergy_ = safeEnergy_(ns.energy);
         keyOffAttackMs_ = safeAttack_(ns.attackMs);
         keyOffDecayRate_ = safeDecay_(ns.decayRate, 25.0f);
-        keyOffBandEnergy_ = ns.bandEnergy;
+        keyOffBandEnergy_ = safeBands_(ns.bandEnergy);
         configureFilter_(keyOffFilter_, keyOffBandEnergy_);
     }
 
@@ -53,7 +53,7 @@ public:
         pedalEnergy_ = safeEnergy_(ns.energy);
         pedalAttackMs_ = safeAttack_(ns.attackMs);
         pedalDecayRate_ = safeDecay_(ns.decayRate, 15.0f);
-        pedalBandEnergy_ = ns.bandEnergy;
+        pedalBandEnergy_ = safeBands_(ns.bandEnergy);
         configureFilter_(pedalFilter_, pedalBandEnergy_);
     }
 
@@ -87,23 +87,32 @@ public:
 
     float process() noexcept {
         float out = 0.0f;
+        const bool hammerWasActive = hammerEnvelope_.isActive();
         const float hammerGain = hammerEnvelope_.next();
         if (hammerGain > 0.0f) {
             const float shaped = hammerFilter_.processCascade(
                 hammerNoise_.process());
             out += shaped * hammerGain * hammerGainScale_;
+        } else if (hammerWasActive) {
+            hammerFilter_.reset();
         }
+        const bool keyOffWasActive = keyOffEnvelope_.isActive();
         const float keyOffGain = keyOffEnvelope_.next();
         if (keyOffGain > 0.0f) {
             const float shaped = keyOffFilter_.processCascade(
                 keyOffNoise_.process());
             out += shaped * keyOffGain * 0.7f;
+        } else if (keyOffWasActive) {
+            keyOffFilter_.reset();
         }
+        const bool pedalWasActive = pedalEnvelope_.isActive();
         const float pedalGain = pedalEnvelope_.next();
         if (pedalGain > 0.0f) {
             const float shaped = pedalFilter_.processCascade(
                 pedalNoise_.process());
             out += shaped * pedalGain;
+        } else if (pedalWasActive) {
+            pedalFilter_.reset();
         }
         return std::isfinite(out) ? out : 0.0f;
     }
@@ -149,10 +158,14 @@ private:
             attack_ += (1.0f - attack_) * attackCoefficient_;
             decay_ *= decayCoefficient_;
             const float value = amplitude_ * attack_ * decay_;
-            if (!std::isfinite(value) || decay_ < 1.0e-5f)
+            if (!std::isfinite(value) || decay_ < 1.0e-5f) {
                 reset();
-            return std::isfinite(value) ? value : 0.0f;
+                return 0.0f;
+            }
+            return value;
         }
+
+        bool isActive() const noexcept { return active_; }
 
         void reset() noexcept {
             amplitude_ = 0.0f;
@@ -183,6 +196,17 @@ private:
     static float safeDecay_(float value, float fallback) noexcept {
         return std::isfinite(value) && value > 0.1f
             ? std::clamp(value, 0.1f, 100.0f) : fallback;
+    }
+
+    static std::array<float, 8> safeBands_(
+        const std::array<float, 8>& values) noexcept {
+        std::array<float, 8> result{};
+        for (size_t index = 0; index < result.size(); ++index) {
+            const float value = values[index];
+            result[index] = std::isfinite(value)
+                ? std::clamp(value, 0.0f, 1.0f) : 0.0f;
+        }
+        return result;
     }
 
     static bool hasBandProfile_(
