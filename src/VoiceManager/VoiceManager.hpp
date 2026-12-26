@@ -891,7 +891,9 @@ private:
         }
 
         // Multi-microphone blends without complete velocity coverage retain
-        // the independent per-mic static profiles as a safe fallback.
+        // the independent per-mic static profiles as a safe fallback. Merge
+        // partials by actual frequency rather than vector position: different
+        // microphones can report different peak counts and partial ordering.
         out.partials.clear();
         out.bodyModes.clear();
         float weightSum = 0.0f;
@@ -900,73 +902,196 @@ private:
             if (weight < 1.0e-4f)
                 continue;
             const size_t targetIndex = static_cast<size_t>(
-                std::clamp(midiNote, kMidiNoteMin, kMidiNoteMax) - kMidiNoteMin);
+                std::clamp(midiNote, kMidiNoteMin, kMidiNoteMax) -
+                kMidiNoteMin);
             const int sourceIndex =
                 micSourceKeyIndex_[static_cast<size_t>(slot)][targetIndex];
             if (sourceIndex < 0)
                 continue;
             const auto& source = profile_->micKeys[static_cast<size_t>(slot)]
                 [static_cast<size_t>(sourceIndex)];
-            if (out.partials.empty()) {
-                copyKeyProfileInto_(
-                    source, out,
-                    pitchRatioForNotes_(profile_->lowestMidiNote + sourceIndex,
-                                        midiNote));
+            const float sourcePitchRatio = pitchRatioForNotes_(
+                profile_->lowestMidiNote + sourceIndex, midiNote);
+            const float sourceFundamental =
+                std::max(1.0f, source.fundamentalHz) * sourcePitchRatio;
+            if (weightSum <= 0.0f) {
+                copyKeyProfileInto_(source, out, sourcePitchRatio);
                 for (auto& partial : out.partials)
                     partial.amplitude *= weight;
+                for (auto& mode : out.bodyModes)
+                    mode.gain *= weight;
                 weightSum = weight;
-            } else {
-                out.inharmonicityB =
-                    (out.inharmonicityB * weightSum +
-                     source.inharmonicityB * weight) / (weightSum + weight);
-                out.attackTime =
-                    (out.attackTime * weightSum +
-                     source.attackTime * weight) / (weightSum + weight);
-                out.onsetDelayMs =
-                    (out.onsetDelayMs * weightSum +
-                     source.onsetDelayMs * weight) / (weightSum + weight);
-                out.hasMeasuredAttackTiming =
-                    out.hasMeasuredAttackTiming && source.hasMeasuredAttackTiming;
-                const size_t commonCount =
-                    std::min(out.partials.size(), source.partials.size());
-                for (size_t i = 0; i < commonCount; ++i)
-                    out.partials[i].amplitude +=
-                        source.partials[i].amplitude * weight;
-                for (size_t i = commonCount;
-                     i < source.partials.size() &&
-                     out.partials.size() < kMaxPartialsPerVoice; ++i) {
-                    Partial partial = source.partials[i];
-                    partial.amplitude *= weight;
-                    out.partials.push_back(partial);
-                }
-                weightSum += weight;
+                continue;
             }
+
+            const float combinedWeight = weightSum + weight;
+            const float previousFundamental =
+                std::max(1.0f, out.fundamentalHz);
+            const float blendedFundamental =
+                (previousFundamental * weightSum +
+                 sourceFundamental * weight) / combinedWeight;
+            const float previousFrequencyScale =
+                previousFundamental / std::max(1.0f, blendedFundamental);
+            for (auto& partial : out.partials)
+                partial.frequencyRatio *= previousFrequencyScale;
+            out.fundamentalHz = blendedFundamental;
+
+            out.inharmonicityB =
+                (out.inharmonicityB * weightSum +
+                 source.inharmonicityB * weight) / combinedWeight;
+            out.attackTime =
+                (out.attackTime * weightSum +
+                 source.attackTime * weight) / combinedWeight;
+            out.onsetDelayMs =
+                (out.onsetDelayMs * weightSum +
+                 source.onsetDelayMs * weight) / combinedWeight;
+            out.releaseTime =
+                (out.releaseTime * weightSum +
+                 source.releaseTime * weight) / combinedWeight;
+            out.confidence =
+                (out.confidence * weightSum +
+                 source.confidence * weight) / combinedWeight;
+            out.keyOffNoiseGain =
+                (out.keyOffNoiseGain * weightSum +
+                 source.keyOffNoiseGain * weight) / combinedWeight;
+            out.hasMeasuredAttackTiming =
+                out.hasMeasuredAttackTiming && source.hasMeasuredAttackTiming;
+
+            for (const auto& sourcePartial : source.partials) {
+                if (!std::isfinite(sourcePartial.frequencyRatio) ||
+                    sourcePartial.frequencyRatio <= 0.0f ||
+                    !std::isfinite(sourcePartial.amplitude) ||
+                    sourcePartial.amplitude <= 0.0f)
+                    continue;
+                const float sourceFrequency =
+                    sourceFundamental * sourcePartial.frequencyRatio;
+                const float sourceRatio =
+                    sourceFrequency / std::max(1.0f, blendedFundamental);
+                auto match = std::find_if(
+                    out.partials.begin(), out.partials.end(),
+                    [&](const Partial& existing) {
+                        if (!std::isfinite(existing.frequencyRatio) ||
+                            existing.frequencyRatio <= 0.0f)
+                            return false;
+                        const float existingFrequency =
+                            blendedFundamental * existing.frequencyRatio;
+                        const float tolerance = std::max(
+                            0.1f, sourceFrequency * 0.001f);
+                        return std::abs(existingFrequency - sourceFrequency) <=
+                               tolerance;
+                    });
+                const float incomingAmplitude =
+                    sourcePartial.amplitude * weight;
+                if (match != out.partials.end()) {
+                    const float previousAmplitude =
+                        std::max(0.0f, match->amplitude);
+                    const float previousPhase = std::isfinite(match->phase)
+                        ? match->phase : 0.0f;
+                    const float sourcePhase = std::isfinite(sourcePartial.phase)
+                        ? sourcePartial.phase : 0.0f;
+                    const float real =
+                        previousAmplitude * std::cos(previousPhase) +
+                        incomingAmplitude * std::cos(sourcePhase);
+                    const float imaginary =
+                        previousAmplitude * std::sin(previousPhase) +
+                        incomingAmplitude * std::sin(sourcePhase);
+                    match->amplitude = std::sqrt(
+                        real * real + imaginary * imaginary);
+                    match->phase = std::atan2(imaginary, real);
+                    match->decayRate =
+                        (match->decayRate * weightSum +
+                         sourcePartial.decayRate * weight) / combinedWeight;
+                    match->bandwidth =
+                        (match->bandwidth * weightSum +
+                         sourcePartial.bandwidth * weight) / combinedWeight;
+                    match->confidence =
+                        (match->confidence * weightSum +
+                         sourcePartial.confidence * weight) / combinedWeight;
+                } else if (out.partials.size() < kMaxPartialsPerVoice) {
+                    Partial distinct = sourcePartial;
+                    distinct.frequencyRatio = sourceRatio;
+                    distinct.amplitude = incomingAmplitude;
+                    out.partials.push_back(distinct);
+                }
+            }
+
+            for (const auto& sourceMode : source.bodyModes) {
+                if (!std::isfinite(sourceMode.frequency) ||
+                    sourceMode.frequency <= 0.0f ||
+                    !std::isfinite(sourceMode.gain))
+                    continue;
+                const float sourceFrequency =
+                    sourceMode.frequency * sourcePitchRatio;
+                const float tolerance = std::max(
+                    3.0f, sourceFrequency * 0.002f);
+                auto mode = std::find_if(
+                    out.bodyModes.begin(), out.bodyModes.end(),
+                    [&](const ModalResonatorParams& existing) {
+                        return std::abs(existing.frequency - sourceFrequency) <=
+                               tolerance;
+                    });
+                if (mode != out.bodyModes.end()) {
+                    mode->gain += sourceMode.gain * weight;
+                    mode->q = (mode->q * weightSum +
+                               sourceMode.q * weight) / combinedWeight;
+                    mode->decay = (mode->decay * weightSum +
+                                   sourceMode.decay * weight) / combinedWeight;
+                } else if (out.bodyModes.size() < kMaxModes) {
+                    ModalResonatorParams distinct = sourceMode;
+                    distinct.frequency = sourceFrequency;
+                    distinct.gain *= weight;
+                    out.bodyModes.push_back(distinct);
+                }
+            }
+
+            const int previousStageCount = std::clamp(
+                out.decay.numStages, 0,
+                static_cast<int>(out.decay.stages.size()));
+            const int sourceStageCount = std::clamp(
+                source.decay.numStages, 0,
+                static_cast<int>(source.decay.stages.size()));
+            const int mergedStageCount =
+                std::max(previousStageCount, sourceStageCount);
+            for (int stageIndex = 0;
+                 stageIndex < mergedStageCount; ++stageIndex) {
+                auto& destinationStage =
+                    out.decay.stages[static_cast<size_t>(stageIndex)];
+                if (stageIndex < previousStageCount &&
+                    stageIndex < sourceStageCount) {
+                    const auto& sourceStage =
+                        source.decay.stages[static_cast<size_t>(stageIndex)];
+                    destinationStage.timeSeconds =
+                        (destinationStage.timeSeconds * weightSum +
+                         sourceStage.timeSeconds * weight) / combinedWeight;
+                    destinationStage.rate =
+                        (destinationStage.rate * weightSum +
+                         sourceStage.rate * weight) / combinedWeight;
+                } else if (stageIndex >= previousStageCount) {
+                    destinationStage =
+                        source.decay.stages[static_cast<size_t>(stageIndex)];
+                }
+            }
+            out.decay.numStages = mergedStageCount;
+            if (out.hasMeasuredAttackTiming && mergedStageCount > 0) {
+                const float timingDelta =
+                    out.attackTime - out.decay.stages[0].timeSeconds;
+                if (std::isfinite(timingDelta)) {
+                    for (int stageIndex = 0;
+                         stageIndex < mergedStageCount; ++stageIndex) {
+                        auto& stage =
+                            out.decay.stages[static_cast<size_t>(stageIndex)];
+                        stage.timeSeconds = std::max(
+                            0.0f, stage.timeSeconds + timingDelta);
+                    }
+                }
+            }
+            weightSum = combinedWeight;
         }
 
         if (out.partials.empty()) {
             if (!copyPrimaryKeyForNote_(midiNote, midiVelocity,
                                         out, advanceRoundRobin))
                 copyKeyProfileInto_(profile_->getKey(midiNote), out);
-        } else {
-            // Normalize the blended spectrum by total energy. Peak-only
-            // normalization overdrives dense multi-mic spectra just like the
-            // former single-Take path did.
-            double totalEnergy = 0.0;
-            for (const auto& partial : out.partials) {
-                if (std::isfinite(partial.amplitude) &&
-                    partial.amplitude > 0.0f)
-                    totalEnergy += static_cast<double>(partial.amplitude) *
-                                   partial.amplitude;
-            }
-            if (totalEnergy > 1.0e-18) {
-                const float normalization =
-                    static_cast<float>(1.0 / std::sqrt(totalEnergy));
-                for (auto& partial : out.partials)
-                    partial.amplitude =
-                        std::isfinite(partial.amplitude)
-                            ? std::max(0.0f, partial.amplitude) * normalization
-                            : 0.0f;
-            }
         }
         applyPerformanceScales_(out);
     }

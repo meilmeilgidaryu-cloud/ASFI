@@ -2210,14 +2210,27 @@ int main() {
     staticClose.onsetDelayMs = 4.0f;
     staticClose.attackTime = 0.020f;
     staticClose.hasMeasuredAttackTiming = true;
-    staticClose.partials = {{1.0f, 1.0f, 0.0f, 0.01f, 0.0f, 1.0f}};
+    staticClose.decay.numStages = 1;
+    staticClose.decay.stages[0] = {0.020f, 1.5f};
+    staticClose.partials = {
+        {1.0f, 1.0f, 0.0f, 0.01f, 0.0f, 1.0f},
+        {7.0f, 0.6f, 0.2f, 0.02f, 0.0f, 0.9f}
+    };
+    staticClose.bodyModes = {{1500.0f, 0.3f, 22.0f, 4.0f}};
     KeyProfile& staticPlayer =
         staticMicProfile.getMicKey(MicSlot::Player, 60);
     staticPlayer.fundamentalHz = midiNoteToHz(60);
     staticPlayer.onsetDelayMs = 8.0f;
     staticPlayer.attackTime = 0.040f;
     staticPlayer.hasMeasuredAttackTiming = true;
-    staticPlayer.partials = {{1.0f, 0.8f, 0.0f, 0.01f, 0.0f, 1.0f}};
+    staticPlayer.decay.numStages = 1;
+    staticPlayer.decay.stages[0] = {0.040f, 2.5f};
+    // Reverse the partial ordering and include a distinct 4th partial.
+    staticPlayer.partials = {
+        {4.0f, 0.7f, -0.2f, 0.03f, 0.0f, 0.85f},
+        {1.0f, 0.8f, 0.5f, 0.01f, 0.0f, 0.95f}
+    };
+    staticPlayer.bodyModes = {{2200.0f, 0.2f, 18.0f, 3.0f}};
     VoiceManager staticMicManager;
     staticMicManager.prepare(48000.0f, 8);
     staticMicManager.setProfile(&staticMicProfile);
@@ -2226,6 +2239,30 @@ int main() {
     assert(fullyMeasuredStaticBlend.hasMeasuredAttackTiming);
     assert(std::abs(fullyMeasuredStaticBlend.onsetDelayMs - 7.0f) < 1.0e-5f);
     assert(std::abs(fullyMeasuredStaticBlend.attackTime - 0.035f) < 1.0e-5f);
+    assert(std::abs(fullyMeasuredStaticBlend.decay.stages[0].timeSeconds -
+                    fullyMeasuredStaticBlend.attackTime) < 1.0e-5f);
+    const auto hasStaticPartialRatio =
+        [](const KeyProfile& key, float expectedRatio) {
+            return std::any_of(
+                key.partials.begin(), key.partials.end(),
+                [expectedRatio](const Partial& partial) {
+                    return std::abs(partial.frequencyRatio - expectedRatio) <
+                           1.0e-4f;
+                });
+        };
+    assert(fullyMeasuredStaticBlend.partials.size() == 3);
+    assert(hasStaticPartialRatio(fullyMeasuredStaticBlend, 1.0f));
+    assert(hasStaticPartialRatio(fullyMeasuredStaticBlend, 4.0f));
+    assert(hasStaticPartialRatio(fullyMeasuredStaticBlend, 7.0f));
+    assert(fullyMeasuredStaticBlend.bodyModes.size() == 2);
+    assert(std::any_of(
+        fullyMeasuredStaticBlend.partials.begin(),
+        fullyMeasuredStaticBlend.partials.end(),
+        [](const Partial& partial) {
+            return partial.frequencyRatio == 1.0f &&
+                   partial.amplitude > 0.0f &&
+                   partial.phase > 0.05f && partial.phase < 0.5f;
+        }));
 
     staticPlayer.hasMeasuredAttackTiming = false;
     staticMicManager.setProfile(&staticMicProfile);
