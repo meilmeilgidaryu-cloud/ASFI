@@ -313,6 +313,10 @@ struct KeyProfile {
     float keyOffNoiseGain = 0.05f;
     float confidence = 1.0f;
 
+    // True when onsetDelayMs and attackTime were obtained from acoustic
+    // measurement. Independent of whether a velocity-specific Take was selected.
+    bool hasMeasuredAttackTiming = false;
+
     // Runtime-only marker: the selected velocity Take already carries its
     // measured layer loudness. Do not apply the legacy velocity amplitude
     // multiplier a second time in the voice renderer.
