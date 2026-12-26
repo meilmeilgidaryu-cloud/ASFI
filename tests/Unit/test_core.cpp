@@ -2223,6 +2223,17 @@ int main() {
     assert(hardVelocityKey.partials[1].decayRate >
            hardVelocityKey.partials[0].decayRate * 5.0f);
 
+    // MIDI velocity must remain continuous inside a single mapped SFZ layer;
+    // selecting the same Take at two velocities must not produce equal gain.
+    const KeyProfile softLayerLowVelocity = velocityManager.blendedKey(60, 16);
+    const KeyProfile softLayerHighVelocity = velocityManager.blendedKey(60, 48);
+    const KeyProfile hardLayerLowVelocity = velocityManager.blendedKey(60, 80);
+    const KeyProfile hardLayerHighVelocity = velocityManager.blendedKey(60, 112);
+    assert(softLayerHighVelocity.partials[0].amplitude >
+           softLayerLowVelocity.partials[0].amplitude * 1.5f);
+    assert(hardLayerHighVelocity.partials[0].amplitude >
+           hardLayerLowVelocity.partials[0].amplitude * 1.5f);
+
     // Changing the attack scale must move the measured decay start by the
     // same amount; otherwise the broadband tail begins before the attack ends.
     measuredTakeSet.takes[0].decay.stages[0] = {0.025f, 1.0f};
@@ -2401,6 +2412,17 @@ int main() {
     assert(softRenderRms > 1.0e-5);
     assert(hardRenderRms > softRenderRms * 1.25);
     assert(hardRenderRms < softRenderRms * 12.0);
+
+    // Rendering two velocities that select the same low/forte layer must
+    // still produce a clear continuous loudness change, not only a decay
+    // timbre change.
+    const double softLayerLowRms = renderVelocityRms(16.0f / 127.0f);
+    const double softLayerHighRms = renderVelocityRms(48.0f / 127.0f);
+    const double hardLayerLowRms = renderVelocityRms(80.0f / 127.0f);
+    const double hardLayerHighRms = renderVelocityRms(112.0f / 127.0f);
+    assert(softLayerLowRms > 1.0e-5);
+    assert(softLayerHighRms > softLayerLowRms * 1.4);
+    assert(hardLayerHighRms > hardLayerLowRms * 1.4);
 
     // The measured attackTime is the 10%-to-90% amplitude rise interval.
     // currentEnergy() exposes the active envelope level (velocity is 1 here).
