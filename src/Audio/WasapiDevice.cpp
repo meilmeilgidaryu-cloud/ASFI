@@ -84,6 +84,37 @@ bool isExtensibleFormat(const WAVEFORMATEX* format) noexcept {
            format->cbSize >= sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
 }
 
+bool isSupportedOutputFormat(const WAVEFORMATEX* format) noexcept {
+    if (!format || format->nSamplesPerSec == 0 ||
+        format->nChannels == 0 || format->nBlockAlign == 0)
+        return false;
+
+    const bool extensible = isExtensibleFormat(format);
+    const auto* extended = extensible
+        ? reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(format) : nullptr;
+    const bool floatFormat =
+        format->wFormatTag == WAVE_FORMAT_IEEE_FLOAT ||
+        (extended && IsEqualGUID(extended->SubFormat,
+                                 KSDATAFORMAT_SUBTYPE_IEEE_FLOAT));
+    const bool pcmFormat =
+        format->wFormatTag == WAVE_FORMAT_PCM ||
+        (extended && IsEqualGUID(extended->SubFormat,
+                                 KSDATAFORMAT_SUBTYPE_PCM));
+    const int bits = static_cast<int>(format->wBitsPerSample);
+    const bool supportedFloat = floatFormat && bits == 32;
+    const bool supportedPcm =
+        pcmFormat && (bits == 16 || bits == 24 || bits == 32);
+    const size_t expectedBlockAlign =
+        static_cast<size_t>(format->nChannels) * (bits / 8);
+    if ((!supportedFloat && !supportedPcm) ||
+        expectedBlockAlign != format->nBlockAlign)
+        return false;
+    if (extended && extended->Samples.wValidBitsPerSample != 0 &&
+        extended->Samples.wValidBitsPerSample > bits)
+        return false;
+    return true;
+}
+
 struct AudioThreadExitGuard {
     std::atomic<bool>& exited;
     ~AudioThreadExitGuard() noexcept {
@@ -160,7 +191,7 @@ std::vector<AudioDeviceInfo> WasapiDevice::enumerateDevices() {
                         reinterpret_cast<void**>(&formatProbe))) &&
                     formatProbe &&
                     SUCCEEDED(formatProbe->GetMixFormat(&endpointFormat)) &&
-                    endpointFormat && endpointFormat->nBlockAlign > 0 &&
+                    isSupportedOutputFormat(endpointFormat) &&
                     endpointFormat->cbSize <= 1024) {
                     const size_t formatBytes =
                         sizeof(WAVEFORMATEX) + endpointFormat->cbSize;
@@ -170,9 +201,15 @@ std::vector<AudioDeviceInfo> WasapiDevice::enumerateDevices() {
                     auto* candidateFormat =
                         reinterpret_cast<WAVEFORMATEX*>(candidateStorage.data());
 
-                    constexpr int candidateRates[] = {
+                    std::vector<int> candidateRates{
                         32000, 44100, 48000, 88200, 96000, 176400, 192000
                     };
+                    const int mixRate =
+                        static_cast<int>(endpointFormat->nSamplesPerSec);
+                    if (mixRate >= 8000 && mixRate <= 384000 &&
+                        std::find(candidateRates.begin(), candidateRates.end(),
+                                  mixRate) == candidateRates.end())
+                        candidateRates.push_back(mixRate);
                     for (const int rate : candidateRates) {
                         candidateFormat->nSamplesPerSec =
                             static_cast<DWORD>(rate);
@@ -206,8 +243,6 @@ std::vector<AudioDeviceInfo> WasapiDevice::enumerateDevices() {
                     // GetMixFormat is, by definition, a valid shared-mode
                     // client format. Preserve unusual endpoint-native rates
                     // that are not in the standard candidate list above.
-                    const int mixRate =
-                        static_cast<int>(endpointFormat->nSamplesPerSec);
                     if (mixRate >= 8000 && mixRate <= 384000 &&
                         std::find(info.supportedSharedSampleRates.begin(),
                                   info.supportedSharedSampleRates.end(),
