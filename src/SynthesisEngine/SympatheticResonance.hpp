@@ -14,66 +14,28 @@ public:
     static constexpr size_t kMaxSympathetic = 48;
 
     void prepare(float sampleRate) {
-        sampleRate_ = sampleRate;
+        sampleRate_ = std::isfinite(sampleRate) && sampleRate > 1.0f
+            ? std::clamp(sampleRate, 8000.0f, 384000.0f) : 48000.0f;
         for (auto& r : resonators_) r.reset();
         frequencies_.fill(0.0f);
+        decayRates_.fill(kFallbackDecayRate);
         active_ = 0;
     }
 
-    // Call when pedal state or held notes change. Keep the state of existing
-    // resonators when their pitch remains present; repeated MIDI/CC updates
-    // must not truncate an already audible sympathetic tail.
+    // Compatibility path for older callers without measured per-key damping.
+    // The fallback is intentionally finite and damped, never an almost
+    // undamped 0.15/s resonator that can ring as a narrow synthetic whistle.
     void updateOpenStrings(const std::vector<float>& frequenciesHz, float gain) {
-        const size_t nextCount = std::min(frequenciesHz.size(), kMaxSympathetic);
+        updateOpenStrings_(frequenciesHz, nullptr, gain);
+    }
 
-        // Most updates keep the same ordered set of open strings. Only their
-        // gain may have changed, so retain all oscillator state in-place.
-        if (nextCount == active_) {
-            bool sameLayout = true;
-            for (size_t i = 0; i < nextCount; ++i) {
-                const float frequency = frequenciesHz[i];
-                const float tolerance = std::max(0.01f, frequency * 1.0e-5f);
-                if (std::abs(frequencies_[i] - frequency) > tolerance) {
-                    sameLayout = false;
-                    break;
-                }
-            }
-            if (sameLayout) {
-                for (size_t i = 0; i < nextCount; ++i)
-                    resonators_[i].setGain(gain * 0.08f);
-                return;
-            }
-        }
-
-        // Note additions/removals can shift indices. Match old entries by
-        // frequency so unchanged strings keep their accumulated resonant state.
-        const auto previousResonators = resonators_;
-        const auto previousFrequencies = frequencies_;
-        const size_t previousCount = active_;
-        std::array<bool, kMaxSympathetic> reused{};
-
-        for (size_t i = 0; i < nextCount; ++i) {
-            const float frequency = frequenciesHz[i];
-            bool foundExisting = false;
-            for (size_t old = 0; old < previousCount; ++old) {
-                if (reused[old]) continue;
-                const float previousFrequency = previousFrequencies[old];
-                const float tolerance = std::max(0.01f, frequency * 1.0e-5f);
-                if (std::abs(previousFrequency - frequency) <= tolerance) {
-                    resonators_[i] = previousResonators[old];
-                    reused[old] = true;
-                    foundExisting = true;
-                    break;
-                }
-            }
-
-            if (!foundExisting)
-                resonators_[i].setup(frequency, 0.15f, sampleRate_);
-            resonators_[i].setGain(gain * 0.08f);
-            frequencies_[i] = frequency;
-        }
-
-        active_ = nextCount;
+    // Decay rates are the measured 1/s damping of each key's fundamental
+    // partial. When a profile update changes damping but not pitch, the
+    // resonator pole is updated in place so its existing phase/energy survives.
+    void updateOpenStrings(const std::vector<float>& frequenciesHz,
+                           const std::vector<float>& decayRatesPerSecond,
+                           float gain) {
+        updateOpenStrings_(frequenciesHz, &decayRatesPerSecond, gain);
     }
 
     void setPedalAmount(float amount) noexcept { // 0..1
@@ -109,8 +71,109 @@ public:
     }
 
 private:
+    static constexpr float kFallbackDecayRate = 4.0f;
+
+    static float sanitizeDecayRate_(float value) noexcept {
+        // Measured piano partial decay rates are accepted only in the range
+        // supported by the analysis pipeline. Invalid/undamped fits use a
+        // conservative fallback rather than a near-infinite ringing tail.
+        return std::isfinite(value) && value >= 0.05f && value <= 120.0f
+            ? std::clamp(value, 0.05f, 120.0f) : kFallbackDecayRate;
+    }
+
+    void updateOpenStrings_(
+        const std::vector<float>& frequenciesHz,
+        const std::vector<float>* decayRatesPerSecond,
+        float gain) {
+        std::array<float, kMaxSympathetic> nextFrequencies{};
+        std::array<float, kMaxSympathetic> nextDecayRates{};
+        size_t nextCount = 0;
+        for (size_t source = 0;
+             source < frequenciesHz.size() && nextCount < kMaxSympathetic;
+             ++source) {
+            const float frequency = frequenciesHz[source];
+            if (!std::isfinite(frequency) || frequency <= 0.0f ||
+                frequency >= sampleRate_ * 0.49f)
+                continue;
+            const float measuredDecay =
+                decayRatesPerSecond && source < decayRatesPerSecond->size()
+                    ? (*decayRatesPerSecond)[source] : kFallbackDecayRate;
+            nextFrequencies[nextCount] = frequency;
+            nextDecayRates[nextCount] = sanitizeDecayRate_(measuredDecay);
+            ++nextCount;
+        }
+
+        const float safeGain = std::isfinite(gain)
+            ? std::clamp(gain, 0.0f, 2.0f) : 0.0f;
+
+        // Most refreshes keep the same ordered pitch set. Update gain and
+        // damping in place without disturbing resonator state.
+        if (nextCount == active_) {
+            bool sameLayout = true;
+            for (size_t i = 0; i < nextCount; ++i) {
+                const float tolerance =
+                    std::max(0.01f, nextFrequencies[i] * 1.0e-5f);
+                if (std::abs(frequencies_[i] - nextFrequencies[i]) >
+                    tolerance) {
+                    sameLayout = false;
+                    break;
+                }
+            }
+            if (sameLayout) {
+                for (size_t i = 0; i < nextCount; ++i) {
+                    resonators_[i].setGain(safeGain * 0.08f);
+                    if (std::abs(decayRates_[i] - nextDecayRates[i]) > 1.0e-4f) {
+                        resonators_[i].setDecayRate(nextDecayRates[i]);
+                        decayRates_[i] = nextDecayRates[i];
+                    }
+                }
+                return;
+            }
+        }
+
+        // Note additions/removals can shift indices. Match by pitch so
+        // unchanged strings keep their oscillation state across list reorders.
+        const auto previousResonators = resonators_;
+        const auto previousFrequencies = frequencies_;
+        const auto previousDecayRates = decayRates_;
+        const size_t previousCount = active_;
+        std::array<bool, kMaxSympathetic> reused{};
+
+        for (size_t i = 0; i < nextCount; ++i) {
+            const float frequency = nextFrequencies[i];
+            size_t matchedOld = previousCount;
+            for (size_t old = 0; old < previousCount; ++old) {
+                if (reused[old])
+                    continue;
+                const float oldFrequency = previousFrequencies[old];
+                const float tolerance = std::max(0.01f, frequency * 1.0e-5f);
+                if (std::abs(oldFrequency - frequency) <= tolerance) {
+                    resonators_[i] = previousResonators[old];
+                    reused[old] = true;
+                    matchedOld = old;
+                    break;
+                }
+            }
+
+            if (matchedOld == previousCount) {
+                resonators_[i].setup(
+                    frequency, nextDecayRates[i], sampleRate_);
+            } else if (std::abs(previousDecayRates[matchedOld] -
+                                nextDecayRates[i]) > 1.0e-4f) {
+                // Preserve the phase/state while applying the newly measured
+                // damping from the matching key profile.
+                resonators_[i].setDecayRate(nextDecayRates[i]);
+            }
+            resonators_[i].setGain(safeGain * 0.08f);
+            frequencies_[i] = frequency;
+            decayRates_[i] = nextDecayRates[i];
+        }
+        active_ = nextCount;
+    }
+
     std::array<ComplexResonator, kMaxSympathetic> resonators_{};
     std::array<float, kMaxSympathetic> frequencies_{};
+    std::array<float, kMaxSympathetic> decayRates_{};
     size_t active_ = 0;
     float pedal_ = 0.0f;
     float sampleRate_ = 48000.0f;

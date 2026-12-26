@@ -10,15 +10,31 @@ namespace sfs {
 class ComplexResonator {
 public:
     void setup(float frequencyHz, float decayRate, float sampleRate) noexcept {
-        const float w = kTwoPi * frequencyHz / sampleRate;
-        const float r = decayFactor(decayRate, sampleRate);
-        cosW_ = r * std::cos(w);
-        sinW_ = r * std::sin(w);
+        sampleRate_ = std::isfinite(sampleRate) && sampleRate > 1.0f
+            ? std::clamp(sampleRate, 8000.0f, 384000.0f) : 48000.0f;
+        frequencyHz_ = std::isfinite(frequencyHz)
+            ? std::clamp(frequencyHz, 0.0f, sampleRate_ * 0.49f) : 440.0f;
+        decayRate_ = sanitizeDecayRate_(decayRate);
+        updateCoefficients_();
         re_ = 0.0f;
         im_ = 0.0f;
     }
 
-    void setGain(float g) noexcept { gain_ = g; }
+    // Retune the pole radius without clearing the accumulated string energy.
+    // Sustain-pedal/profile refreshes can therefore update measured damping
+    // while an already-ringing sympathetic string remains phase-continuous.
+    void setDecayRate(float decayRate) noexcept {
+        if (!std::isfinite(decayRate))
+            return;
+        decayRate_ = sanitizeDecayRate_(decayRate);
+        updateCoefficients_();
+    }
+
+    float decayRate() const noexcept { return decayRate_; }
+
+    void setGain(float g) noexcept {
+        gain_ = std::isfinite(g) ? g : 0.0f;
+    }
 
     void excite(float impulse) noexcept {
         re_ += impulse;
@@ -41,11 +57,26 @@ public:
     }
 
 private:
+    static float sanitizeDecayRate_(float value) noexcept {
+        return std::isfinite(value)
+            ? std::clamp(value, 0.01f, 1000.0f) : 4.0f;
+    }
+
+    void updateCoefficients_() noexcept {
+        const float w = kTwoPi * frequencyHz_ / sampleRate_;
+        const float radius = decayFactor(decayRate_, sampleRate_);
+        cosW_ = radius * std::cos(w);
+        sinW_ = radius * std::sin(w);
+    }
+
     float re_ = 0.0f;
     float im_ = 0.0f;
     float cosW_ = 0.0f;
     float sinW_ = 0.0f;
     float gain_ = 1.0f;
+    float frequencyHz_ = 440.0f;
+    float decayRate_ = 4.0f;
+    float sampleRate_ = 48000.0f;
 };
 
 // Bank of complex resonators for harmonic + inharmonic partials
