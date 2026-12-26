@@ -220,11 +220,15 @@ bool renderAndValidateKawaiProfile(
 
     const double lowRms = lowC4.rms();
     const double highRms = highC4.rms();
-    if (lowRms < 1.0e-5 || highRms < 1.0e-5 ||
-        highRms <= lowRms * 1.25) {
+    const double dynamicRatio = highRms /
+        std::max(1.0e-12, lowRms);
+    if (lowRms < 1.0e-4 || highRms < 1.0e-4 ||
+        dynamicRatio < 1.25 || dynamicRatio > 12.0) {
         std::cerr << "[ASFI] ERROR: low/high velocity render dynamics are invalid. "
                   << "C4 RMS soft=" << lowRms
-                  << " hard=" << highRms << "\n";
+                  << " hard=" << highRms
+                  << " dynamic-ratio=" << dynamicRatio
+                  << " (expected 1.25..12.0)\n";
         return false;
     }
 
