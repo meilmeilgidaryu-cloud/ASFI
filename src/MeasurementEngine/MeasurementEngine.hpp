@@ -18,6 +18,7 @@
 #include <set>
 #include <stdexcept>
 #include <thread>
+#include <chrono>
 #include <tuple>
 
 namespace sfs {
@@ -54,7 +55,7 @@ inline std::string measurementMicIdentity(const KontaktSampleRef& sample) {
 
 class MeasurementEngine {
 public:
-    using ProgressCallback = std::function<void(float, const std::string&, int)>;
+    using ProgressCallback = std::function<void(const MeasurementProgressInfo&)>;
 
     void setProgressCallback(ProgressCallback cb) { progressCb_ = std::move(cb); }
     // Reset before starting a new asynchronous measurement. The worker
@@ -102,13 +103,18 @@ public:
         return blend;
     }
 
-    static NoiseStatistics learnNoiseFromSamples(const std::vector<KontaktSampleRef>& refs) {
+    static NoiseStatistics learnNoiseFromSamples(
+        const std::vector<KontaktSampleRef>& refs,
+        const std::function<void(size_t, size_t, const KontaktSampleRef&)>& progress = {}) {
         NoiseStatistics ns;
         if (refs.empty()) return ns;
         float eSum = 0, tiltSum = 0, atkSum = 0, decSum = 0;
         int n = 0;
         std::array<float, 8> bands{};
+        size_t processed = 0;
         for (const auto& r : refs) {
+            ++processed;
+            if (progress) progress(processed, refs.size(), r);
             auto wav = WavLoader::load(r.path);
             if (!wav.valid || wav.samples.size() < 64) continue;
             // RMS
@@ -151,7 +157,8 @@ public:
     }
 
     static AcousticEventProfile learnEventFromSamples(
-        const std::vector<KontaktSampleRef>& refs) {
+        const std::vector<KontaktSampleRef>& refs,
+        const std::function<void(size_t, size_t, const KontaktSampleRef&)>& progress = {}) {
         AcousticEventProfile aggregate;
         std::array<double, 8> bandSum{};
         std::array<double, 8> bandDecaySum{};
@@ -164,7 +171,10 @@ public:
         double decay = 0.0;
         double transientness = 0.0;
         size_t measuredCount = 0;
+        size_t processed = 0;
         for (const auto& ref : refs) {
+            ++processed;
+            if (progress) progress(processed, refs.size(), ref);
             const WavData audio = WavLoader::load(ref.path);
             if (!audio.valid || audio.samples.size() < 128)
                 continue;
@@ -264,24 +274,45 @@ public:
         p.defaultMicBlend = {1.0f, 0.0f, 0.0f, 0.0f};
 
         report("Scan: " + directory);
-        emitProgress_(0.0f, "Scanning...", 0);
+        emitProgress_(0.0f, "Preparing measurement",
+                      "Initializing sample-library scan", 0, 0, 0);
 
         std::vector<KontaktSampleRef> allSamples;
-        emitProgress_(0.01f, "Scanning SFZ mappings...", 0);
+        emitProgress_(0.01f, "Discovering SFZ mappings",
+                      "Searching for SFZ definition files", 0, 0, 0);
         auto sfzFiles = SfzParser::findSfzFiles(directory);
-        emitProgress_(0.02f, "SFZ scan complete; scanning sample filenames...", 0);
-        for (const auto& sfz : sfzFiles) {
+        emitProgress_(0.02f, "Parsing SFZ mappings",
+                      std::to_string(sfzFiles.size()) + " SFZ files found",
+                      0, sfzFiles.size(), 0);
+        for (size_t sfzIndex = 0; sfzIndex < sfzFiles.size(); ++sfzIndex) {
             if (cancellationRequested())
                 throw std::runtime_error("Measurement cancelled");
+            const auto& sfz = sfzFiles[sfzIndex];
+            emitProgress_(stageProgress_(0.02f, 0.04f, sfzIndex,
+                                         sfzFiles.size()),
+                          "Parsing SFZ definitions",
+                          "Reading " + sampleFileName_(sfz),
+                          sfzIndex, sfzFiles.size(), 0);
             auto regions = SfzParser::parse(sfz, directory);
             allSamples.insert(allSamples.end(), regions.begin(), regions.end());
             report("SFZ " + sfz + " → " + std::to_string(regions.size()));
+            emitProgress_(stageProgress_(0.02f, 0.04f, sfzIndex + 1,
+                                         sfzFiles.size()),
+                          "SFZ mappings parsed",
+                          sampleFileName_(sfz) + " → " +
+                              std::to_string(regions.size()) + " regions",
+                          sfzIndex + 1, sfzFiles.size(), 0);
         }
         if (cancellationRequested())
             throw std::runtime_error("Measurement cancelled");
-        emitProgress_(0.03f, "Scanning sample filenames...", 0);
+        emitProgress_(0.06f, "Scanning sample filenames",
+                      "Discovering WAV / AIFF / FLAC files and reading note, velocity, RR and mic hints",
+                      0, 0, 0);
         auto named = KontaktMapper::scanLibrary(directory);
-        emitProgress_(0.04f, "Sample filename scan complete.", 0);
+        emitProgress_(0.08f, "Sample filename scan complete",
+                      std::to_string(named.size()) +
+                          " filename-derived sample records found",
+                      named.size(), named.size(), 0);
         report("Filename scan → " + std::to_string(named.size()));
         if (allSamples.empty())
             allSamples = named;
@@ -294,11 +325,25 @@ public:
         }
 
         // Separate dedicated event recordings from pitched sustain samples.
+        emitProgress_(0.085f, "Classifying sample recordings",
+                      "Separating playable notes, release samples, pedals and mechanical events",
+                      0, allSamples.size(), 0);
         std::vector<KontaktSampleRef> noiseRefs, releaseRefs, pedalRefs, hammerNoiseRefs;
         std::array<std::vector<KontaktSampleRef>, kNumAcousticEvents> eventRefs;
+        auto classificationLastReport = std::chrono::steady_clock::now();
+        size_t classifiedSamples = 0;
         for (const auto& sample : allSamples) {
             if (cancellationRequested())
                 throw std::runtime_error("Measurement cancelled");
+            ++classifiedSamples;
+            if (progressDue_(classificationLastReport, classifiedSamples,
+                             allSamples.size())) {
+                emitProgress_(stageProgress_(0.085f, 0.025f, classifiedSamples,
+                                             allSamples.size()),
+                              "Classifying sample recordings",
+                              sampleFileName_(sample.path),
+                              classifiedSamples, allSamples.size(), 0);
+            }
             const size_t keyPress = static_cast<size_t>(AcousticEventKind::KeyPress);
             const size_t keyRelease = static_cast<size_t>(AcousticEventKind::KeyRelease);
             const size_t hammer = static_cast<size_t>(AcousticEventKind::Hammer);
@@ -364,10 +409,37 @@ public:
             }
         }
 
+        emitProgress_(0.11f, "Measuring acoustic event profiles",
+                      "Analyzing key, hammer, damper and pedal event recordings",
+                      0, kNumAcousticEvents, 0);
         for (size_t eventIndex = 0; eventIndex < kNumAcousticEvents;
              ++eventIndex) {
-            p.eventProfiles[eventIndex] =
-                learnEventFromSamples(eventRefs[eventIndex]);
+            const auto& refs = eventRefs[eventIndex];
+            auto eventLastReport = std::chrono::steady_clock::now();
+            const std::string eventName = acousticEventName_(eventIndex);
+            p.eventProfiles[eventIndex] = learnEventFromSamples(
+                refs, [this, eventIndex, eventName, &eventLastReport](
+                    size_t completed, size_t total,
+                    const KontaktSampleRef& ref) {
+                    if (!progressDue_(eventLastReport, completed, total))
+                        return;
+                    const float fraction =
+                        (static_cast<float>(eventIndex) +
+                         (total > 0 ? static_cast<float>(completed) /
+                                      static_cast<float>(total) : 1.0f)) /
+                        static_cast<float>(kNumAcousticEvents);
+                    emitProgress_(0.11f + 0.04f * fraction,
+                                  "Measuring acoustic event profiles",
+                                  eventName + " | " + sampleFileName_(ref.path),
+                                  completed, total, 0);
+                });
+            emitProgress_(0.11f + 0.04f *
+                              static_cast<float>(eventIndex + 1) /
+                              static_cast<float>(kNumAcousticEvents),
+                          "Acoustic event profile complete",
+                          eventName + " (" + std::to_string(refs.size()) +
+                              " source recordings)",
+                          eventIndex + 1, kNumAcousticEvents, 0);
         }
 
         // Preserve every non-sustain recording as its own event Take. The
@@ -419,9 +491,28 @@ public:
             }
         };
         std::map<SampleEventType, uint32_t> eventTakeCounters;
+        emitProgress_(0.15f, "Analyzing individual event Takes",
+                      "Decoding each recording and measuring transient, decay and stereo features",
+                      0, allSamples.size(), 0);
+        auto eventTakeLastReport = std::chrono::steady_clock::now();
+        size_t eventSamplesCompleted = 0;
         for (const auto& sample : allSamples) {
             if (cancellationRequested())
                 throw std::runtime_error("Measurement cancelled");
+            ++eventSamplesCompleted;
+            if (progressDue_(eventTakeLastReport, eventSamplesCompleted,
+                             allSamples.size())) {
+                std::string detail = sampleFileName_(sample.path);
+                if (sample.midiNote >= 0)
+                    detail = midiNoteName_(sample.midiNote) + " | " + detail;
+                detail += " | event audio / tonal / stereo analysis";
+                emitProgress_(stageProgress_(0.15f, 0.23f,
+                                             eventSamplesCompleted,
+                                             allSamples.size()),
+                              "Analyzing individual event Takes",
+                              detail, eventSamplesCompleted,
+                              allSamples.size(), 0);
+            }
             const SampleEventType eventType = eventTypeFor(sample);
             if (eventType == SampleEventType::Unknown)
                 continue;
@@ -507,8 +598,23 @@ public:
         }
 
         // Collect metadata declared by sample names/folders or SFZ opcodes.
+        emitProgress_(0.38f, "Collecting microphone metadata",
+                      "Resolving microphone identity, position, orientation and distance",
+                      0, allSamples.size(), 0);
         std::map<std::string, MicrophoneProfile> microphoneDescriptors;
+        auto micMetadataLastReport = std::chrono::steady_clock::now();
+        size_t micMetadataCompleted = 0;
         for (const auto& sample : allSamples) {
+            ++micMetadataCompleted;
+            if (progressDue_(micMetadataLastReport, micMetadataCompleted,
+                             allSamples.size())) {
+                emitProgress_(stageProgress_(0.38f, 0.02f,
+                                             micMetadataCompleted,
+                                             allSamples.size()),
+                              "Collecting microphone metadata",
+                              sampleFileName_(sample.path),
+                              micMetadataCompleted, allSamples.size(), 0);
+            }
             const bool hasMicEvidence =
                 sample.mic != KontaktMicPosition::Unknown ||
                 !sample.micName.empty() || !sample.micType.empty() ||
@@ -543,34 +649,82 @@ public:
             }
         }
 
-        // Learn noise models
+        // Learn noise models. Report each decoded event recording as it is read.
+        emitProgress_(0.40f, "Learning mechanical noise models",
+                      "Measuring hammer, pedal, key-release and general mechanical recordings",
+                      0, hammerNoiseRefs.size() + pedalRefs.size() +
+                             releaseRefs.size() + noiseRefs.size(), 0);
+        size_t noiseOffset = 0;
+        const size_t noiseTotal = hammerNoiseRefs.size() + pedalRefs.size() +
+                                  releaseRefs.size() + noiseRefs.size();
+        auto noiseLastReport = std::chrono::steady_clock::now();
+        auto noiseProgress = [this, &noiseOffset, noiseTotal, &noiseLastReport](
+            const std::string& category, size_t localCompleted,
+            size_t localTotal, const KontaktSampleRef& ref) {
+            const size_t completed = noiseOffset + localCompleted;
+            if (!progressDue_(noiseLastReport, completed, noiseTotal))
+                return;
+            emitProgress_(stageProgress_(0.40f, 0.04f, completed, noiseTotal),
+                          "Learning mechanical noise models",
+                          category + " | " + sampleFileName_(ref.path),
+                          completed, noiseTotal, 0);
+        };
         if (!hammerNoiseRefs.empty()) {
-            p.hammerNoise = learnNoiseFromSamples(hammerNoiseRefs);
+            p.hammerNoise = learnNoiseFromSamples(hammerNoiseRefs,
+                [&](size_t done, size_t total, const KontaktSampleRef& ref) {
+                    noiseProgress("Hammer noise", done, total, ref);
+                });
+            noiseOffset += hammerNoiseRefs.size();
             report("Learned hammer noise from " + std::to_string(hammerNoiseRefs.size()) + " samples");
             p.hasLearnedNoise = true;
         }
         if (!pedalRefs.empty()) {
-            p.pedalNoise = learnNoiseFromSamples(pedalRefs);
+            p.pedalNoise = learnNoiseFromSamples(pedalRefs,
+                [&](size_t done, size_t total, const KontaktSampleRef& ref) {
+                    noiseProgress("Pedal / damper noise", done, total, ref);
+                });
+            noiseOffset += pedalRefs.size();
             report("Learned pedal noise from " + std::to_string(pedalRefs.size()) + " samples");
             p.hasLearnedNoise = true;
         }
         if (!releaseRefs.empty()) {
-            p.keyOffNoise = learnNoiseFromSamples(releaseRefs);
+            p.keyOffNoise = learnNoiseFromSamples(releaseRefs,
+                [&](size_t done, size_t total, const KontaktSampleRef& ref) {
+                    noiseProgress("Key-release noise", done, total, ref);
+                });
+            noiseOffset += releaseRefs.size();
             report("Learned key-off noise from " + std::to_string(releaseRefs.size()) + " samples");
             p.hasLearnedNoise = true;
         }
         if (!noiseRefs.empty()) {
-            p.generalMechNoise = learnNoiseFromSamples(noiseRefs);
+            p.generalMechNoise = learnNoiseFromSamples(noiseRefs,
+                [&](size_t done, size_t total, const KontaktSampleRef& ref) {
+                    noiseProgress("Mechanical noise", done, total, ref);
+                });
+            noiseOffset += noiseRefs.size();
             report("Learned general mech noise from " + std::to_string(noiseRefs.size()) + " samples");
             p.hasLearnedNoise = true;
         }
 
         // Group sustain samples by note AND mic
         // map: midi -> micSlot -> samples
+        emitProgress_(0.44f, "Building MIDI note / microphone map",
+                      "Grouping sustain recordings by note, microphone, velocity, RR and group",
+                      0, allSamples.size(), 0);
         std::map<int, std::map<MicSlot, std::vector<KontaktSampleRef>>> byNoteMic;
+        auto mapLastReport = std::chrono::steady_clock::now();
+        size_t mappedSamples = 0;
         for (const auto& s : allSamples) {
             if (cancellationRequested())
                 throw std::runtime_error("Measurement cancelled");
+            ++mappedSamples;
+            if (progressDue_(mapLastReport, mappedSamples, allSamples.size())) {
+                emitProgress_(stageProgress_(0.44f, 0.02f, mappedSamples,
+                                             allSamples.size()),
+                              "Building MIDI note / microphone map",
+                              sampleFileName_(s.path),
+                              mappedSamples, allSamples.size(), 0);
+            }
             if (s.midiNote < 21 || s.midiNote > 108) continue;
             if (s.articulation == KontaktArticulation::Noise ||
                 s.articulation == KontaktArticulation::Release ||
@@ -591,10 +745,23 @@ public:
 
         // ---- Parallel analysis jobs ----
         std::vector<ParallelNoteJob> jobs;
-        jobs.reserve(256);
+        jobs.reserve(std::max<size_t>(256, allSamples.size()));
+        size_t jobSourceCompleted = 0;
+        auto jobBuildLastReport = std::chrono::steady_clock::now();
         for (auto& [midi, mics] : byNoteMic) {
             for (auto& [slot, vec] : mics) {
                 for (const auto& ref : vec) {
+                    ++jobSourceCompleted;
+                    if (progressDue_(jobBuildLastReport, jobSourceCompleted,
+                                     allSamples.size())) {
+                        emitProgress_(stageProgress_(0.46f, 0.02f,
+                                                     jobSourceCompleted,
+                                                     allSamples.size()),
+                                      "Preparing parallel analysis jobs",
+                                      midiNoteName_(midi) + " | " +
+                                          sampleFileName_(ref.path),
+                                      jobSourceCompleted, allSamples.size(), 0);
+                    }
                     ParallelNoteJob j;
                     j.midiNote = midi;
                     j.mic = slot;
@@ -634,6 +801,10 @@ public:
         }
 
         report("Parallel jobs: " + std::to_string(jobs.size()));
+        emitProgress_(0.48f, "Starting parallel sample analysis",
+                      std::to_string(jobs.size()) +
+                          " note / velocity / mic Takes queued",
+                      0, jobs.size(), 0);
         const size_t hardwareThreads = std::max<size_t>(
             1, std::thread::hardware_concurrency());
         // Bound analysis fan-out: some workstations report hundreds of
@@ -642,9 +813,23 @@ public:
         const size_t analysisWorkers = std::min<size_t>(
             8, hardwareThreads > 1 ? hardwareThreads - 1 : 1);
         ThreadPool analysisPool(analysisWorkers);
-        auto results = runParallelAnalysis(jobs, analysisPool, &cancel_,
-            [this](float frac, const std::string& msg) {
-                emitProgress_(0.05f + 0.9f * frac, msg, 0);
+        auto results = runParallelAnalysis(
+            jobs, analysisPool, &cancel_,
+            [this](size_t completed, size_t total, size_t activeWorkers,
+                   const ParallelNoteJob* lastCompleted) {
+                std::string detail = "Completed " +
+                    std::to_string(completed) + " / " +
+                    std::to_string(total) + " Takes";
+                if (lastCompleted) {
+                    detail += " | latest: " + midiNoteName_(lastCompleted->midiNote) +
+                        " / " + micSlotName(lastCompleted->mic) + " / " +
+                        sampleFileName_(lastCompleted->path);
+                }
+                detail += " | active workers: " +
+                    std::to_string(activeWorkers);
+                emitProgress_(stageProgress_(0.48f, 0.42f, completed, total),
+                              "Parallel note / velocity Take analysis",
+                              detail, completed, total, 0, activeWorkers);
             });
         if (cancellationRequested()) {
             report("Measurement cancelled by user");
@@ -677,7 +862,23 @@ public:
         std::map<TakeMatchKey, std::map<std::string, MatchedMicSample>>
             matchedMicGroups;
 
+        emitProgress_(0.90f, "Combining measured note profiles",
+                      "Selecting the best take per note and microphone and calculating blend weights",
+                      0, results.size(), 0);
+        auto aggregateLastReport = std::chrono::steady_clock::now();
+        size_t aggregatedResults = 0;
         for (auto& r : results) {
+            ++aggregatedResults;
+            if (progressDue_(aggregateLastReport, aggregatedResults,
+                             results.size())) {
+                emitProgress_(stageProgress_(0.90f, 0.04f,
+                                             aggregatedResults,
+                                             results.size()),
+                              "Combining measured note profiles",
+                              midiNoteName_(r.midiNote) + " | " +
+                                  micSlotName(r.mic),
+                              aggregatedResults, results.size(), 0);
+            }
             // An unidentified source can still provide its per-Take stereo
             // metrics, but must not become a fabricated "Close" microphone.
             if (!r.ok)
@@ -792,7 +993,23 @@ public:
         // Preserve each independent sample take and build a complete
         // 1..127 lookup map only where the source library actually declares
         // its MIDI velocity region. Round robins remain separate indices.
+        emitProgress_(0.94f, "Building MIDI velocity Take maps",
+                      "Preserving independent velocity layers and round-robin takes",
+                      0, results.size(), confCount);
+        auto velocityLastReport = std::chrono::steady_clock::now();
+        size_t velocityProcessed = 0;
         for (const auto& result : results) {
+            ++velocityProcessed;
+            if (progressDue_(velocityLastReport, velocityProcessed,
+                             results.size())) {
+                emitProgress_(stageProgress_(0.94f, 0.02f,
+                                             velocityProcessed,
+                                             results.size()),
+                              "Building MIDI velocity Take maps",
+                              midiNoteName_(result.midiNote) + " | " +
+                                  sampleFileName_(result.take.samplePath),
+                              velocityProcessed, results.size(), confCount);
+            }
             if (!result.ok)
                 continue;
             const size_t keyIndex =
@@ -818,7 +1035,22 @@ public:
         // explicit metadata identifies mic make, orientation or distance;
         // spectral response and latency are paired estimates from matching
         // recordings, not an anechoic calibration.
+        emitProgress_(0.96f, "Calibrating microphone relationships",
+                      "Comparing matched Takes for relative frequency response, stereo image and latency",
+                      0, microphoneDescriptors.size(), confCount);
+        size_t microphoneCompleted = 0;
+        auto microphoneLastReport = std::chrono::steady_clock::now();
         for (auto& [name, descriptor] : microphoneDescriptors) {
+            ++microphoneCompleted;
+            if (progressDue_(microphoneLastReport, microphoneCompleted,
+                             microphoneDescriptors.size())) {
+                emitProgress_(stageProgress_(0.96f, 0.025f,
+                                             microphoneCompleted,
+                                             microphoneDescriptors.size()),
+                              "Calibrating microphone relationships",
+                              name, microphoneCompleted,
+                              microphoneDescriptors.size(), confCount);
+            }
             const auto micInfo = micAccum.find(name);
             if (micInfo != micAccum.end() && micInfo->second.stereoCount > 0) {
                 const auto& mic = micInfo->second;
@@ -939,6 +1171,9 @@ public:
         p.defaultMicBlend =
             defaultMicBlendForAvailability(hasClose, hasPlayer, hasRoom, hasAmb);
 
+        emitProgress_(0.985f, "Finalizing measured instrument profile",
+                      "Filling unmeasured key fallback data and computing final confidence",
+                      0, kNumKeys, confCount);
         auto def = createDefaultPianoProfileStorage();
         for (int i = 0; i < kNumKeys; ++i) {
             if (p.keys[static_cast<size_t>(i)].partials.empty()) {
@@ -954,21 +1189,85 @@ public:
                " learnedNoise=" + std::to_string(p.hasLearnedNoise));
         if (cancellationRequested())
             throw std::runtime_error("Measurement cancelled");
-        emitProgress_(1.0f, "Done – multi-mic profile", confCount);
+        emitProgress_(1.0f, "Measurement complete",
+                      "All SFZ mappings, event Takes, velocity layers and microphone profiles have been processed",
+                      1, 1, confCount);
         return std::move(p);
     }
 
 private:
+    static float stageProgress_(float base, float span,
+                                size_t completed, size_t total) noexcept {
+        const float fraction = total > 0
+            ? clamp(static_cast<float>(completed) /
+                        static_cast<float>(total), 0.0f, 1.0f)
+            : 1.0f;
+        return clamp(base + span * fraction, 0.0f, 1.0f);
+    }
+
+    static bool progressDue_(
+        std::chrono::steady_clock::time_point& lastReport,
+        size_t completed, size_t total) noexcept {
+        const auto now = std::chrono::steady_clock::now();
+        if (completed == 1 || completed >= total ||
+            now - lastReport >= std::chrono::milliseconds(250)) {
+            lastReport = now;
+            return true;
+        }
+        return false;
+    }
+
+    static std::string sampleFileName_(const std::string& path) {
+        const size_t slash = path.find_last_of("/\\");
+        return slash == std::string::npos ? path : path.substr(slash + 1);
+    }
+
+    static std::string midiNoteName_(int note) {
+        static constexpr const char* names[12] = {
+            "C", "C#", "D", "D#", "E", "F",
+            "F#", "G", "G#", "A", "A#", "B"
+        };
+        if (note < 0 || note > 127)
+            return "Unpitched";
+        return std::string(names[note % 12]) +
+               std::to_string(note / 12 - 1) +
+               " (MIDI " + std::to_string(note) + ")";
+    }
+
+    static std::string acousticEventName_(size_t index) {
+        switch (static_cast<AcousticEventKind>(index)) {
+            case AcousticEventKind::KeyPress: return "Key press";
+            case AcousticEventKind::KeyRelease: return "Key release";
+            case AcousticEventKind::Hammer: return "Hammer";
+            case AcousticEventKind::Action: return "Action";
+            case AcousticEventKind::Damper: return "Damper";
+            case AcousticEventKind::PedalDown: return "Pedal down";
+            case AcousticEventKind::PedalUp: return "Pedal up";
+            case AcousticEventKind::Mechanical: return "Mechanical";
+            case AcousticEventKind::Count: break;
+        }
+        return "Unknown event";
+    }
+
     // UI progress is advisory and must never change measurement success,
     // cancellation, or result ownership semantics.
-    void emitProgress_(float progress, const std::string& status,
-                       int keysCompleted) noexcept {
+    void emitProgress_(float progress, const std::string& stage,
+                       const std::string& detail, size_t completed,
+                       size_t total, int keysCompleted,
+                       size_t activeWorkers = 0) noexcept {
         if (!progressCb_) return;
         try {
-            progressCb_(progress, status, keysCompleted);
+            MeasurementProgressInfo update;
+            update.overallProgress = clamp(progress, 0.0f, 1.0f);
+            update.stage = stage;
+            update.detail = detail;
+            update.completed = completed;
+            update.total = total;
+            update.keysCompleted = keysCompleted;
+            update.activeWorkers = activeWorkers;
+            progressCb_(update);
         } catch (...) {
-            // Keep all callback sites (scan, parallel analysis, completion)
-            // consistent: caller notification failures are non-fatal.
+            // Progress notification failures must never abort analysis.
         }
     }
 
