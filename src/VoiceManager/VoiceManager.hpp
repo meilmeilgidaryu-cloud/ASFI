@@ -914,7 +914,7 @@ private:
                 profile_->lowestMidiNote + sourceIndex, midiNote);
             const float sourceFundamental =
                 std::max(1.0f, source.fundamentalHz) * sourcePitchRatio;
-            if (out.partials.empty()) {
+            if (weightSum <= 0.0f) {
                 copyKeyProfileInto_(source, out, sourcePitchRatio);
                 for (auto& partial : out.partials)
                     partial.amplitude *= weight;
