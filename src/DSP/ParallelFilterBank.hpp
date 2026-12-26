@@ -165,6 +165,22 @@ public:
         return sum;
     }
 
+    // Apply the configured peaking-EQ bands in series. Each peaking filter
+    // has a unity-gain passband, so summing their independent outputs would
+    // sum several copies of the dry signal and multiply the overall level.
+    // Cascading preserves the unity reference while applying each measured
+    // band correction exactly once.
+    float processCascade(float in) noexcept {
+        for (size_t i = 0; i < count_; ++i) {
+            const float stageInput = in;
+            const float out = b0_[i] * stageInput + z1_[i];
+            z1_[i] = b1_[i] * stageInput - a1_[i] * out + z2_[i];
+            z2_[i] = b2_[i] * stageInput - a2_[i] * out;
+            in = out;
+        }
+        return in;
+    }
+
     // Parallel bands as residual shaper: dry + wet * sum(bands)
     float processParallelMix(float in, float wet) noexcept {
         float band = processSum(in);
