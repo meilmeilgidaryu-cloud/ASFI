@@ -8,6 +8,7 @@
 #include "PartialRefiner.hpp"
 #include "UnisonDetuneEstimator.hpp"
 #include "UnisonPartialPhasorEstimator.hpp"
+#include "PartialEnvelopeEstimator.hpp"
 #include <vector>
 #include <cmath>
 #include <algorithm>
@@ -25,6 +26,7 @@ public:
         bool stringDetuningMeasured = false;
         std::vector<Partial> partials;
         std::vector<UnisonPartialPhasors> unisonPartials;
+        std::vector<PartialAmplitudeEnvelope> partialEnvelopes;
         std::vector<ModalResonatorParams> bodyModes;
         MultiStageDecay decay;
         NoiseStatistics residual;
@@ -666,6 +668,14 @@ public:
             if (anyMeasuredPhasor)
                 result.unisonPartials = std::move(perPartial);
         }
+
+        // Store only the residual shape not already explained by the
+        // measured 10%-to-90% attack, broadband decay curve, and each
+        // partial's exponential resonator damping.
+        result.partialEnvelopes = PartialEnvelopeEstimator::estimate(
+            samples, numSamples, sampleRate, measuredF0,
+            result.onsetDelayMs, result.attackTime,
+            result.decay, result.partials);
 
         const float separationRatio = hEnergy + pEnergy > 1.0e-8f
             ? hEnergy / (hEnergy + pEnergy) : 0.5f;
