@@ -198,6 +198,14 @@ int main() {
                 return std::abs(1200.0f * std::log2(
                     frequency / detunedAnalysis.fundamentalHz)) < 8.0f;
             });
+        const size_t retainedLowHarmonics = static_cast<size_t>(
+            std::count_if(
+                detunedAnalysis.partials.begin(), detunedAnalysis.partials.end(),
+                [](const Partial& partial) {
+                    return std::isfinite(partial.frequencyRatio) &&
+                           partial.frequencyRatio >= 0.75f &&
+                           partial.frequencyRatio <= 5.5f;
+                }));
 
         std::cerr << "[ASFI detuned-source regression] MIDI 22 | expected="
                   << expectedF0 << " Hz | actual=" << actualF0
@@ -205,6 +213,7 @@ int main() {
                   << " Hz | offset=" << measuredOffsetCents
                   << " cents | mapped-offset=" << mappedOffsetCents
                   << " cents | partials=" << detunedAnalysis.partials.size()
+                  << " | low-harmonics=" << retainedLowHarmonics
                   << " | fundamental-partial="
                   << (retainedFundamental ? "yes" : "no") << std::endl;
         assert(!detunedAnalysis.partials.empty());
@@ -212,6 +221,7 @@ int main() {
         assert(std::abs(mappedOffsetCents -
                         (sourceDetuneCents + sfzTuneCents)) < 20.0f);
         assert(retainedFundamental);
+        assert(retainedLowHarmonics >= 5);
         assert(std::abs(detunedAnalysis.inharmonicityB - inharmonicity) < 0.0012f);
     }
 
