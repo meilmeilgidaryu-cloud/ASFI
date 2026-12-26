@@ -1053,6 +1053,7 @@ private:
         const AudioPerformanceSnapshot audioStats =
             audio_.getPerformanceSnapshot();
         gui_.audioCallbackCount = audioStats.callbackCount;
+        gui_.audioCallbackExceptions = audioStats.callbackExceptions;
         gui_.audioRenderDeadlineMisses = audioStats.renderDeadlineMisses;
         gui_.audioCallbackDeadlineMisses = audioStats.callbackDeadlineMisses;
         gui_.audioNoFramesWakeups = audioStats.noFramesAvailableWakeups;
@@ -1100,6 +1101,7 @@ private:
 #ifdef _WIN32
         const bool hasAudioActivity =
             audioStats.callbackCount > 0 ||
+            audioStats.callbackExceptions > 0 ||
             audioStats.noFramesAvailableWakeups > 0 ||
             audioStats.getBufferFailures > 0 ||
             audioStats.releaseBufferFailures > 0;
@@ -1114,6 +1116,8 @@ private:
             return;
         // WASAPI statistics reset when the output endpoint is reopened.
         if (audioStats.callbackCount < lastAudioDiagnosticsCsvCallbackCount_ ||
+            audioStats.callbackExceptions <
+                lastAudioDiagnosticsCsvCallbackExceptions_ ||
             audioStats.noFramesAvailableWakeups <
                 lastAudioDiagnosticsCsvNoFrameWakeups_ ||
             audioStats.getBufferFailures <
@@ -1123,11 +1127,14 @@ private:
             // A new WASAPI stream resets its counters. Start the next CSV
             // segment from that stream's counters without truncating history.
             lastAudioDiagnosticsCsvCallbackCount_ = 0;
+            lastAudioDiagnosticsCsvCallbackExceptions_ = 0;
             lastAudioDiagnosticsCsvNoFrameWakeups_ = 0;
             lastAudioDiagnosticsCsvGetBufferFailures_ = 0;
             lastAudioDiagnosticsCsvReleaseBufferFailures_ = 0;
         }
         if (audioStats.callbackCount == lastAudioDiagnosticsCsvCallbackCount_ &&
+            audioStats.callbackExceptions ==
+                lastAudioDiagnosticsCsvCallbackExceptions_ &&
             audioStats.noFramesAvailableWakeups ==
                 lastAudioDiagnosticsCsvNoFrameWakeups_ &&
             audioStats.getBufferFailures ==
@@ -1157,6 +1164,41 @@ private:
                 const auto existingSize =
                     std::filesystem::file_size(csvPath, fileError);
                 writeHeader = fileError || existingSize == 0;
+                if (!writeHeader) {
+                    std::ifstream existingHeaderFile(csvPath, std::ios::binary);
+                    std::string existingHeader;
+                    const bool hasCurrentSchema =
+                        std::getline(existingHeaderFile, existingHeader) &&
+                        existingHeader.find("callback_exceptions") != std::string::npos;
+                    if (!hasCurrentSchema) {
+                        // Preserve old diagnostics rather than appending rows
+                        // with a different column count under an outdated header.
+                        std::filesystem::path legacyPath =
+                            csvPath.parent_path() / L"AudioDiagnostics-legacy.csv";
+                        std::error_code legacyError;
+                        size_t suffix = 1;
+                        while (std::filesystem::exists(legacyPath, legacyError) &&
+                               !legacyError) {
+                            legacyPath = csvPath.parent_path() /
+                                (L"AudioDiagnostics-legacy-" +
+                                 std::to_wstring(suffix++) + L".csv");
+                            legacyError.clear();
+                        }
+                        if (legacyError) {
+                            gui_.audioDiagnosticsFile =
+                                "Older CSV could not be archived";
+                            return;
+                        }
+                        fileError.clear();
+                        std::filesystem::rename(csvPath, legacyPath, fileError);
+                        if (fileError) {
+                            gui_.audioDiagnosticsFile =
+                                "Older CSV could not be archived";
+                            return;
+                        }
+                        writeHeader = true;
+                    }
+                }
             }
 
             audioDiagnosticsCsv_.open(
@@ -1172,7 +1214,7 @@ private:
                     << "budget_ms,render_ms,render_max_ms,callback_total_ms,"
                     << "callback_total_max_ms,render_load,callback_total_load,"
                     << "render_deadline_misses,callback_deadline_misses,"
-                    << "no_frames_available_wakeups,get_buffer_failures,"
+                    << "no_frames_available_wakeups,callback_exceptions,get_buffer_failures,"
                     << "release_buffer_failures,parallel_workers,"
                     << "parallel_dispatch_count,worker_wait_ms,worker_wait_max_ms,"
                     << "parallel_dispatch_ms,parallel_dispatch_max_ms\n";
@@ -1199,6 +1241,7 @@ private:
             << audioStats.renderDeadlineMisses << ','
             << audioStats.callbackDeadlineMisses << ','
             << audioStats.noFramesAvailableWakeups << ','
+            << audioStats.callbackExceptions << ','
             << audioStats.getBufferFailures << ','
             << audioStats.releaseBufferFailures << ','
             << parallelStats.workerCount << ','
@@ -1213,6 +1256,7 @@ private:
                 1000000.0) << '\n';
         audioDiagnosticsCsv_.flush();
         lastAudioDiagnosticsCsvCallbackCount_ = audioStats.callbackCount;
+        lastAudioDiagnosticsCsvCallbackExceptions_ = audioStats.callbackExceptions;
         lastAudioDiagnosticsCsvNoFrameWakeups_ =
             audioStats.noFramesAvailableWakeups;
         lastAudioDiagnosticsCsvGetBufferFailures_ =
@@ -1243,6 +1287,7 @@ private:
     std::ofstream audioDiagnosticsCsv_;
     std::chrono::steady_clock::time_point lastAudioDiagnosticsWrite_{};
     uint64_t lastAudioDiagnosticsCsvCallbackCount_ = 0;
+    uint64_t lastAudioDiagnosticsCsvCallbackExceptions_ = 0;
     uint64_t lastAudioDiagnosticsCsvNoFrameWakeups_ = 0;
     uint64_t lastAudioDiagnosticsCsvGetBufferFailures_ = 0;
     uint64_t lastAudioDiagnosticsCsvReleaseBufferFailures_ = 0;

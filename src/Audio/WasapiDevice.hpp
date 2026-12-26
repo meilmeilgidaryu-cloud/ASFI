@@ -43,6 +43,7 @@ struct AudioSettings {
 // are diagnostic indicators and are not a direct hardware-underrun counter.
 struct AudioPerformanceSnapshot {
     uint64_t callbackCount = 0;
+    uint64_t callbackExceptions = 0;
     uint64_t renderDeadlineMisses = 0;
     uint64_t callbackDeadlineMisses = 0;
     uint64_t noFramesAvailableWakeups = 0;
@@ -86,6 +87,8 @@ public:
     AudioPerformanceSnapshot getPerformanceSnapshot() const noexcept {
         AudioPerformanceSnapshot snapshot;
         snapshot.callbackCount = callbackCount_.load(std::memory_order_relaxed);
+        snapshot.callbackExceptions =
+            callbackExceptions_.load(std::memory_order_relaxed);
         snapshot.renderDeadlineMisses =
             renderDeadlineMisses_.load(std::memory_order_relaxed);
         snapshot.callbackDeadlineMisses =
@@ -150,6 +153,7 @@ private:
     std::atomic<bool> audioThreadExited_{true};
     std::atomic<float> cpuLoad_{0.0f};
     std::atomic<uint64_t> callbackCount_{0};
+    std::atomic<uint64_t> callbackExceptions_{0};
     std::atomic<uint64_t> renderDeadlineMisses_{0};
     std::atomic<uint64_t> callbackDeadlineMisses_{0};
     std::atomic<uint64_t> noFramesAvailableWakeups_{0};
