@@ -249,7 +249,7 @@ private:
         sample += mech_.process() * mechanicalNoiseGain_;
 
         if (useParallelResidual_) {
-            const float shaped = residualBank_.processSum(sample);
+            const float shaped = residualBank_.processCascade(sample);
             sample = sample * 0.7f + shaped * 0.3f;
         } else {
             sample = residualFilter_.process(sample);
