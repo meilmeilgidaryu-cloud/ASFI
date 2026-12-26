@@ -1749,9 +1749,12 @@ int main() {
             detunes, 0.0f, 0.005f, 0.18f);
         assert(fit.measured);
         assert(fit.stringCount == 3);
-        const float amplitudeSum = amplitudes[0] + amplitudes[1] + amplitudes[2];
+        const float amplitudeNorm = std::sqrt(
+            amplitudes[0] * amplitudes[0] +
+            amplitudes[1] * amplitudes[1] +
+            amplitudes[2] * amplitudes[2]);
         for (size_t stringIndex = 0; stringIndex < 3; ++stringIndex) {
-            const float expectedWeight = amplitudes[stringIndex] / amplitudeSum;
+            const float expectedWeight = amplitudes[stringIndex] / amplitudeNorm;
             assert(std::abs(fit.amplitudeWeights[stringIndex] -
                             expectedWeight) < 0.035f);
             const float phaseError = std::remainder(
@@ -1833,7 +1836,9 @@ int main() {
         keyPhasors.frequencyRatios = {
             centsToRatio(-2.4f), 1.0f, centsToRatio(2.4f)
         };
-        keyPhasors.amplitudeWeights = {0.35f, 0.32f, 0.33f};
+        keyPhasors.amplitudeWeights = {
+            0.45f / 0.6964194f, 0.40f / 0.6964194f, 0.35f / 0.6964194f
+        };
         keyPhasors.phaseRadians = {0.2f, -0.8f, 1.1f};
         keyPhasors.confidence = 0.92f;
         keyPhasors.stringCount = 3;
@@ -2189,7 +2194,12 @@ int main() {
         phasor.frequencyRatios = {
             centsToRatio(-2.4f), 1.0f, centsToRatio(2.4f)
         };
-        phasor.amplitudeWeights = {0.40f, 0.35f, 0.25f};
+        const float norm = std::sqrt(0.40f * 0.40f +
+                                      0.35f * 0.35f +
+                                      0.25f * 0.25f);
+        phasor.amplitudeWeights = {
+            0.40f / norm, 0.35f / norm, 0.25f / norm
+        };
         phasor.phaseRadians = {0.2f, -0.8f, 1.1f};
         phasor.confidence = 0.91f;
         phasor.stringCount = 3;
@@ -2409,8 +2419,11 @@ int main() {
     assert(serializationLoaded->keys[39].unisonPartials.size() == 1);
     assert(serializationLoaded->keys[39].unisonPartials[0].measured);
     assert(serializationLoaded->keys[39].unisonPartials[0].stringCount == 3);
+    const float serializedPhasorNorm = std::sqrt(
+        0.40f * 0.40f + 0.35f * 0.35f + 0.25f * 0.25f);
     assert(std::abs(serializationLoaded->keys[39].unisonPartials[0]
-                        .amplitudeWeights[0] - 0.40f) < 1e-6f);
+                        .amplitudeWeights[0] - 0.40f / serializedPhasorNorm) <
+           1e-6f);
     assert(serializationLoaded->keyVelocityTakes[39].takes[0]
                .unisonPartials.size() == 1);
     assert(serializationLoaded->keyVelocityTakes[39].takes[0]
