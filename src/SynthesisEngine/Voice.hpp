@@ -13,6 +13,7 @@
 #include "SympatheticResonance.hpp"
 #include "MechanicalNoise.hpp"
 #include <cmath>
+#include <memory>
 
 namespace sfs {
 
@@ -42,9 +43,12 @@ public:
         toneFilter_.setLowpass(8000.0f, 0.707f, sampleRate);
         residualFilter_.setHighShelf(3000.0f, 0.7f, -3.0f, sampleRate);
         residualBank_.setupResidualBands(sampleRate);
-        transientToneFilter_.setLowpass(8000.0f, 0.707f, sampleRate);
+        if (!transientState_)
+            transientState_ = std::make_unique<TransientState>();
+        transientState_->toneFilter.setLowpass(8000.0f, 0.707f, sampleRate);
+        transientState_->toneFilter.reset();
+        transientState_->dcBlock.reset();
         dcBlock_.reset();
-        transientDcBlock_.reset();
         brightness_ = 0.5f;
     }
 
@@ -191,8 +195,10 @@ public:
         }
         residualBank_.applyBandEnergy(safeBandEnergy, sampleRate_);
         residualBank_.reset();
-        transientToneFilter_.reset();
-        transientDcBlock_.reset();
+        if (transientState_) {
+            transientState_->toneFilter.reset();
+            transientState_->dcBlock.reset();
+        }
         prepareResidualEnvelope_(key.residual);
         if (!pendingKeyOnTrigger_)
             triggerResidualEnvelope_();
@@ -237,9 +243,11 @@ public:
         toneFilter_.reset();
         residualFilter_.reset();
         residualBank_.reset();
-        transientToneFilter_.reset();
+        if (transientState_) {
+            transientState_->toneFilter.reset();
+            transientState_->dcBlock.reset();
+        }
         dcBlock_.reset();
-        transientDcBlock_.reset();
     }
 
     // VoiceManager calls this after changing the per-voice key envelope
@@ -324,6 +332,17 @@ public:
     }
 
 private:
+    struct TransientState {
+        BiquadFilter toneFilter;
+        DCBlocker dcBlock;
+        float amplitude = 0.0f;
+        float attack = 0.0f;
+        float decay = 1.0f;
+        float attackCoefficient = 1.0f;
+        float decayCoefficient = 0.99f;
+        bool envelopeActive = false;
+    };
+
     void updateStereoPan_() noexcept {
         // Piano perspective: low keys sit left, high keys right. Width=0 is
         // mono-centred; width=1 spans the keyboard with equal-power panning.
@@ -356,15 +375,18 @@ private:
     }
 
     void prepareResidualEnvelope_(const NoiseStatistics& stats) noexcept {
+        if (!transientState_)
+            return;
+        auto& envelope = *transientState_;
         const float energy = std::isfinite(stats.energy)
             ? clamp(stats.energy, 0.0f, 0.35f) : 0.0f;
-        residualAmplitude_ = energy * velocity_ * 0.12f;
+        envelope.amplitude = energy * velocity_ * 0.12f;
 
         const float attackMs = std::isfinite(stats.attackMs)
             ? clamp(stats.attackMs, 0.1f, 100.0f) : 5.0f;
         const float attackSeconds = attackMs * 0.001f;
         constexpr float kLogTen = 2.302585092994046f;
-        residualAttackCoefficient_ = clamp(
+        envelope.attackCoefficient = clamp(
             -std::expm1(-kLogTen /
                 (attackSeconds * std::max(sampleRate_, 1.0f))),
             0.0f, 1.0f);
@@ -372,33 +394,39 @@ private:
         const float decayRate = std::isfinite(stats.decayRate) &&
                 stats.decayRate > 0.1f
             ? clamp(stats.decayRate, 5.0f, 120.0f) : 20.0f;
-        residualDecayCoefficient_ = decayFactor(
+        envelope.decayCoefficient = decayFactor(
             decayRate, std::max(sampleRate_, 1.0f));
         resetResidualEnvelope_();
     }
 
     void triggerResidualEnvelope_() noexcept {
-        residualAttack_ = 0.0f;
-        residualDecay_ = 1.0f;
-        residualEnvelopeActive_ = residualAmplitude_ > 1.0e-8f;
+        if (!transientState_)
+            return;
+        auto& envelope = *transientState_;
+        envelope.attack = 0.0f;
+        envelope.decay = 1.0f;
+        envelope.envelopeActive = envelope.amplitude > 1.0e-8f;
     }
 
     void resetResidualEnvelope_() noexcept {
-        residualAttack_ = 0.0f;
-        residualDecay_ = 1.0f;
-        residualEnvelopeActive_ = false;
+        if (!transientState_)
+            return;
+        auto& envelope = *transientState_;
+        envelope.attack = 0.0f;
+        envelope.decay = 1.0f;
+        envelope.envelopeActive = false;
     }
 
     float nextResidualEnvelope_() noexcept {
-        if (!residualEnvelopeActive_)
+        if (!transientState_ || !transientState_->envelopeActive)
             return 0.0f;
-
-        residualAttack_ +=
-            (1.0f - residualAttack_) * residualAttackCoefficient_;
-        residualDecay_ *= residualDecayCoefficient_;
+        auto& envelope = *transientState_;
+        envelope.attack +=
+            (1.0f - envelope.attack) * envelope.attackCoefficient;
+        envelope.decay *= envelope.decayCoefficient;
         const float value =
-            residualAmplitude_ * residualAttack_ * residualDecay_;
-        if (!std::isfinite(value) || residualDecay_ < 1.0e-5f) {
+            envelope.amplitude * envelope.attack * envelope.decay;
+        if (!std::isfinite(value) || envelope.decay < 1.0e-5f) {
             resetResidualEnvelope_();
             return 0.0f;
         }
@@ -424,7 +452,8 @@ private:
             pendingKeyOnTrigger_ = false;
         }
 
-        const bool residualWasActive = residualEnvelopeActive_;
+        const bool residualWasActive =
+            transientState_ && transientState_->envelopeActive;
         const float residualScale = nextResidualEnvelope_();
 
         // Modulate each partial by the measured residual time envelope.
@@ -483,8 +512,10 @@ private:
         const float mechanicalSample =
             mech_.process() * mechanicalNoiseGain_;
         const float transientInput = residualSample + mechanicalSample;
-        const float filteredTransient = transientDcBlock_.process(
-            transientToneFilter_.process(transientInput));
+        const float filteredTransient = transientState_
+            ? transientState_->dcBlock.process(
+                transientState_->toneFilter.process(transientInput))
+            : 0.0f;
         sample = dcBlock_.process(toneFilter_.process(sample));
 
         age_ += sampleInterval_;
@@ -527,9 +558,8 @@ private:
     BiquadFilter residualFilter_;
     ParallelBiquadBank residualBank_;
     bool useParallelResidual_ = true;
-    BiquadFilter transientToneFilter_;
     DCBlocker dcBlock_;
-    DCBlocker transientDcBlock_;
+    std::unique_ptr<TransientState> transientState_;
     const KeyProfile* key_ = nullptr;
 
     float sampleRate_ = 48000.0f;
@@ -544,12 +574,6 @@ private:
     float masterGain_ = 1.0f;
     float gain_ = 0.0f;
     float age_ = 0.0f;
-    float residualAmplitude_ = 0.0f;
-    float residualAttack_ = 0.0f;
-    float residualDecay_ = 1.0f;
-    float residualAttackCoefficient_ = 1.0f;
-    float residualDecayCoefficient_ = 0.99f;
-    bool residualEnvelopeActive_ = false;
     size_t onsetDelayFramesRemaining_ = 0;
     bool pendingKeyOnTrigger_ = false;
     float releaseVel_ = 0.5f;
