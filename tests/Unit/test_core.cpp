@@ -536,7 +536,7 @@ int main() {
 
     // Real-world SFZ libraries commonly put several opcodes and even several
     // section tags on one line. Control/global/group opcodes are inherited by
-    // regions, quoted sample paths may contain spaces, and note ranges map to
+    // regions, quoted and unquoted sample paths may contain spaces, and note ranges map to
     // their midpoint when no explicit pitch center is supplied.
     reportTestStage("starting: multi-region SFZ fixtures");
     const auto layeredSfzPath = sfzDir / "layered-piano.sfz";
@@ -559,12 +559,21 @@ int main() {
                "trigger=attack\n"
                "<region> sample=\"Grand Piano/Mic Distance G4.wav\" key=67 "
                "mic_type=DPA mic_position=Room mic_distance_m=1.25 "
-               "mic_delay=1.25\n";
+               "mic_delay=1.25\n"
+               // VCSL Kawai SFZ uses an unquoted path containing spaces.
+               "<region> sample=Grand Piano, Kawai/Sustains/Kawai C4.wav "
+               "key=60 lovel=55 hivel=83 seq_position=1\n";
     }
     const auto layeredRegions =
         SfzParser::parse(layeredSfzPath.string(), sfzDir.string());
     reportTestStage("completed: multi-region SFZ parse");
-    assert(layeredRegions.size() == 6);
+    assert(layeredRegions.size() == 7);
+    assert(layeredRegions[6].rawName ==
+           "Grand Piano, Kawai/Sustains/Kawai C4.wav");
+    assert(layeredRegions[6].midiNote == 60);
+    assert(layeredRegions[6].midiVelocityMin == 55);
+    assert(layeredRegions[6].midiVelocityMax == 83);
+    assert(layeredRegions[6].roundRobin == 1);
     assert(layeredRegions[0].midiNote == 60);
     assert(layeredRegions[0].groupId == 17);
     assert(layeredRegions[0].roundRobin == 2);
