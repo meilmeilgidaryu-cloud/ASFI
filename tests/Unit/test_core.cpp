@@ -805,6 +805,30 @@ int main() {
     assert(stereoMetrics.stereoWidth > 0.1f);
     assert(std::abs(stereoMetrics.interChannelDelayMs) < 2.5f);
     assert(stereoMetrics.spectralCentroidHz > 0.0f);
+    const auto measured440 = std::min_element(
+        stereoMetrics.partials.begin(), stereoMetrics.partials.end(),
+        [](const Partial& left, const Partial& right) {
+            return std::abs(left.frequencyRatio - 1.0f) <
+                   std::abs(right.frequencyRatio - 1.0f);
+        });
+    assert(measured440 != stereoMetrics.partials.end());
+    assert(std::abs(measured440->frequencyRatio * 440.0f - 440.0f) < 4.0f);
+
+    // The partial-phase estimator must preserve a known attack phase rather
+    // than leaving every harmonic at the renderer's default phase of zero.
+    constexpr float sourcePhase = 0.73f;
+    std::vector<float> phasedSine(8192);
+    for (size_t i = 0; i < phasedSine.size(); ++i) {
+        const float t = static_cast<float>(i) / 48000.0f;
+        phasedSine[i] = 0.7f * std::cos(
+            2.0f * kPi * 440.0f * t + sourcePhase);
+    }
+    std::vector<PartialRefiner::RefinedPartial> phaseFixture{
+        {440.0f, 1.0f, 0.0f, 1.0f, 1}
+    };
+    PartialRefiner::estimatePhases(
+        phaseFixture, phasedSine.data(), phasedSine.size(), 48000.0f, 0.0f);
+    assert(std::abs(phaseFixture.front().phase - sourcePhase) < 0.05f);
 
     // A persistent non-harmonic peak is recorded as a body resonance mode,
     // separately from the note's harmonic partial series.
