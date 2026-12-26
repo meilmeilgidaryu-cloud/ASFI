@@ -222,7 +222,7 @@ public:
         // measured string offset so magnitude and phase refer to the onset.
         std::array<double, 3> componentAmplitudes{};
         std::array<std::complex<double>, 3> filterResponses{};
-        double amplitudeSum = 0.0;
+        double amplitudeEnergy = 0.0;
         double minimumAmplitude = std::numeric_limits<double>::max();
         double maximumAmplitude = 0.0;
         for (size_t stringIndex = 0; stringIndex < stringCount; ++stringIndex) {
@@ -242,13 +242,15 @@ public:
             if (!std::isfinite(componentAmplitudes[stringIndex]) ||
                 componentAmplitudes[stringIndex] <= 1.0e-8)
                 return result;
-            amplitudeSum += componentAmplitudes[stringIndex];
+            amplitudeEnergy += componentAmplitudes[stringIndex] *
+                               componentAmplitudes[stringIndex];
             minimumAmplitude = std::min(
                 minimumAmplitude, componentAmplitudes[stringIndex]);
             maximumAmplitude = std::max(
                 maximumAmplitude, componentAmplitudes[stringIndex]);
         }
-        if (!std::isfinite(amplitudeSum) || amplitudeSum <= 1.0e-8 ||
+        const double amplitudeNorm = std::sqrt(amplitudeEnergy);
+        if (!std::isfinite(amplitudeNorm) || amplitudeNorm <= 1.0e-8 ||
             minimumAmplitude / maximumAmplitude < 0.025)
             return result;
 
@@ -279,7 +281,7 @@ public:
 
         for (size_t stringIndex = 0; stringIndex < stringCount; ++stringIndex) {
             result.amplitudeWeights[stringIndex] = static_cast<float>(
-                componentAmplitudes[stringIndex] / amplitudeSum);
+                componentAmplitudes[stringIndex] / amplitudeNorm);
             result.phaseRadians[stringIndex] = static_cast<float>(
                 std::arg(coefficients[stringIndex]));
             if (!std::isfinite(result.phaseRadians[stringIndex]))
