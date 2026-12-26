@@ -181,6 +181,15 @@ int main() {
             detunedPiano.data(), detunedPiano.size(), sampleRate, expectedF0);
         const float measuredOffsetCents = 1200.0f * std::log2(
             detunedAnalysis.fundamentalHz / expectedF0);
+        // SFZ tune is applied after raw source-pitch measurement. Keep both
+        // domains explicit: this layer is physically about -112 cents flat,
+        // while its authored +81-cent correction should leave it about
+        // -31 cents from the MIDI key center.
+        constexpr float sfzTuneCents = 81.0f;
+        const float mappedFundamental = detunedAnalysis.fundamentalHz *
+            sfzPitchAdjustmentRatio(sfzTuneCents);
+        const float mappedOffsetCents = 1200.0f * std::log2(
+            mappedFundamental / expectedF0);
         const bool retainedFundamental = std::any_of(
             detunedAnalysis.partials.begin(), detunedAnalysis.partials.end(),
             [&](const Partial& partial) {
@@ -194,11 +203,14 @@ int main() {
                   << expectedF0 << " Hz | actual=" << actualF0
                   << " Hz | measured=" << detunedAnalysis.fundamentalHz
                   << " Hz | offset=" << measuredOffsetCents
+                  << " cents | mapped-offset=" << mappedOffsetCents
                   << " cents | partials=" << detunedAnalysis.partials.size()
                   << " | fundamental-partial="
                   << (retainedFundamental ? "yes" : "no") << std::endl;
         assert(!detunedAnalysis.partials.empty());
         assert(std::abs(measuredOffsetCents - sourceDetuneCents) < 20.0f);
+        assert(std::abs(mappedOffsetCents -
+                        (sourceDetuneCents + sfzTuneCents)) < 20.0f);
         assert(retainedFundamental);
         assert(std::abs(detunedAnalysis.inharmonicityB - inharmonicity) < 0.0012f);
     }
