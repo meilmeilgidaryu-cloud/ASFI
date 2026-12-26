@@ -8,6 +8,7 @@
 #include <iomanip>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace sfs {
@@ -35,6 +36,7 @@ public:
         };
 
         size_t warningCount = 0;
+        size_t storedWarningCount = 0;
         constexpr size_t kMaximumWarnings = 16;
         constexpr size_t kMaximumTakeLines = 8;
 
@@ -71,7 +73,7 @@ public:
                     char* end = nullptr;
                     const double parsed = std::strtod(value.c_str(), &end);
                     if (end != value.c_str() && end &&
-                        *end == '\\0' && std::isfinite(parsed) &&
+                        *end == '\0' && std::isfinite(parsed) &&
                         std::abs(parsed) <= 2400.0)
                         tuneCents = parsed;
                 }
@@ -117,8 +119,9 @@ public:
                 return;
 
             ++warningCount;
-            if (lines.size() >= kMaximumWarnings)
+            if (storedWarningCount >= kMaximumWarnings)
                 return;
+            ++storedWarningCount;
 
             std::ostringstream summary;
             summary << std::fixed << std::setprecision(1)
@@ -177,9 +180,9 @@ public:
             }
         }
 
-        if (warningCount > kMaximumWarnings) {
+        if (warningCount > storedWarningCount) {
             lines.push_back(
-                std::to_string(warningCount - kMaximumWarnings) +
+                std::to_string(warningCount - storedWarningCount) +
                 " additional SFZ velocity pitch warnings omitted");
         }
         return lines;
