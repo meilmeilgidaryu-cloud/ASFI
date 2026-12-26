@@ -2266,6 +2266,11 @@ int main() {
     assert(SfzParser::findSfzFilesForSampleDirectory(
         emptyLibraryDir.string()).empty());
     reportTestStage("empty-library: SFZ parent search short-circuited");
+    const auto emptyKontaktInventory =
+        KontaktMapper::inspectKontaktAssets(emptyLibraryDir.string());
+    assert(emptyKontaktInventory.ncwFiles == 0);
+    assert(emptyKontaktInventory.nkiInstruments == 0);
+    reportTestStage("empty-library: Kontakt inventory returned empty");
 
     MeasurementEngine emptyLibraryEngine;
     bool filenameScanCompletionReported = false;
