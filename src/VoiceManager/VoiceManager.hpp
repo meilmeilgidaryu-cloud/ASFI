@@ -25,6 +25,10 @@ class VoiceManager {
 public:
     static constexpr size_t kMaxBlock = 512;
     using EventTakeIndexByKey = std::array<std::vector<size_t>, kNumKeys>;
+    struct EventTakeIndices {
+        EventTakeIndexByKey hammer;
+        EventTakeIndexByKey keyRelease;
+    };
 
     void prepare(float sampleRate, size_t maxVoices = kDefaultPolyphony) {
         // Perform CPU capability probing before the first callback. Hot SIMD
@@ -642,27 +646,33 @@ public:
 private:
     void rebuildEventTakeIndices_() {
         if (!profile_) {
-            for (auto& indices : hammerEventTakeIndices_)
+            if (!eventTakeIndices_)
+                return;
+            for (auto& indices : eventTakeIndices_->hammer)
                 indices.clear();
-            for (auto& indices : keyReleaseEventTakeIndices_)
+            for (auto& indices : eventTakeIndices_->keyRelease)
                 indices.clear();
             return;
         }
+        if (!eventTakeIndices_)
+            eventTakeIndices_ = std::make_unique<EventTakeIndices>();
         buildMeasuredEventTakeIndices(
-            *profile_, hammerEventTakeIndices_, keyReleaseEventTakeIndices_);
+            *profile_, eventTakeIndices_->hammer,
+            eventTakeIndices_->keyRelease);
     }
 
     NoiseStatistics eventNoiseFor_(
         SampleEventType eventType, int midiNote, int midiVelocity,
         const NoiseStatistics& categoryFallback,
         uint32_t roundRobinCursor) const noexcept {
-        if (!profile_ || midiNote < kMidiNoteMin || midiNote > kMidiNoteMax)
+        if (!profile_ || !eventTakeIndices_ ||
+            midiNote < kMidiNoteMin || midiNote > kMidiNoteMax)
             return categoryFallback;
 
         const size_t keyIndex = static_cast<size_t>(midiNote - kMidiNoteMin);
         const auto& candidates = eventType == SampleEventType::HammerAction
-            ? hammerEventTakeIndices_[keyIndex]
-            : keyReleaseEventTakeIndices_[keyIndex];
+            ? eventTakeIndices_->hammer[keyIndex]
+            : eventTakeIndices_->keyRelease[keyIndex];
         const auto* take = selectMeasuredEventTakeFromIndices(
             *profile_, candidates, eventType, midiNote, midiVelocity,
             roundRobinCursor);
@@ -1874,8 +1884,7 @@ private:
         roundRobinCursors_{};
     std::array<uint32_t, kNumKeys> hammerEventTakeCursors_{};
     std::array<uint32_t, kNumKeys> keyReleaseEventTakeCursors_{};
-    EventTakeIndexByKey hammerEventTakeIndices_{};
-    EventTakeIndexByKey keyReleaseEventTakeIndices_{};
+    std::unique_ptr<EventTakeIndices> eventTakeIndices_;
     SympatheticResonance sympathetic_;
     const InstrumentProfile* profile_ = nullptr;
     MicBlendSettings micBlend_{};
