@@ -519,9 +519,7 @@ private:
         const auto* endpoint = audioEndpointInfoFor_(deviceId);
         if (!endpoint)
             return noRates;
-        return exclusiveMode
-            ? endpoint->supportedExclusiveSampleRates
-            : endpoint->supportedSharedSampleRates;
+        return endpoint->sampleRatesForMode(exclusiveMode);
     }
 
     static int closestSupportedSampleRate_(
