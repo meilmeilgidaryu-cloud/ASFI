@@ -8,6 +8,7 @@
 #include "SfzParser.hpp"
 #include "ParallelAnalysis.hpp"
 #include "Core/ThreadPool.hpp"
+#include <algorithm>
 #include <string>
 #include <vector>
 #include <filesystem>
