@@ -617,6 +617,9 @@ private:
     void applyAudioSettings_(const AudioSettings& requested,
                              const std::string& changeDescription) {
         const AudioSettings previous = audioSettings_;
+        const bool endpointOrModeChanged =
+            requested.deviceId != previous.deviceId ||
+            requested.exclusiveMode != previous.exclusiveMode;
         if (requested.deviceId == previous.deviceId &&
             requested.sampleRate == previous.sampleRate &&
             requested.bufferSize == previous.bufferSize &&
@@ -639,6 +642,8 @@ private:
 
         if (applied) {
             audioSettings_ = requested;
+            if (endpointOrModeChanged)
+                audioEndpointInfo_ = audio_.enumerateDevices();
             updateAudioSettingsUi_();
             gui_.statusText = changeDescription + " applied";
             gui_.measurement().addLog(
@@ -658,6 +663,8 @@ private:
             restored = false;
         }
         audioSettings_ = previous;
+        if (endpointOrModeChanged)
+            audioEndpointInfo_ = audio_.enumerateDevices();
         updateAudioSettingsUi_();
 
         if (restored) {
@@ -680,6 +687,9 @@ private:
             return;
         AudioSettings requested = audioSettings_;
         requested.deviceId = deviceId;
+        requested.sampleRate = closestSupportedSampleRate_(
+            supportedSampleRates_(requested.deviceId, requested.exclusiveMode),
+            requested.sampleRate);
         applyAudioSettings_(requested, "Audio output device");
     }
 
@@ -688,6 +698,9 @@ private:
             return;
         AudioSettings requested = audioSettings_;
         requested.exclusiveMode = driverId == "exclusive";
+        requested.sampleRate = closestSupportedSampleRate_(
+            supportedSampleRates_(requested.deviceId, requested.exclusiveMode),
+            requested.sampleRate);
         applyAudioSettings_(requested,
             requested.exclusiveMode ? "WASAPI Exclusive" : "WASAPI Shared");
     }
@@ -1527,6 +1540,7 @@ private:
 
     VoiceManager voiceManager_;
     AudioSettings audioSettings_{};
+    std::vector<AudioDeviceInfo> audioEndpointInfo_;
     AudioCallback audioCallback_;
     AudioFormatCallback audioFormatCallback_;
     MidiSpscQueue midiQueue_;   // WinMM callback thread -> audio thread
