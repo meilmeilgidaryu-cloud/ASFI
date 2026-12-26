@@ -1193,6 +1193,8 @@ public:
         std::map<int, std::map<MicSlot, KeyProfile>> bestPerNoteMic;
         std::map<int, std::map<MicSlot, float>> scorePer;
         std::map<int, std::map<MicSlot, int>> layerCount;
+        std::map<int, std::map<MicSlot,
+            std::vector<std::array<float, 3>>>> unisonDetuneSamples;
 
         struct MicAccum {
             double stereoPan = 0.0;
@@ -1235,6 +1237,9 @@ public:
             // metrics, but must not become a fabricated "Close" microphone.
             if (!r.ok)
                 continue;
+            if (hasResolvedUnisonDetune(r.key))
+                unisonDetuneSamples[r.midiNote][r.mic].push_back(
+                    r.key.stringDetuneCents);
             if (!r.take.micName.empty()) {
                 const std::string micIdentity = r.take.micName;
 
@@ -1311,6 +1316,27 @@ public:
             ++lc;
             if (p.hasLearnedNoise)
                 cur.keyOffNoiseGain = std::max(cur.keyOffNoiseGain, p.keyOffNoise.energy * 0.5f);
+        }
+
+        // Static key profiles supply the resolved unison tuning to every
+        // velocity Take. Use the consensus across all independent Takes for
+        // this note/microphone, rather than whichever qualifying Take happened
+        // to be encountered first. This makes the tuning stable against one
+        // transient, noisy, or poorly resolved velocity recording.
+        for (auto& [midi, mics] : bestPerNoteMic) {
+            const auto noteMeasurements = unisonDetuneSamples.find(midi);
+            if (noteMeasurements == unisonDetuneSamples.end())
+                continue;
+            for (auto& [slot, key] : mics) {
+                const auto micMeasurements = noteMeasurements->second.find(slot);
+                if (micMeasurements == noteMeasurements->second.end())
+                    continue;
+                std::array<float, 3> robustDetunes{};
+                if (UnisonDetuneEstimator::aggregateDetunings(
+                        micMeasurements->second, key.numStrings,
+                        robustDetunes))
+                    key.stringDetuneCents = robustDetunes;
+            }
         }
 
         float confSum = 0;
