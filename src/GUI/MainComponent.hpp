@@ -107,13 +107,15 @@ struct PresetEntry {
     std::string category;
     std::string path;
     bool favorite = false;
+    bool isBuiltin = false;
 };
 
 struct PresetBrowserState {
     std::vector<PresetEntry> presets;
     std::string searchQuery;
     std::string selectedCategory = "All";
-    int selectedIndex = -1;
+    int selectedIndex = 0;
+    std::string statusMessage = "No saved presets";
 };
 
 // ---------------------------------------------------------------------------
@@ -228,7 +230,15 @@ public:
 
     // ---- Preset Browser ----
     PresetBrowserState& presets() { return presets_; }
+    const PresetBrowserState& presets() const { return presets_; }
     void addPreset(const PresetEntry& e) { presets_.presets.push_back(e); }
+    void clearPresets() {
+        presets_.presets.clear();
+        presets_.selectedIndex = -1;
+    }
+    void setPresetStatus(const std::string& status) {
+        presets_.statusMessage = status;
+    }
 
     // ---- Callbacks ----
     using ParamChangedFn = std::function<void(const std::string&, float)>;
