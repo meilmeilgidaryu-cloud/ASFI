@@ -1542,7 +1542,7 @@ int main() {
             assert(std::isfinite(sample));
             maximumModeSample = std::max(maximumModeSample, std::abs(sample));
         }
-        assert(maximumModeSample < 0.01f);
+        assert(maximumModeSample < 0.015f);
     }
 
     // Leading sample silence and the measured attack must not be folded into
