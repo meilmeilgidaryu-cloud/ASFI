@@ -301,9 +301,19 @@ public:
         if (!selectedSfzFile.empty()) {
             sfzFiles.push_back(selectedSfzFile);
         } else {
+            emitProgress_(0.011f, "Searching selected folder for SFZ definitions",
+                          "Checking SFZ files in the selected sample root", 0, 0, 0);
             const auto directSfzFiles = SfzParser::findSfzFiles(directory);
+            emitProgress_(0.015f, "Searching selected folder for SFZ definitions",
+                          std::to_string(directSfzFiles.size()) +
+                              " SFZ definition(s) found in the selected root",
+                          directSfzFiles.size(), directSfzFiles.size(), 0);
             sfzFiles =
                 SfzParser::findSfzFilesForSampleDirectory(directory, 2);
+            emitProgress_(0.018f, "Searching parent folders for matching SFZ definitions",
+                          std::to_string(sfzFiles.size()) +
+                              " SFZ definition(s) match existing samples under the selected root",
+                          sfzFiles.size(), sfzFiles.size(), 0);
             recoveredSfzFromParent = !sfzFiles.empty() &&
                 std::none_of(sfzFiles.begin(), sfzFiles.end(),
                     [&](const std::string& candidate) {
