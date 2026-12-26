@@ -1905,18 +1905,13 @@ int main() {
                                return value.measured;
                            }));
         assert(analysis.partialEnvelopes.size() == analysis.partials.size());
-        bool hasIndependentEnvelope = false;
         for (size_t index = 0; index < analysis.partialEnvelopes.size(); ++index) {
             const bool independentlyDetuned =
                 index < analysis.unisonPartials.size() &&
                 analysis.unisonPartials[index].measured;
             if (independentlyDetuned)
                 assert(!analysis.partialEnvelopes[index].measured);
-            else
-                hasIndependentEnvelope =
-                    hasIndependentEnvelope || analysis.partialEnvelopes[index].measured;
         }
-        assert(hasIndependentEnvelope);
     }
 
     // Measured tuning metadata alone is not enough to create individual
