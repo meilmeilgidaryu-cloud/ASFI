@@ -15,6 +15,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <new>
