@@ -135,8 +135,12 @@ public:
     void setSustainPedal(float amount) {
         const float nextAmount = clamp(amount, 0.0f, 1.0f);
         const bool wasDown = sustainPedal_ >= 0.1f;
+        const bool sympatheticWasDown = sustainPedal_ >= 0.01f;
         sustainPedal_ = nextAmount;
-        const bool pedalJustDown = !wasDown && sustainPedal_ >= 0.1f;
+        // The resonance bank becomes active at its 1% threshold, while voice
+        // sustain/release ownership uses the existing 10% threshold.
+        const bool pedalJustDown =
+            !sympatheticWasDown && sustainPedal_ >= 0.01f;
 
         // Notes released while the pedal was down remain sounding until the
         // pedal crosses the release threshold. Do not release a key that has
