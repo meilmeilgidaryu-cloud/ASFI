@@ -408,7 +408,11 @@ bool saveInstrumentProfile(const InstrumentProfile& profile,
         }
     }
     const auto writeTakeSetUnison = [&](const KeyVelocityTakes& takeSet) {
-        for (const auto& take : takeSet.takes) {
+        const size_t count = std::min(
+            takeSet.takes.size(),
+            static_cast<size_t>(kMaximumVelocityTakesPerKey));
+        for (size_t index = 0; index < count; ++index) {
+            const auto& take = takeSet.takes[index];
             if (!writeUnisonPhasors(take.unisonPartials, take.partials.size()))
                 return false;
         }
