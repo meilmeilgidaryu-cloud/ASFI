@@ -4020,6 +4020,78 @@ int main() {
     assert(earlyRms > 1e-4);
     assert(lateRms < earlyRms * 0.03);
 
+    // Broadband HPSS residual is a measured attack transient. It must decay
+    // to silence instead of becoming a continuous synthetic noise floor.
+    KeyProfile transientResidualKey;
+    transientResidualKey.fundamentalHz = 440.0f;
+    transientResidualKey.partials.clear();
+    transientResidualKey.decay.numStages = 1;
+    transientResidualKey.decay.stages[0] = {0.0f, 0.0f};
+    transientResidualKey.residual.energy = 0.25f;
+    transientResidualKey.residual.attackMs = 1.0f;
+    transientResidualKey.residual.decayRate = 80.0f;
+    transientResidualKey.residual.bandEnergy = {
+        1.0f, 0.85f, 0.70f, 0.55f,
+        0.40f, 0.25f, 0.15f, 0.08f
+    };
+    auto residualVoiceStorage = std::make_unique<Voice>();
+    auto& residualVoice = *residualVoiceStorage;
+    residualVoice.prepare(48000.0f);
+    residualVoice.setStereoWidth(0.0f);
+    residualVoice.setResonanceScale(0.0f);
+    residualVoice.setMechanicalNoiseGain(0.0f);
+    NoteOnEvent residualNote;
+    residualNote.midiNote = 60;
+    residualNote.velocity = 1.0f;
+    residualVoice.noteOn(residualNote, transientResidualKey, {});
+
+    constexpr size_t kResidualTestFrames = 48000;
+    constexpr size_t kResidualBlockFrames = 256;
+    std::array<float, kResidualBlockFrames> residualLeft{};
+    std::array<float, kResidualBlockFrames> residualRight{};
+    double residualEarlyEnergy = 0.0;
+    double residualLateEnergy = 0.0;
+    for (size_t blockStart = 0; blockStart < kResidualTestFrames;
+         blockStart += kResidualBlockFrames) {
+        residualLeft.fill(0.0f);
+        residualRight.fill(0.0f);
+        const size_t blockSize = std::min(
+            kResidualBlockFrames, kResidualTestFrames - blockStart);
+        residualVoice.processBlock(
+            residualLeft.data(), residualRight.data(), blockSize);
+        for (size_t frame = 0; frame < blockSize; ++frame) {
+            const size_t absoluteFrame = blockStart + frame;
+            const double sample = residualLeft[frame];
+            if (absoluteFrame >= 512 && absoluteFrame < 2560)
+                residualEarlyEnergy += sample * sample;
+            if (absoluteFrame >= 24000 && absoluteFrame < 26048)
+                residualLateEnergy += sample * sample;
+        }
+    }
+    const double residualEarlyRms =
+        std::sqrt(residualEarlyEnergy / 2048.0);
+    const double residualLateRms =
+        std::sqrt(residualLateEnergy / 2048.0);
+    assert(residualEarlyRms > 1.0e-5);
+    assert(residualLateRms < residualEarlyRms * 1.0e-4);
+
+    // A profile with no measured percussive residual must not synthesize one.
+    KeyProfile silentResidualKey = transientResidualKey;
+    silentResidualKey.residual.energy = 0.0f;
+    auto silentResidualVoiceStorage = std::make_unique<Voice>();
+    auto& silentResidualVoice = *silentResidualVoiceStorage;
+    silentResidualVoice.prepare(48000.0f);
+    silentResidualVoice.setStereoWidth(0.0f);
+    silentResidualVoice.setResonanceScale(0.0f);
+    silentResidualVoice.setMechanicalNoiseGain(0.0f);
+    silentResidualVoice.noteOn(residualNote, silentResidualKey, {});
+    std::array<float, 1024> silentResidualLeft{}, silentResidualRight{};
+    silentResidualVoice.processBlock(
+        silentResidualLeft.data(), silentResidualRight.data(),
+        silentResidualLeft.size());
+    for (const float sample : silentResidualLeft)
+        assert(std::abs(sample) < 1.0e-12f);
+
     // Standalone performance controls must transform the per-note model.
     const KeyProfile baselineKey = p.getKey(60);
     manager.setAttackScale(2.0f);
