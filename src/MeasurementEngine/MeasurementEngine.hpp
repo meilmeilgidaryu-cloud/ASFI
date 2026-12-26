@@ -314,10 +314,31 @@ public:
                           " filename-derived sample records found",
                       named.size(), named.size(), 0);
         report("Filename scan → " + std::to_string(named.size()));
-        if (allSamples.empty())
+        if (allSamples.empty()) {
             allSamples = named;
-        else
-            KontaktMapper::mergeFilenameMetadata(allSamples, named);
+        } else {
+            const size_t mergeTotal = allSamples.size() + named.size();
+            auto mergeLastReport = std::chrono::steady_clock::now();
+            emitProgress_(0.08f, "Merging filename metadata into SFZ regions",
+                          "Matching sample paths and enriching velocity, RR, articulation and microphone hints",
+                          0, mergeTotal, 0);
+            KontaktMapper::mergeFilenameMetadata(
+                allSamples, named,
+                [this, &mergeLastReport](size_t completed, size_t total,
+                                         const std::string& path) {
+                    if (!progressDue_(mergeLastReport, completed, total))
+                        return;
+                    emitProgress_(stageProgress_(0.08f, 0.005f,
+                                                 completed, total),
+                                  "Merging SFZ / filename metadata",
+                                  sampleFileName_(path),
+                                  completed, total, 0);
+                });
+            emitProgress_(0.085f, "SFZ and filename metadata merged",
+                          std::to_string(allSamples.size()) +
+                              " mapped sample regions ready for analysis",
+                          mergeTotal, mergeTotal, 0);
+        }
         if (allSamples.empty()) {
             report("No usable WAV or SFZ regions found");
             throw std::runtime_error(
