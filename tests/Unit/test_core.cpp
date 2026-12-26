@@ -1982,7 +1982,7 @@ int main() {
     assert(hardRenderRms > softRenderRms * 1.25);
     assert(hardRenderRms < softRenderRms * 12.0);
 
-    // The measured attackTime is the interval from acoustic onset to 90% peak.
+    // The measured attackTime is the 10%-to-90% amplitude rise interval.
     // currentEnergy() exposes the active envelope level (velocity is 1 here).
     KeyProfile calibratedAttackKey = softVelocityKey;
     calibratedAttackKey.onsetDelayMs = 0.0f;
@@ -1999,7 +1999,25 @@ int main() {
     calibratedAttackVoice.processBlock(
         calibratedAttackL.data(), calibratedAttackR.data(),
         calibratedAttackL.size());
-    assert(std::abs(calibratedAttackVoice.currentEnergy() - 0.9f) < 0.015f);
+    assert(std::abs(calibratedAttackVoice.currentEnergy() - 0.9f) < 0.001f);
+
+    // A procedural/default key has no measured 10% acoustic onset threshold.
+    // Keep its legacy smooth 0%-start envelope instead of introducing a 10%
+    // amplitude step at MIDI Note On.
+    KeyProfile proceduralAttackKey;
+    proceduralAttackKey.fundamentalHz = midiNoteToHz(60);
+    proceduralAttackKey.attackTime = 0.025f;
+    proceduralAttackKey.hasMeasuredVelocityTake = false;
+    Voice proceduralAttackVoice;
+    proceduralAttackVoice.prepare(48000.0f);
+    proceduralAttackVoice.noteOn(calibratedAttackNote, proceduralAttackKey, {});
+    assert(proceduralAttackVoice.currentEnergy() == 0.0f);
+    std::array<float, 1200> proceduralAttackL{}, proceduralAttackR{};
+    proceduralAttackVoice.processBlock(
+        proceduralAttackL.data(), proceduralAttackR.data(),
+        proceduralAttackL.size());
+    assert(proceduralAttackVoice.currentEnergy() > 0.85f);
+    assert(proceduralAttackVoice.currentEnergy() < 0.95f);
 
     // The selected Take's onset delay is applied before any sample, envelope,
     // resonator or key-on noise clock advances. Once the delay expires, its
@@ -2033,13 +2051,23 @@ int main() {
         assert(delayedSilenceR[frame] == 0.0f);
     }
 
-    std::array<float, 96> delayedSignalL{}, delayedSignalR{};
-    std::array<float, 96> immediateSignalL{}, immediateSignalR{};
+    assert(delayedOnsetVoice.currentEnergy() == 0.0f);
+    float delayedFirstL = 0.0f, delayedFirstR = 0.0f;
+    float immediateFirstL = 0.0f, immediateFirstR = 0.0f;
+    delayedOnsetVoice.processBlock(&delayedFirstL, &delayedFirstR, 1);
+    immediateOnsetVoice.processBlock(&immediateFirstL, &immediateFirstR, 1);
+    assert(std::abs(delayedOnsetVoice.currentEnergy() - 0.1f) < 0.005f);
+    assert(std::abs(delayedFirstL - immediateFirstL) < 1e-7f);
+    assert(std::abs(delayedFirstR - immediateFirstR) < 1e-7f);
+
+    std::array<float, 95> delayedSignalL{}, delayedSignalR{};
+    std::array<float, 95> immediateSignalL{}, immediateSignalR{};
     delayedOnsetVoice.processBlock(
         delayedSignalL.data(), delayedSignalR.data(), delayedSignalL.size());
     immediateOnsetVoice.processBlock(
-        immediateSignalL.data(), immediateSignalR.data(), immediateSignalL.size());
-    bool delayedSignalAudible = false;
+        immediateSignalL.data(), immediateSignalR.data(), immediateSignalR.size());
+    bool delayedSignalAudible = std::abs(delayedFirstL) > 1e-8f ||
+                                std::abs(delayedFirstR) > 1e-8f;
     for (size_t frame = 0; frame < delayedSignalL.size(); ++frame) {
         assert(std::abs(delayedSignalL[frame] - immediateSignalL[frame]) < 1e-7f);
         assert(std::abs(delayedSignalR[frame] - immediateSignalR[frame]) < 1e-7f);
