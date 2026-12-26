@@ -121,6 +121,7 @@ public:
     using NoteOffFn = std::function<void(int note)>;
     using SustainFn = std::function<void(float amount)>;
     using MeasureFn = std::function<void(const std::string& path)>;
+    using FolderPathFn = std::function<void(const std::string& path)>;
     using CancelMeasureFn = std::function<void()>;
     using DeviceFn = std::function<void(const std::string& deviceId)>;
     using PresetActionFn = std::function<void(int presetIndex)>;
@@ -129,6 +130,9 @@ public:
     void setNoteOffCallback(NoteOffFn cb) { noteOffCb_ = std::move(cb); }
     void setSustainCallback(SustainFn cb) { sustainCb_ = std::move(cb); }
     void setMeasureCallback(MeasureFn cb) { measureCb_ = std::move(cb); }
+    void setResultDirectoryCallback(FolderPathFn cb) {
+        resultDirectoryCb_ = std::move(cb);
+    }
     void setCancelMeasureCallback(CancelMeasureFn cb) {
         cancelMeasureCb_ = std::move(cb);
     }
@@ -161,6 +165,7 @@ private:
     struct FolderDialogResult {
         std::string path;
         std::string error;
+        bool isResultDirectory = false;
     };
     struct Hit {
         RECT rect{};
@@ -327,12 +332,25 @@ private:
                     reinterpret_cast<FolderDialogResult*>(lParam));
                 if (result && self->component_) {
                     if (!result->path.empty()) {
-                        self->component_->measurement().libraryPath =
-                            std::move(result->path);
-                        self->component_->measurement().statusMessage =
-                            "Sample library folder selected.";
-                        self->component_->statusText =
-                            "Library folder selected.";
+                        if (result->isResultDirectory) {
+                            self->component_->measurement().resultDirectory =
+                                result->path;
+                            self->component_->measurement().statusMessage =
+                                "Measurement output folder selected.";
+                            self->component_->measurement().addLog(
+                                "Measurement output directory: " + result->path);
+                            if (self->resultDirectoryCb_)
+                                self->resultDirectoryCb_(result->path);
+                            self->component_->statusText =
+                                "Measurement output folder selected.";
+                        } else {
+                            self->component_->measurement().libraryPath =
+                                std::move(result->path);
+                            self->component_->measurement().statusMessage =
+                                "Sample library folder selected.";
+                            self->component_->statusText =
+                                "Library folder selected.";
+                        }
                     } else if (!result->error.empty()) {
                         self->component_->measurement().statusMessage =
                             result->error;
@@ -796,38 +814,69 @@ private:
         drawCard(dc, libraryCard);
         drawCard(dc, progressCard);
 
+        const auto& measurement = component_->measurement();
+        const int contentLeft = libraryCard.left + 18;
+        const int contentRight = libraryCard.right - 18;
+        const int contentWidth = contentRight - contentLeft;
+        const int columnGap = 12;
+        const int columnWidth = (contentWidth - columnGap) / 2;
+        const int outputLeft = contentLeft + columnWidth + columnGap;
+
         drawText(dc, L"SAMPLE LIBRARY",
-                 rect(libraryCard.left + 18, libraryCard.top + 14,
-                      libraryCard.right - 16, libraryCard.top + 42),
+                 rect(contentLeft, libraryCard.top + 14,
+                      contentLeft + columnWidth, libraryCard.top + 42),
                  10, kAccent, true);
-        drawText(dc, L"Choose the folder that contains your WAV / AIFF / FLAC samples.",
-                 rect(libraryCard.left + 18, libraryCard.top + 43,
-                      libraryCard.right - 18, libraryCard.top + 67),
-                 10, kMuted);
-        RECT pathBox = rect(libraryCard.left + 18, libraryCard.top + 88,
-                            libraryCard.right - 18, libraryCard.top + 140);
-        roundedFill(dc, pathBox, RGB(15, 22, 35), 8, kBorder);
-        const std::string path = component_->measurement().libraryPath.empty()
-            ? "No folder selected" : component_->measurement().libraryPath;
-        drawText(dc, toWide(path),
-                 rect(pathBox.left + 14, pathBox.top + 2,
-                      pathBox.right - 14, pathBox.bottom - 2),
-                 11, component_->measurement().libraryPath.empty()
-                         ? kMuted : kText);
+        drawText(dc, L"MEASUREMENT OUTPUT",
+                 rect(outputLeft, libraryCard.top + 14,
+                      contentRight, libraryCard.top + 42),
+                 10, kAccentBlue, true);
+        drawText(dc, L"Source samples to analyze",
+                 rect(contentLeft, libraryCard.top + 43,
+                      contentLeft + columnWidth, libraryCard.top + 65),
+                 9, kMuted);
+        drawText(dc, L"Profile (.sfsp) + report (.txt)",
+                 rect(outputLeft, libraryCard.top + 43,
+                      contentRight, libraryCard.top + 65),
+                 9, kMuted);
 
-        folderButton_ = rect(libraryCard.left + 18, pathBox.bottom + 18,
-                             libraryCard.left + 190, pathBox.bottom + 58);
-        drawButton(dc, folderButton_, L"CHOOSE FOLDER", kText);
+        const RECT sourcePathBox = rect(
+            contentLeft, libraryCard.top + 70,
+            contentLeft + columnWidth, libraryCard.top + 124);
+        const RECT resultPathBox = rect(
+            outputLeft, libraryCard.top + 70,
+            contentRight, libraryCard.top + 124);
+        roundedFill(dc, sourcePathBox, RGB(15, 22, 35), 8, kBorder);
+        roundedFill(dc, resultPathBox, RGB(15, 22, 35), 8, kBorder);
+        const std::string sourcePath = measurement.libraryPath.empty()
+            ? "No source folder selected" : measurement.libraryPath;
+        const std::string resultPath = measurement.resultDirectory.empty()
+            ? "Default preset folder" : measurement.resultDirectory;
+        drawText(dc, toWide(sourcePath),
+                 rect(sourcePathBox.left + 12, sourcePathBox.top + 2,
+                      sourcePathBox.right - 12, sourcePathBox.bottom - 2),
+                 10, measurement.libraryPath.empty() ? kMuted : kText);
+        drawText(dc, toWide(resultPath),
+                 rect(resultPathBox.left + 12, resultPathBox.top + 2,
+                      resultPathBox.right - 12, resultPathBox.bottom - 2),
+                 10, measurement.resultDirectory.empty() ? kMuted : kText);
 
-        const bool active = isMeasureActive(component_->measurement().phase);
-        measureButton_ = rect(folderButton_.right + 12, folderButton_.top,
-                              folderButton_.right + 190, folderButton_.bottom);
+        folderButton_ = rect(contentLeft, libraryCard.top + 136,
+                             contentLeft + columnWidth, libraryCard.top + 176);
+        resultFolderButton_ = rect(outputLeft, libraryCard.top + 136,
+                                   contentRight, libraryCard.top + 176);
+        drawButton(dc, folderButton_, L"CHOOSE SOURCE FOLDER",
+                   isMeasureActive(measurement.phase) ? kMuted : kText);
+        drawButton(dc, resultFolderButton_, L"CHOOSE SAVE LOCATION",
+                   isMeasureActive(measurement.phase) ? kMuted : kAccentBlue);
+
+        const bool active = isMeasureActive(measurement.phase);
+        measureButton_ = rect(contentLeft, libraryCard.top + 188,
+                              contentRight, libraryCard.top + 232);
         drawButton(dc, measureButton_,
                    active ? L"CANCEL ANALYSIS" : L"START ANALYSIS",
                    active ? kWarning : kAccent);
 
-        const auto& measurement = component_->measurement();
-        const int infoTop = folderButton_.bottom + 36;
+        const int infoTop = measureButton_.bottom + 16;
         drawText(dc, L"ANALYSIS LOG",
                  rect(libraryCard.left + 18, infoTop,
                       libraryCard.right - 190, infoTop + 24),
@@ -1818,7 +1867,13 @@ private:
 
         if (activeTab_ == Tab::Measure) {
             if (contains(folderButton_, x, y)) {
-                chooseLibraryFolder_();
+                if (!isMeasureActive(component_->measurement().phase))
+                    chooseLibraryFolder_();
+                return;
+            }
+            if (contains(resultFolderButton_, x, y)) {
+                if (!isMeasureActive(component_->measurement().phase))
+                    chooseResultDirectory_();
                 return;
             }
             if (contains(measureButton_, x, y)) {
@@ -1985,6 +2040,14 @@ private:
     }
 
     void chooseLibraryFolder_() {
+        chooseMeasurementFolder_(false);
+    }
+
+    void chooseResultDirectory_() {
+        chooseMeasurementFolder_(true);
+    }
+
+    void chooseMeasurementFolder_(bool isResultDirectory) {
         if (!hwnd_ || !component_)
             return;
 
@@ -1994,16 +2057,22 @@ private:
                 expected, true, std::memory_order_acq_rel))
             return;
 
-        component_->measurement().statusMessage =
-            "Opening the Windows folder picker...";
-        component_->statusText = "Choose a sample library folder...";
+        component_->measurement().statusMessage = isResultDirectory
+            ? "Opening the measurement output folder picker..."
+            : "Opening the sample library folder picker...";
+        component_->statusText = isResultDirectory
+            ? "Choose where measurement files are saved..."
+            : "Choose a sample library folder...";
         requestRedraw();
 
         const HWND owner = hwnd_;
-        const std::string initialPath = component_->measurement().libraryPath;
+        const std::string initialPath = isResultDirectory
+            ? component_->measurement().resultDirectory
+            : component_->measurement().libraryPath;
         try {
-            std::thread([owner, active, initialPath]() {
+            std::thread([owner, active, initialPath, isResultDirectory]() {
                 auto result = std::make_unique<FolderDialogResult>();
+                result->isResultDirectory = isResultDirectory;
                 const HRESULT comResult =
                     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
                 const bool comReady = SUCCEEDED(comResult);
@@ -2025,8 +2094,9 @@ private:
                                 FOS_NOCHANGEDIR);
                         }
                         if (SUCCEEDED(hr)) {
-                            dialog->SetTitle(
-                                L"Choose a piano sample library folder");
+                            dialog->SetTitle(isResultDirectory
+                                ? L"Choose where ASFI saves measurement results"
+                                : L"Choose a piano sample library folder");
                             dialog->SetOkButtonLabel(L"Select Folder");
 
                             if (!initialPath.empty()) {
@@ -2103,6 +2173,7 @@ private:
     RECT octaveDownButton_{};
     RECT octaveUpButton_{};
     RECT folderButton_{};
+    RECT resultFolderButton_{};
     RECT measureButton_{};
     RECT logCopyButton_{};
     RECT logViewport_{};
@@ -2139,6 +2210,7 @@ private:
     NoteOffFn noteOffCb_;
     SustainFn sustainCb_;
     MeasureFn measureCb_;
+    FolderPathFn resultDirectoryCb_;
     CancelMeasureFn cancelMeasureCb_;
     DeviceFn audioDeviceCb_;
     DeviceFn audioDriverCb_;
