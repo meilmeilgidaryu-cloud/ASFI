@@ -534,7 +534,6 @@ private:
         double maximumRms = 0.0;
         size_t anchorCount = 0;
         int firstAnchor = -1;
-        int lastAnchor = -1;
 
         for (const auto& take : takeSet.takes) {
             if (!std::isfinite(take.rmsLevel) || take.rmsLevel <= 1.0e-8f)
@@ -560,8 +559,7 @@ private:
                 ++anchorCount;
                 if (firstAnchor < 0)
                     firstAnchor = center;
-                lastAnchor = center;
-            }
+                }
             logRmsSums[index] += std::log(
                 static_cast<double>(take.rmsLevel));
             ++rmsCounts[index];
@@ -599,7 +597,6 @@ private:
 
         int lowerAnchor = -1;
         int upperAnchor = -1;
-        int previousAnchor = -1;
         int firstTwo[2] = {-1, -1};
         int lastTwo[2] = {-1, -1};
         for (int center = 1; center <= 127; ++center) {
