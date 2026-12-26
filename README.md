@@ -48,24 +48,36 @@ with their binaries when installing or moving the instrument.
 ## Standalone Interface
 
 The Windows standalone opens in a compact performance workspace (1120 x 780
-client area on a typical desktop) with four tabs: **Play**, **Sound**,
-**Measurement**, and **Settings**. The Play page includes a three-octave
-on-screen piano (C3-B5); click or drag across its keys to play, use the octave
-buttons or mouse wheel to shift the displayed range, and click Sustain to latch
-the pedal.
+client area on a typical desktop) with five tabs: **Play**, **Sound**,
+**Measurement**, **Settings**, and **Presets**. The Play page includes a
+three-octave on-screen piano (C3-B5); click or drag across its keys to play,
+use the octave buttons or mouse wheel to shift the displayed range, and click
+Sustain to latch the pedal.
 
 The computer keyboard can also play chromatic notes: the lower row
 `Z S X D C V G B H N J M` maps one octave, and
 `Q 2 W 3 E R 5 T 6 Y 7 U` maps the next. Hold Space for sustain.
-F1-F4 switch between the four pages. The Sound page organizes the full
+F1-F5 switch between the five pages. The Sound page organizes the full
 parameter set into envelope, resonance/space, and microphone sections. The
-Measurement page provides folder selection, progress, and recent analysis log.
-The Settings page lets you select a Windows WASAPI output endpoint, a WinMM
-MIDI input, and a polyphony limit of 64, 128, 256, or 384 voices (or use the
-custom polyphony slider). The Windows folder picker runs in its own STA thread
-so it does not block the audio/UI thread, which is already initialized for
-WASAPI COM services. The standalone is built as a Windows GUI-subsystem
-application and does not open a console window.
+Measurement page provides folder selection, detailed progress, and a complete
+scrollable/copyable analysis log. The Settings page lets you select a Windows
+WASAPI output endpoint, a WinMM MIDI input, and a polyphony limit of 64, 128,
+256, or 384 voices (or use the custom polyphony slider).
+
+The Presets page lists the built-in default and saved measured instruments.
+Select a tone and use **LOAD SELECTED PRESET** to activate it. Any saved
+measured preset, including the **VCSL Kawai Grand** factory tone, can be
+deleted from the list or with the Delete key after confirmation; the built-in
+Default Acoustic Piano is protected. Presets live in
+`%LOCALAPPDATA%\\ASFI\\Presets`. Deleting a saved file does not stop an
+instrument that is already loaded into memory; load another preset to change
+the active tone. See `docs/FACTORY_PRESETS.md` for factory import and VCSL
+provenance details.
+
+The Windows folder picker runs in its own STA thread so it does not block the
+audio/UI thread, which is already initialized for WASAPI COM services. The
+standalone is built as a Windows GUI-subsystem application and does not open
+a console window.
 
 ## VST3 Interface
 
@@ -99,7 +111,7 @@ extensions case-insensitively. FLAC decoding uses the pinned single-header
 dr_flac implementation under its included Unlicense/MIT-0 terms.
 
 The SFZ measurement mapper accepts multiple opcodes and section tags on one line,
-quoted sample paths containing spaces, and inherited `<control>`, `<global>`, and `<group>`
+quoted and unquoted sample paths containing spaces (including VCSL Kawai paths), and inherited `<control>`, `<global>`, and `<group>`
 settings for sample paths, velocity layers, group IDs, and articulation. It also
 uses the center of a lokey/hikey range when no explicit key center is provided.
 This is a measurement-oriented SFZ subset, not a complete SFZ virtual machine:

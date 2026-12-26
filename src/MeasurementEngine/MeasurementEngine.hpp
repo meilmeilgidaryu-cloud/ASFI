@@ -10,6 +10,7 @@
 #include "Core/ThreadPool.hpp"
 #include <string>
 #include <vector>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <utility>
@@ -259,8 +260,10 @@ public:
         return "Unknown";
     }
 
-    InstrumentProfile measureLibrary(const std::string& directory,
-                                     const std::string& profileName = "Measured Multi-Mic") {
+    InstrumentProfile measureLibrary(
+        const std::string& directory,
+        const std::string& profileName = "Measured Multi-Mic",
+        const std::string& selectedSfzFile = "") {
         lastReport_.clear();
         auto profileStorage = std::make_unique<InstrumentProfile>();
         InstrumentProfile& p = *profileStorage;
@@ -278,9 +281,22 @@ public:
                       "Initializing sample-library scan", 0, 0, 0);
 
         std::vector<KontaktSampleRef> allSamples;
+        if (!selectedSfzFile.empty() &&
+            !std::filesystem::is_regular_file(
+                std::filesystem::u8path(selectedSfzFile))) {
+            throw std::runtime_error(
+                "The selected SFZ instrument definition does not exist: " +
+                selectedSfzFile);
+        }
         emitProgress_(0.01f, "Discovering SFZ mappings",
                       "Searching for SFZ definition files", 0, 0, 0);
-        auto sfzFiles = SfzParser::findSfzFiles(directory);
+        // When the caller selects one SFZ instrument inside a larger
+        // collection (for example VCSL's Kawai grand), measure only that
+        // mapping. Filename metadata is scanned under 'directory', which is
+        // expected to be the selected instrument's own sample folder.
+        auto sfzFiles = selectedSfzFile.empty()
+            ? SfzParser::findSfzFiles(directory)
+            : std::vector<std::string>{selectedSfzFile};
         emitProgress_(0.02f, "Parsing SFZ mappings",
                       std::to_string(sfzFiles.size()) + " SFZ files found",
                       0, sfzFiles.size(), 0);
@@ -305,6 +321,11 @@ public:
         }
         if (cancellationRequested())
             throw std::runtime_error("Measurement cancelled");
+        if (!selectedSfzFile.empty() && allSamples.empty()) {
+            throw std::runtime_error(
+                "The selected SFZ file contains no usable sample regions: " +
+                selectedSfzFile);
+        }
         emitProgress_(0.06f, "Scanning sample filenames",
                       "Discovering WAV / AIFF / FLAC files and reading note, velocity, RR and mic hints",
                       0, 0, 0);
@@ -873,6 +894,57 @@ public:
             report("Measurement cancelled by user");
             throw std::runtime_error("Measurement cancelled");
         }
+
+        std::array<size_t, 7> analysisOutcomes{};
+        std::map<int, size_t> failedNotes;
+        size_t firstFailureDetails = 0;
+        for (const auto& result : results) {
+            const size_t failureIndex =
+                static_cast<size_t>(result.failure);
+            if (failureIndex < analysisOutcomes.size())
+                ++analysisOutcomes[failureIndex];
+            if (!result.ok) {
+                ++failedNotes[result.midiNote];
+                if (firstFailureDetails < 8) {
+                    report("Rejected sample " + midiNoteName_(result.midiNote) +
+                           " | " + sampleFileName_(result.sourcePath) +
+                           " | reason=" + result.failureDetail +
+                           " | decoded-samples=" +
+                           std::to_string(result.decodedSamples) +
+                           " | partials=" + std::to_string(result.partialCount) +
+                           " | confidence=" +
+                           std::to_string(result.analysisConfidence));
+                    ++firstFailureDetails;
+                }
+            }
+        }
+        const size_t successfulAnalyses =
+            analysisOutcomes[static_cast<size_t>(ParallelAnalysisFailure::None)];
+        report("Parallel analysis outcomes: success=" +
+               std::to_string(successfulAnalyses) +
+               " cancelled=" +
+               std::to_string(analysisOutcomes[static_cast<size_t>(ParallelAnalysisFailure::Cancelled)]) +
+               " decode-failed=" +
+               std::to_string(analysisOutcomes[static_cast<size_t>(ParallelAnalysisFailure::DecodeFailed)]) +
+               " too-short=" +
+               std::to_string(analysisOutcomes[static_cast<size_t>(ParallelAnalysisFailure::TooShort)]) +
+               " no-partials=" +
+               std::to_string(analysisOutcomes[static_cast<size_t>(ParallelAnalysisFailure::NoPartials)]) +
+               " low-confidence=" +
+               std::to_string(analysisOutcomes[static_cast<size_t>(ParallelAnalysisFailure::LowConfidence)]) +
+               " exceptions=" +
+               std::to_string(analysisOutcomes[static_cast<size_t>(ParallelAnalysisFailure::Exception)]));
+        std::string failedNoteSummary = "Rejected note counts:";
+        for (const auto& [note, count] : failedNotes)
+            failedNoteSummary += " " + midiNoteName_(note) + "=" +
+                                 std::to_string(count);
+        report(failedNoteSummary);
+
+        emitProgress_(0.90f, "Reviewing sample analysis",
+                      "Successful Takes " + std::to_string(successfulAnalyses) +
+                          " / " + std::to_string(results.size()) +
+                          "; see diagnostic summary for rejected samples",
+                      successfulAnalyses, results.size(), 0);
 
         // Aggregate: best score per (midi, mic), then blend mics into primary keys
         // map key: midi * 10 + micSlot

@@ -33,6 +33,25 @@
 int main() {
     using namespace sfs;
 
+    // Preset browser always protects the built-in default while allowing
+    // any saved measured preset (including factory-derived tones) to be removed.
+    MainComponent presetBrowser;
+    assert(presetBrowser.presets().selectedIndex == 0);
+    const PresetEntry factoryPreset{
+        "Default Acoustic Piano", "Factory", "", false, true};
+    const PresetEntry measuredPreset{
+        "VCSL Kawai Grand", "Measured instrument", "Kawai.sfsp", false, false};
+    assert(!isPresetDeletable(factoryPreset));
+    assert(isPresetDeletable(measuredPreset));
+    presetBrowser.addPreset(factoryPreset);
+    presetBrowser.addPreset(measuredPreset);
+    presetBrowser.presets().selectedIndex = 1;
+    assert(presetBrowser.presets().presets.size() == 2);
+    assert(presetBrowser.presets().presets[1].name == "VCSL Kawai Grand");
+    presetBrowser.clearPresets();
+    assert(presetBrowser.presets().presets.empty());
+    assert(presetBrowser.presets().selectedIndex == -1);
+
     // The measurement log must preserve entries beyond the former 200-line
     // cap so the scrollable GUI can expose the complete history.
     MeasurementStudioState measurementLog;
@@ -517,7 +536,7 @@ int main() {
 
     // Real-world SFZ libraries commonly put several opcodes and even several
     // section tags on one line. Control/global/group opcodes are inherited by
-    // regions, quoted sample paths may contain spaces, and note ranges map to
+    // regions, quoted and unquoted sample paths may contain spaces, and note ranges map to
     // their midpoint when no explicit pitch center is supplied.
     reportTestStage("starting: multi-region SFZ fixtures");
     const auto layeredSfzPath = sfzDir / "layered-piano.sfz";
@@ -540,12 +559,21 @@ int main() {
                "trigger=attack\n"
                "<region> sample=\"Grand Piano/Mic Distance G4.wav\" key=67 "
                "mic_type=DPA mic_position=Room mic_distance_m=1.25 "
-               "mic_delay=1.25\n";
+               "mic_delay=1.25\n"
+               // VCSL Kawai SFZ uses an unquoted path containing spaces.
+               "<region> sample=Grand Piano, Kawai/Sustains/Kawai C4.wav "
+               "key=60 lovel=55 hivel=83 seq_position=1\n";
     }
     const auto layeredRegions =
         SfzParser::parse(layeredSfzPath.string(), sfzDir.string());
     reportTestStage("completed: multi-region SFZ parse");
-    assert(layeredRegions.size() == 6);
+    assert(layeredRegions.size() == 7);
+    assert(layeredRegions[6].rawName ==
+           "Grand Piano, Kawai/Sustains/Kawai C4.wav");
+    assert(layeredRegions[6].midiNote == 60);
+    assert(layeredRegions[6].midiVelocityMin == 55);
+    assert(layeredRegions[6].midiVelocityMax == 83);
+    assert(layeredRegions[6].roundRobin == 1);
     assert(layeredRegions[0].midiNote == 60);
     assert(layeredRegions[0].groupId == 17);
     assert(layeredRegions[0].roundRobin == 2);
@@ -801,6 +829,18 @@ int main() {
     assert(resonancePeak != resonanceAnalysis.bodyModes.end());
     assert(std::abs(resonancePeak->frequency - 1500.0f) < 120.0f);
 
+    // The same harmonic content at a quiet recorded layer level must remain
+    // measurable. Piano sample banks contain much quieter velocity layers and
+    // long decays than the synthetic full-scale analysis fixture.
+    std::vector<float> quietResonantNote(resonantNote.size());
+    std::transform(resonantNote.begin(), resonantNote.end(),
+                   quietResonantNote.begin(),
+                   [](float sample) { return sample * 0.0125f; });
+    const auto quietResonanceAnalysis = AnalysisPipeline::analyze(
+        quietResonantNote.data(), quietResonantNote.size(), 48000.0f, 440.0f);
+    assert(!quietResonanceAnalysis.partials.empty());
+    assert(quietResonanceAnalysis.confidence > 0.05f);
+
     // Microphone annotation parsing does not infer a distance from a generic
     // "close" label, but records explicitly named type, angle, distance and delay.
     KontaktSampleRef micMetadata;
@@ -901,7 +941,12 @@ int main() {
     // Version-3 profile serialization round-trips Take variations, event
     // source provenance/tonal features, and the append-only mic/velocity data.
     const auto serializedProfilePath =
-        std::filesystem::temp_directory_path() / "ASFI-profile-v3-test.sfsprof";
+        std::filesystem::temp_directory_path() /
+        std::filesystem::u8path(u8"ASFI-계측-프리셋-v3-test.sfsprof");
+    const auto serializedProfilePath8 = serializedProfilePath.u8string();
+    const std::string serializedProfilePathUtf8(
+        reinterpret_cast<const char*>(serializedProfilePath8.data()),
+        serializedProfilePath8.size());
     auto serializationSource = createDefaultPianoProfileStorage();
     serializationSource->keyVelocityTakes[39] = velocityKey;
     serializationSource->micKeyVelocityTakes[
@@ -963,9 +1008,9 @@ int main() {
     unpitchedEvent.hasAudioFeatures = true;
     serializationSource->sampleEventTakes.push_back(unpitchedEvent);
 
-    assert(saveInstrumentProfile(*serializationSource, serializedProfilePath.string()));
+    assert(saveInstrumentProfile(*serializationSource, serializedProfilePathUtf8));
     auto serializationLoaded = std::make_unique<InstrumentProfile>();
-    assert(loadInstrumentProfile(*serializationLoaded, serializedProfilePath.string()));
+    assert(loadInstrumentProfile(*serializationLoaded, serializedProfilePathUtf8));
     assert(serializationLoaded->keyVelocityTakes[39].takes.size() == 2);
     assert(serializationLoaded->keyVelocityTakes[39].takesForVelocity(1).front() == 0);
     assert(serializationLoaded->keyVelocityTakes[39].takesForVelocity(127).front() == 1);

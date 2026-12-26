@@ -48,6 +48,52 @@ jobs:
         & $validator.FullName $bundle.FullName
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+    - name: Measure VCSL Kawai Grand factory preset
+      if: matrix.config == 'Release'
+      shell: pwsh
+      run: |
+        $vcslRoot = Join-Path $env:RUNNER_TEMP "VCSL"
+        git clone --depth 1 --filter=blob:none --sparse --branch sfz https://github.com/sgossner/VCSL.git $vcslRoot
+        if ($LASTEXITCODE -ne 0) { throw "Could not clone the VCSL source repository" }
+        git -C $vcslRoot checkout dfcf4a4918771eee884b96ad4493de82ef84daf6
+        if ($LASTEXITCODE -ne 0) { throw "Could not pin VCSL to the validated source revision" }
+        git -C $vcslRoot sparse-checkout set --no-cone "/Chordophones/Zithers/Grand Piano, Kawai.sfz" "/Chordophones/Zithers/Grand Piano, Kawai/"
+        if ($LASTEXITCODE -ne 0) { throw "Could not select the Kawai Grand SFZ and its samples" }
+
+        $sfz = Join-Path $vcslRoot "Chordophones/Zithers/Grand Piano, Kawai.sfz"
+        $sampleDirectory = Join-Path $vcslRoot "Chordophones/Zithers/Grand Piano, Kawai"
+        if (-not (Test-Path -LiteralPath $sfz -PathType Leaf)) {
+          throw "The pinned VCSL Kawai Grand SFZ mapping is missing"
+        }
+        if (-not (Test-Path -LiteralPath $sampleDirectory -PathType Container)) {
+          throw "The VCSL Kawai Grand sample folder is missing"
+        }
+        $sampleCount = @(Get-ChildItem -LiteralPath $sampleDirectory -File -Recurse -Filter "*.wav").Count
+        Write-Host "VCSL Kawai Grand WAV files: $sampleCount"
+        if ($sampleCount -lt 200) {
+          throw "VCSL Kawai Grand sample checkout is incomplete ($sampleCount WAV files)"
+        }
+
+        $profileBuilder = Get-ChildItem -Path build -File -Filter "ASFI_ProfileBuilder.exe" -Recurse | Select-Object -First 1
+        if (-not $profileBuilder) {
+          throw "ASFI_ProfileBuilder.exe was not built"
+        }
+        $factoryDirectory = Join-Path $env:GITHUB_WORKSPACE "FactoryPresets"
+        New-Item -ItemType Directory -Force -Path $factoryDirectory | Out-Null
+        $presetPath = Join-Path $factoryDirectory "VCSL Kawai Grand.sfsp"
+        & $profileBuilder.FullName $sfz $sampleDirectory $presetPath
+        if ($LASTEXITCODE -ne 0) {
+          throw "VCSL Kawai Grand measurement failed with exit code $LASTEXITCODE"
+        }
+        if (-not (Test-Path -LiteralPath $presetPath -PathType Leaf)) {
+          throw "VCSL Kawai Grand preset was not generated"
+        }
+        $preset = Get-Item -LiteralPath $presetPath
+        Write-Host "Measured factory preset size: $($preset.Length) bytes"
+        if ($preset.Length -lt 32768) {
+          throw "Generated VCSL Kawai Grand preset is unexpectedly small"
+        }
+
     - name: Stage distributable package
       if: matrix.config == 'Release'
       shell: pwsh
@@ -71,6 +117,15 @@ jobs:
         Copy-Item -LiteralPath third_party/README.md -Destination (Join-Path $stage "third_party")
         Copy-Item -LiteralPath third_party/dr_flac.h -Destination (Join-Path $licenses "dr_flac.h")
         Copy-Item -LiteralPath third_party/STEINBERG-VST3-SDK-LICENSE.txt -Destination $licenses
+        Copy-Item -LiteralPath third_party/VCSL-KAWAI-NOTICE.txt -Destination $licenses
+        $factoryPreset = Join-Path $env:GITHUB_WORKSPACE "FactoryPresets/VCSL Kawai Grand.sfsp"
+        if (-not (Test-Path -LiteralPath $factoryPreset -PathType Leaf)) {
+          throw "VCSL Kawai Grand factory preset is missing from the release stage"
+        }
+        $factoryPresetDirectory = Join-Path $stage "FactoryPresets"
+        New-Item -ItemType Directory -Force -Path $factoryPresetDirectory | Out-Null
+        Copy-Item -LiteralPath $factoryPreset -Destination $factoryPresetDirectory
+
 
         # Bundle the matching MSVC 14.x runtime for systems without a separately
         # installed Visual C++ Redistributable. Copy the complete x64 CRT set so

@@ -36,12 +36,29 @@ struct ParallelNoteJob {
     std::string micName;
 };
 
+enum class ParallelAnalysisFailure : uint8_t {
+    None = 0,
+    Cancelled,
+    DecodeFailed,
+    TooShort,
+    NoPartials,
+    LowConfidence,
+    Exception
+};
+
 struct ParallelNoteResult {
     int midiNote = 60;
     MicSlot mic = MicSlot::Close;
     KeyProfile key;
     VelocityTakeProfile take;
     float score = 0.0f;
+    float analysisConfidence = 0.0f;
+    size_t decodedSamples = 0;
+    size_t partialCount = 0;
+    ParallelAnalysisFailure failure = ParallelAnalysisFailure::Cancelled;
+    std::string failureDetail;
+    std::string sourcePath;
+    bool analysisAttempted = false;
     bool ok = false;
 };
 
@@ -67,6 +84,7 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
                 ParallelNoteResult result;
                 result.midiNote = jobs[i].midiNote;
                 result.mic = jobs[i].mic;
+                result.sourcePath = jobs[i].path;
 
                 // Every job increments the completion counter, including jobs
                 // skipped due to cancellation or failed decoding. This keeps the
@@ -74,7 +92,15 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
                 try {
                     if (!cancel || !cancel->load(std::memory_order_acquire)) {
                         auto wav = WavLoader::load(jobs[i].path);
-                        if (wav.valid && wav.samples.size() >= 256) {
+                        result.decodedSamples = wav.samples.size();
+                        if (!wav.valid) {
+                            result.failure = ParallelAnalysisFailure::DecodeFailed;
+                            result.failureDetail = wav.error;
+                        } else if (wav.samples.size() < 1024) {
+                            result.failure = ParallelAnalysisFailure::TooShort;
+                            result.failureDetail = "Decoded audio is shorter than 1024 mono samples.";
+                        } else {
+                            result.analysisAttempted = true;
                             const float expectedF0 = midiNoteToHz(jobs[i].midiNote);
                             const float* left = wav.leftSamples.size() == wav.samples.size()
                                 ? wav.leftSamples.data() : nullptr;
@@ -147,19 +173,36 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
                             take.confidence = analysis.confidence;
                             take.measured = true;
 
+                            result.partialCount = result.key.partials.size();
+                            result.analysisConfidence = result.key.confidence;
                             result.score = result.key.confidence *
                                 (0.35f + 0.65f * jobs[i].velocityCenter);
-                            result.ok = !result.key.partials.empty() &&
-                                std::isfinite(result.key.confidence) &&
-                                result.key.confidence > 0.05f;
+                            if (result.partialCount == 0) {
+                                result.failure = ParallelAnalysisFailure::NoPartials;
+                                result.failureDetail = "Pitch analysis returned no partials.";
+                            } else if (!std::isfinite(result.key.confidence) ||
+                                       result.key.confidence <= 0.05f) {
+                                result.failure = ParallelAnalysisFailure::LowConfidence;
+                                result.failureDetail = "Pitch analysis confidence was at or below 0.05.";
+                            } else {
+                                result.failure = ParallelAnalysisFailure::None;
+                                result.ok = true;
+                            }
                         }
                     }
-                } catch (...) {
+                } catch (const std::exception& error) {
                     // Corrupt samples and per-file allocation failures should
                     // reject only this job, not terminate a worker or lose the
                     // completion signal for the entire analysis batch.
                     result.ok = false;
                     result.score = 0.0f;
+                    result.failure = ParallelAnalysisFailure::Exception;
+                    result.failureDetail = error.what();
+                } catch (...) {
+                    result.ok = false;
+                    result.score = 0.0f;
+                    result.failure = ParallelAnalysisFailure::Exception;
+                    result.failureDetail = "Unknown per-sample analysis exception.";
                 }
 
                 results[i] = std::move(result);

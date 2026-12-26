@@ -161,11 +161,20 @@ public:
         float inv = 1.0f / spectrogram.size();
         for (auto& m : avgMag) m *= inv;
 
+        // Use a relative threshold rather than an absolute amplitude
+        // gate. Quiet piano layers and long decaying samples can have low
+        // whole-file average magnitudes even when their harmonic peaks are
+        // clearly measurable relative to the same recording.
+        const float maximumMagnitude = avgMag.empty() ? 0.0f :
+            *std::max_element(avgMag.begin(), avgMag.end());
+        const float minimumPeakMagnitude =
+            std::max(1.0e-7f, maximumMagnitude * 0.015f);
+
         // Find local peaks
         for (size_t k = 2; k + 2 < avgMag.size(); ++k) {
             if (avgMag[k] > avgMag[k-1] && avgMag[k] > avgMag[k+1] &&
                 avgMag[k] > avgMag[k-2] && avgMag[k] > avgMag[k+2] &&
-                avgMag[k] > 0.001f) {
+                avgMag[k] > minimumPeakMagnitude) {
 
                 TrackedPartial p;
                 p.frequency = freqs[k];

@@ -4,6 +4,7 @@
 #include <random>
 #include <algorithm>
 #include <memory>
+#include <filesystem>
 
 namespace sfs {
 
@@ -15,7 +16,7 @@ static constexpr uint32_t kMaximumMicrophoneProfiles = 128;
 
 bool saveInstrumentProfile(const InstrumentProfile& profile,
                            const std::string& path) {
-    std::ofstream out(path, std::ios::binary);
+    std::ofstream out(std::filesystem::u8path(path), std::ios::binary);
     if (!out)
         return false;
 
@@ -347,7 +348,7 @@ bool saveInstrumentProfile(const InstrumentProfile& profile,
 
 bool loadInstrumentProfile(InstrumentProfile& profile,
                            const std::string& path) {
-    std::ifstream in(path, std::ios::binary);
+    std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
     if (!in)
         return false;
 

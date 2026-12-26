@@ -30,14 +30,20 @@ public:
         std::vector<RefinedPartial> refined;
         if (rawPeaks.empty() || expectedF0 < 20.0f) return refined;
 
-        // Sort by amplitude
+        // Sort by amplitude and reject only peaks that are negligible
+        // relative to this recording. A fixed 0.0005 threshold discarded
+        // legitimate quiet velocity layers after whole-file CQT averaging.
         auto peaks = rawPeaks;
         std::sort(peaks.begin(), peaks.end(),
                   [](const auto& a, const auto& b) { return a.second > b.second; });
+        const float maximumAmplitude = peaks.empty() ? 0.0f : peaks.front().second;
+        const float minimumAmplitude =
+            std::max(1.0e-8f, maximumAmplitude * 0.015f);
 
         for (const auto& [freq, amp] : peaks) {
             if (refined.size() >= static_cast<size_t>(maxPartials)) break;
-            if (amp < 0.0005f) continue;
+            if (!std::isfinite(freq) || !std::isfinite(amp) ||
+                amp < minimumAmplitude) continue;
 
             RefinedPartial rp;
             rp.frequency = freq;
