@@ -18,6 +18,7 @@
 #include "MeasurementEngine/SfzParser.hpp"
 #include "MeasurementEngine/VelocityPitchDiagnostics.hpp"
 #include "MeasurementEngine/UnisonPartialPhasorEstimator.hpp"
+#include "MeasurementEngine/UnisonPartialPhasorEstimator.hpp"
 #include "VoiceManager/VoiceManager.hpp"
 #include "SynthesisEngine/Voice.hpp"
 #include "MIDI/MidiHandler.hpp"
@@ -2183,7 +2184,21 @@ int main() {
     // MIDI velocities are exact integer buckets and each velocity can resolve
     // multiple round-robin takes while retaining each source sample separately.
     KeyVelocityTakes velocityKey;
+    const auto makeTestUnisonPhasor = [] {
+        UnisonPartialPhasors phasor;
+        phasor.frequencyRatios = {
+            centsToRatio(-2.4f), 1.0f, centsToRatio(2.4f)
+        };
+        phasor.amplitudeWeights = {0.40f, 0.35f, 0.25f};
+        phasor.phaseRadians = {0.2f, -0.8f, 1.1f};
+        phasor.confidence = 0.91f;
+        phasor.stringCount = 3;
+        phasor.measured = true;
+        return phasor;
+    };
     VelocityTakeProfile quietTake;
+    quietTake.partials.push_back({1.0f, 0.8f, 0.2f, 2.0f, 0.01f, 0.9f});
+    quietTake.unisonPartials.push_back(makeTestUnisonPhasor());
     quietTake.midiVelocityMin = 1;
     quietTake.midiVelocityMax = 48;
     quietTake.midiVelocity = 24;
@@ -2286,11 +2301,12 @@ int main() {
     assert(filenameHintOnlyMap.takesForVelocity(64).empty());
     assert(!filenameHintOnlyMap.isVelocityMeasured(64));
 
-    // Version-3 profile serialization round-trips Take variations, event
-    // source provenance/tonal features, and the append-only mic/velocity data.
+    // Version-5 profile serialization round-trips Take variations, event
+    // source provenance/tonal features, and the append-only mic/velocity and
+    // measured per-string complex phasor data.
     const auto serializedProfilePath =
         std::filesystem::temp_directory_path() /
-        std::filesystem::u8path(u8"ASFI-계측-프리셋-v3-test.sfsprof");
+        std::filesystem::u8path(u8"ASFI-계측-프리셋-v5-test.sfsprof");
     const auto serializedProfilePath8 = serializedProfilePath.u8string();
     const std::string serializedProfilePathUtf8(
         reinterpret_cast<const char*>(serializedProfilePath8.data()),
@@ -2305,6 +2321,12 @@ int main() {
         serializationSource->keys[39];
     serializationSource->micKeys[static_cast<size_t>(MicSlot::Close)][39]
         .partials.push_back({1.0f, 0.8f, 0.0f, 2.0f, 0.01f, 0.9f});
+    serializationSource->micKeys[static_cast<size_t>(MicSlot::Close)][39]
+        .unisonPartials.push_back(makeTestUnisonPhasor());
+    serializationSource->keys[39].partials.push_back(
+        {1.0f, 0.75f, 0.15f, 1.8f, 0.01f, 0.92f});
+    serializationSource->keys[39].unisonPartials.push_back(
+        makeTestUnisonPhasor());
     serializationSource->micKeys[static_cast<size_t>(MicSlot::Close)][39]
         .bodyModes.push_back({2400.0f, 0.2f, 18.0f, 5.0f});
     serializationSource->micKeys[static_cast<size_t>(MicSlot::Close)][39]
@@ -2384,6 +2406,15 @@ int main() {
     assert(std::abs(serializationLoaded->keyVelocityTakes[39].takes[0].micAzimuthDegrees - 45.0f) < 1e-6f);
     assert(std::abs(serializationLoaded->keyVelocityTakes[39].takes[0].micElevationDegrees + 10.0f) < 1e-6f);
     assert(serializationLoaded->keys[39].bodyModes.size() == 1);
+    assert(serializationLoaded->keys[39].unisonPartials.size() == 1);
+    assert(serializationLoaded->keys[39].unisonPartials[0].measured);
+    assert(serializationLoaded->keys[39].unisonPartials[0].stringCount == 3);
+    assert(std::abs(serializationLoaded->keys[39].unisonPartials[0]
+                        .amplitudeWeights[0] - 0.40f) < 1e-6f);
+    assert(serializationLoaded->keyVelocityTakes[39].takes[0]
+               .unisonPartials.size() == 1);
+    assert(serializationLoaded->keyVelocityTakes[39].takes[0]
+               .unisonPartials[0].measured);
     assert(serializationLoaded->hasMicProfiles);
     assert(std::abs(serializationLoaded->defaultMicBlend.close - 0.7f) < 1e-6f);
     const auto& savedCloseMicKey =
@@ -2393,6 +2424,8 @@ int main() {
                .partials.size());
     assert(!savedCloseMicKey.partials.empty());
     assert(std::abs(savedCloseMicKey.partials.back().amplitude - 0.8f) < 1e-6f);
+    assert(savedCloseMicKey.unisonPartials.size() == 1);
+    assert(savedCloseMicKey.unisonPartials[0].measured);
     assert(savedCloseMicKey.bodyModes.size() == 1);
     assert(std::abs(savedCloseMicKey.bodyModes[0].frequency - 2400.0f) < 1e-6f);
     assert(serializationLoaded->keyVelocityTakes[39].takes[0].bodyModes.size() == 1);
@@ -2407,7 +2440,7 @@ int main() {
     assert(std::abs(serializationLoaded->microphones[0].frequencyResponseDb[3] + 2.5f) < 1e-6f);
     assert(serializationLoaded->eventProfiles[
         static_cast<size_t>(AcousticEventKind::Hammer)].measured);
-    assert(serializationLoaded->formatVersion == "4.0");
+    assert(serializationLoaded->formatVersion == "5.0");
     assert(serializationLoaded->keys[39].hasMeasuredAttackTiming);
     assert(std::abs(serializationLoaded->keys[39].onsetDelayMs - 3.25f) < 1e-6f);
     assert(!serializationLoaded->keys[0].hasMeasuredAttackTiming);
@@ -2433,6 +2466,8 @@ int main() {
     assert(loadedReleaseTake.tonalFeatures.hasMeasuredAttackTiming);
     assert(std::abs(loadedReleaseTake.tonalFeatures.onsetDelayMs - 3.25f) < 1e-6f);
     assert(!loadedReleaseTake.tonalFeatures.partials.empty());
+    assert(loadedReleaseTake.tonalFeatures.unisonPartials.size() == 1);
+    assert(loadedReleaseTake.tonalFeatures.unisonPartials[0].measured);
     const auto& loadedMechanicalTake = serializationLoaded->sampleEventTakes[1];
     assert(loadedMechanicalTake.eventType == SampleEventType::MechanicalNoise);
     assert(loadedMechanicalTake.midiNote == -1);
