@@ -705,23 +705,114 @@ public:
             0.10f * separationRatio,
             0.0f, 0.99f);
 
-        // Residual from percussive
-        result.residual.energy = clamp(pEnergy / (hEnergy + pEnergy + 1e-8f) * 0.45f, 0.01f, 0.35f);
+        // Residual from the HPSS percussive component is a measured transient,
+        // not a sustained noise bed. Do not force a non-zero floor when the
+        // analyzed note contains no measurable percussive energy.
+        const float totalSeparatedEnergy = hEnergy + pEnergy;
+        const float percussiveRatio = totalSeparatedEnergy > 1.0e-12f
+            ? pEnergy / totalSeparatedEnergy : 0.0f;
+        result.residual.energy = std::isfinite(percussiveRatio)
+            ? clamp(percussiveRatio * 0.45f, 0.0f, 0.35f) : 0.0f;
         result.residual.spectralTilt = -3.0f - 2.5f * separationRatio;
+        result.residual.attackMs = clamp(
+            result.attackTime * 1000.0f, 0.1f, 100.0f);
+        result.residual.decayRate = 20.0f;
 
         if (!hpss.percussive.empty()) {
-            size_t nBins = hpss.percussive[0].size();
+            const size_t nBins = hpss.percussive[0].size();
             std::vector<float> avgP(nBins, 0.0f);
-            for (const auto& fr : hpss.percussive)
-                for (size_t b = 0; b < nBins; ++b) avgP[b] += fr[b];
-            float inv = 1.0f / hpss.percussive.size();
-            for (auto& v : avgP) v *= inv;
-            for (int band = 0; band < 8; ++band) {
-                size_t b0 = band * nBins / 8;
-                size_t b1 = (band + 1) * nBins / 8;
-                float e = 0.0f;
-                for (size_t b = b0; b < b1 && b < nBins; ++b) e += avgP[b];
-                result.residual.bandEnergy[band] = e;
+            std::vector<double> percussiveFrameEnergy(
+                hpss.percussive.size(), 0.0);
+            size_t peakFrame = 0;
+            double peakFrameEnergy = 0.0;
+            for (size_t frame = 0; frame < hpss.percussive.size(); ++frame) {
+                const auto& values = hpss.percussive[frame];
+                for (size_t bin = 0; bin < std::min(nBins, values.size()); ++bin) {
+                    const float value = values[bin];
+                    if (!std::isfinite(value))
+                        continue;
+                    avgP[bin] += value;
+                    percussiveFrameEnergy[frame] +=
+                        static_cast<double>(value) * value;
+                }
+                if (percussiveFrameEnergy[frame] > peakFrameEnergy) {
+                    peakFrameEnergy = percussiveFrameEnergy[frame];
+                    peakFrame = frame;
+                }
+            }
+            const float inverseFrames =
+                1.0f / static_cast<float>(hpss.percussive.size());
+            for (float& value : avgP)
+                value *= inverseFrames;
+
+            // Find the transient's 10%-to-peak rise interval, then fit the
+            // falling log-amplitude envelope. A non-decaying/ambiguous tail
+            // uses a conservative transient fallback instead of sustaining
+            // uncorrelated noise throughout the note.
+            if (peakFrameEnergy > 1.0e-18) {
+                const double onsetThreshold = peakFrameEnergy * 0.01;
+                size_t onsetFrame = peakFrame;
+                for (size_t frame = 0; frame <= peakFrame; ++frame) {
+                    if (percussiveFrameEnergy[frame] >= onsetThreshold) {
+                        onsetFrame = frame;
+                        break;
+                    }
+                }
+                const double frameInterval =
+                    static_cast<double>(std::max<size_t>(1, cqt.frameHop())) /
+                    sampleRate;
+                const double measuredAttack = static_cast<double>(
+                    peakFrame - onsetFrame) * frameInterval;
+                if (std::isfinite(measuredAttack) && measuredAttack > 0.0) {
+                    result.residual.attackMs = clamp(
+                        static_cast<float>(measuredAttack * 1000.0),
+                        0.1f, 100.0f);
+                }
+
+                double sumTime = 0.0;
+                double sumLogAmplitude = 0.0;
+                double sumTimeSquared = 0.0;
+                double sumTimeLogAmplitude = 0.0;
+                size_t fitCount = 0;
+                for (size_t frame = peakFrame + 1;
+                     frame < percussiveFrameEnergy.size(); ++frame) {
+                    const double energy = percussiveFrameEnergy[frame];
+                    if (!std::isfinite(energy) ||
+                        energy < peakFrameEnergy * 1.0e-4)
+                        continue;
+                    const double time =
+                        static_cast<double>(frame - peakFrame) * frameInterval;
+                    const double logAmplitude =
+                        0.5 * std::log(energy / peakFrameEnergy);
+                    sumTime += time;
+                    sumLogAmplitude += logAmplitude;
+                    sumTimeSquared += time * time;
+                    sumTimeLogAmplitude += time * logAmplitude;
+                    ++fitCount;
+                }
+                if (fitCount >= 3) {
+                    const double count = static_cast<double>(fitCount);
+                    const double denominator =
+                        count * sumTimeSquared - sumTime * sumTime;
+                    if (denominator > 1.0e-12) {
+                        const double slope =
+                            (count * sumTimeLogAmplitude -
+                             sumTime * sumLogAmplitude) / denominator;
+                        if (std::isfinite(slope) && slope < -0.1) {
+                            result.residual.decayRate = clamp(
+                                static_cast<float>(-slope), 5.0f, 120.0f);
+                        }
+                    }
+                }
+            }
+
+            for (size_t band = 0; band < 8; ++band) {
+                const size_t b0 = band * nBins / 8;
+                const size_t b1 = (band + 1) * nBins / 8;
+                float energy = 0.0f;
+                for (size_t bin = b0; bin < b1 && bin < nBins; ++bin)
+                    energy += avgP[bin];
+                result.residual.bandEnergy[band] = energy;
             }
         }
 
