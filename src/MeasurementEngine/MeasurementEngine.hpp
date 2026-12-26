@@ -308,8 +308,27 @@ public:
                           std::to_string(directSfzFiles.size()) +
                               " SFZ definition(s) found in the selected root",
                           directSfzFiles.size(), directSfzFiles.size(), 0);
-            sfzFiles =
-                SfzParser::findSfzFilesForSampleDirectory(directory, 2);
+            // Empty selected roots cannot resolve any SFZ sample path.
+            // Avoid asking the parent-search helper to walk unrelated folders
+            // above a truly empty %TEMP% / user-selected directory.
+            std::error_code rootEntriesError;
+            const std::filesystem::directory_iterator rootEntries(
+                std::filesystem::u8path(directory),
+                std::filesystem::directory_options::skip_permission_denied,
+                rootEntriesError);
+            const std::filesystem::directory_iterator rootEntriesEnd;
+            const bool selectedRootHasEntries =
+                !rootEntriesError && rootEntries != rootEntriesEnd;
+            if (selectedRootHasEntries) {
+                emitProgress_(0.016f, "Searching parent folders for matching SFZ definitions",
+                              "Looking for mappings that resolve to existing audio under the selected root",
+                              0, 0, 0);
+                sfzFiles =
+                    SfzParser::findSfzFilesForSampleDirectory(directory, 2);
+            } else {
+                sfzFiles = directSfzFiles;
+                report("SFZ parent search skipped: selected sample folder is empty");
+            }
             emitProgress_(0.018f, "Searching parent folders for matching SFZ definitions",
                           std::to_string(sfzFiles.size()) +
                               " SFZ definition(s) match existing samples under the selected root",
