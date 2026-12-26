@@ -392,11 +392,30 @@ public:
         // Fit measured partials jointly to estimate the actual tuning and
         // stiff-string inharmonicity coefficient.
         std::vector<std::pair<float, float>> peaksForInh;
-        for (const auto& partial : refined)
+        std::vector<std::pair<float, float>> lowerStringPeaks;
+        for (const auto& partial : refined) {
             peaksForInh.emplace_back(partial.frequency, partial.amplitude);
+            // A strong non-harmonic body peak can lie within +/-10% of a
+            // high integer harmonic and pull the joint fit toward B=0.
+            // Fit the low string modes separately first; they provide a
+            // cleaner tuning anchor before high partials/body modes are used.
+            const float expectedRatio = partial.frequency / expectedF0;
+            if (std::isfinite(expectedRatio) &&
+                expectedRatio >= 0.70f && expectedRatio <= 5.5f)
+                lowerStringPeaks.emplace_back(
+                    partial.frequency, partial.amplitude);
+        }
 
-        const auto inh = InharmonicityEstimator::estimate(
+        auto inh = InharmonicityEstimator::estimate(
             peaksForInh, expectedF0);
+        const auto lowerStringFit = InharmonicityEstimator::estimate(
+            lowerStringPeaks, expectedF0);
+        if (lowerStringFit.numPartialsUsed >= 3 &&
+            lowerStringFit.confidence >= 0.45f &&
+            std::isfinite(lowerStringFit.B) &&
+            lowerStringFit.B >= 0.0f && lowerStringFit.B <= 0.02f) {
+            inh = lowerStringFit;
+        }
         result.inharmonicityB = inh.B;
         const float measuredF0 = std::isfinite(inh.f0) && inh.f0 > 0.0f
             ? inh.f0 : expectedF0;
