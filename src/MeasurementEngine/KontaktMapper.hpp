@@ -46,6 +46,15 @@ enum class KontaktMicPosition {
     Unknown
 };
 
+struct KontaktAssetInventory {
+    size_t ncwFiles = 0;
+    size_t nkiInstruments = 0;
+    size_t nkxMonoliths = 0;
+    size_t nkcCaches = 0;
+    size_t nkrResources = 0;
+    size_t nicntManifests = 0;
+};
+
 struct KontaktSampleRef {
     std::string path;
     int midiNote = -1;
@@ -77,6 +86,43 @@ struct KontaktSampleRef {
 
 class KontaktMapper {
 public:
+    // Summarize Kontakt-specific containers when ordinary sample discovery
+    // returns no playable regions. NKI/NKX are metadata/container files, not
+    // standalone audio streams; NCW is the actual compressed audio format.
+    static KontaktAssetInventory inspectKontaktAssets(
+        const std::string& rootDir) {
+        KontaktAssetInventory inventory;
+        std::error_code error;
+        const auto root = std::filesystem::u8path(rootDir);
+        std::filesystem::recursive_directory_iterator it(
+            root, std::filesystem::directory_options::skip_permission_denied,
+            error);
+        const std::filesystem::recursive_directory_iterator end;
+        while (!error && it != end) {
+            std::error_code entryError;
+            if (it->is_regular_file(entryError) && !entryError) {
+                auto extension8 = it->path().extension().u8string();
+                std::string extension(
+                    reinterpret_cast<const char*>(extension8.data()),
+                    extension8.size());
+                std::transform(extension.begin(), extension.end(),
+                    extension.begin(), [](unsigned char ch) {
+                        return static_cast<char>(std::tolower(ch));
+                    });
+                if (extension == ".ncw") ++inventory.ncwFiles;
+                else if (extension == ".nki") ++inventory.nkiInstruments;
+                else if (extension == ".nkx") ++inventory.nkxMonoliths;
+                else if (extension == ".nkc") ++inventory.nkcCaches;
+                else if (extension == ".nkr") ++inventory.nkrResources;
+                else if (extension == ".nicnt") ++inventory.nicntManifests;
+            }
+            it.increment(error);
+            if (error)
+                error.clear();
+        }
+        return inventory;
+    }
+
     // Parse one sample path without scanning a directory. This is also
     // useful to importers that already have a manifest of audio files.
     static KontaktSampleRef parseSamplePath(const std::string& path) {
