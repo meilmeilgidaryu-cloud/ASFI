@@ -25,8 +25,7 @@ namespace sfs {
 class StandaloneApp {
 private:
     struct MeasurementUiMessage {
-        float progress = 0.0f;
-        int keysCompleted = 0;
+        MeasurementProgressInfo progress;
         bool complete = false;
         bool cancelled = false;
         std::string status;
@@ -212,12 +211,11 @@ public:
         }
 
         measurement_.setProgressCallback(
-            [this](float progress, const std::string& status, int keys) {
+            [this](const MeasurementProgressInfo& progress) {
                 MeasurementUiMessage message;
                 message.progress = progress;
-                message.keysCompleted = keys;
-                message.complete = progress >= 1.0f;
-                message.status = status;
+                message.complete = progress.overallProgress >= 1.0f;
+                message.status = progress.detail;
                 // Measurement runs on one worker thread; the UI thread owns
                 // all MainComponent state and drains this queue.
                 measurementUiQueue_.tryPush(std::move(message));
@@ -274,10 +272,18 @@ public:
         measurement_.resetCancel();
         gui_.measurement().cancelRequested = false;
         gui_.measurement().progress = 0.0f;
+        gui_.measurement().stageCompleted = 0;
+        gui_.measurement().stageTotal = 0;
+        gui_.measurement().activeWorkers = 0;
         gui_.measurement().keysCompleted = 0;
+        gui_.measurement().stageMessage = "Starting measurement";
+        gui_.measurement().detailMessage = path;
+        gui_.measurement().lastProgressLogBucket = -1;
+        gui_.measurement().lastProgressLogStage.clear();
         gui_.measurement().libraryPath = path;
         gui_.measurement().phase = MeasurementStudioState::Phase::SelectingLibrary;
         gui_.measurement().statusMessage = "Starting measurement...";
+        gui_.measurement().addLog("Measurement started: " + path);
         gui_.statusText = "Measuring...";
 
         measurementThread_ = std::thread([this, path]() {
@@ -297,15 +303,22 @@ public:
                 if (!profileQueue_.tryPush(std::move(newProfile))) {
                     MeasurementUiMessage errorMessage;
                     errorMessage.complete = true;
-                    errorMessage.status = "Measured profile queue is full; profile was not activated.";
+                    errorMessage.progress.stage = "Profile activation failed";
+                    errorMessage.progress.detail =
+                        "Measured profile queue is full; profile was not activated.";
+                    errorMessage.status = errorMessage.progress.detail;
                     measurementUiQueue_.tryPush(std::move(errorMessage));
                     measuring_.store(false, std::memory_order_release);
                     return;
                 }
 
                 MeasurementUiMessage message;
-                message.progress = 1.0f;
-                message.keysCompleted = kNumKeys;
+                message.progress.overallProgress = 1.0f;
+                message.progress.stage = "Measurement complete";
+                message.progress.detail = completedStatus;
+                message.progress.completed = 1;
+                message.progress.total = 1;
+                message.progress.keysCompleted = kNumKeys;
                 message.complete = true;
                 message.status = completedStatus;
                 measurementUiQueue_.tryPush(std::move(message));
@@ -315,13 +328,18 @@ public:
                 message.status = cancelled
                     ? "Measurement cancelled by user."
                     : std::string("Measurement failed: ") + error.what();
+                message.progress.overallProgress = 0.0f;
+                message.progress.stage = cancelled
+                    ? "Measurement cancelled" : "Measurement failed";
+                message.progress.detail = message.status;
                 message.complete = true;
                 message.cancelled = cancelled;
-                message.progress = 0.0f;
                 measurementUiQueue_.tryPush(std::move(message));
             } catch (...) {
                 MeasurementUiMessage message;
                 message.status = "Measurement failed with an unknown error.";
+                message.progress.stage = "Measurement failed";
+                message.progress.detail = message.status;
                 message.complete = true;
                 measurementUiQueue_.tryPush(std::move(message));
             }
@@ -640,17 +658,43 @@ private:
 
         MeasurementUiMessage measurementMessage;
         while (measurementUiQueue_.tryPop(measurementMessage)) {
-            gui_.measurement().progress = measurementMessage.progress;
-            gui_.measurement().keysCompleted = measurementMessage.keysCompleted;
-            gui_.measurement().statusMessage = measurementMessage.status;
-            gui_.measurement().phase = measurementMessage.complete
-                ? (measurementMessage.progress >= 1.0f
+            auto& state = gui_.measurement();
+            const auto& progress = measurementMessage.progress;
+            state.progress = progress.overallProgress;
+            state.stageMessage = progress.stage.empty()
+                ? "Analyzing" : progress.stage;
+            state.detailMessage = progress.detail.empty()
+                ? measurementMessage.status : progress.detail;
+            state.statusMessage = state.detailMessage;
+            state.stageCompleted = progress.completed;
+            state.stageTotal = progress.total;
+            state.activeWorkers = progress.activeWorkers;
+            state.keysCompleted = progress.keysCompleted;
+
+            // Keep the scrollable log useful rather than flooding it with
+            // every heartbeat: record each new stage and each 10% milestone.
+            const int progressBucket = static_cast<int>(
+                std::floor(progress.overallProgress * 10.0f));
+            if (state.stageMessage != state.lastProgressLogStage ||
+                progressBucket > state.lastProgressLogBucket) {
+                std::string entry = "[" + state.stageMessage + "]";
+                if (!state.detailMessage.empty())
+                    entry += " " + state.detailMessage;
+                if (progress.total > 0)
+                    entry += " (" + std::to_string(progress.completed) +
+                             "/" + std::to_string(progress.total) + ")";
+                state.addLog(entry);
+                state.lastProgressLogStage = state.stageMessage;
+                state.lastProgressLogBucket = progressBucket;
+            }
+
+            state.phase = measurementMessage.complete
+                ? (progress.overallProgress >= 1.0f
                     ? MeasurementStudioState::Phase::Done
                     : measurementMessage.cancelled
                         ? MeasurementStudioState::Phase::Cancelled
                         : MeasurementStudioState::Phase::Error)
                 : MeasurementStudioState::Phase::Analyzing;
-            gui_.measurement().addLog(measurementMessage.status);
             if (measurementMessage.complete)
                 gui_.statusText = measurementMessage.status;
         }
