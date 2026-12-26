@@ -458,21 +458,31 @@ private:
         sample += modal_.process() * (0.20f * resonanceScale_);
         if (waveguideEnabled_)
             sample += waveguide_.process() * (0.25f * resonanceScale_);
+
+        // Percussive and mechanical transients have their own measured decay
+        // curves. Keep them outside the harmonic note-decay multiplier below,
+        // otherwise their independently measured tails are attenuated twice.
+        float residualSample = 0.0f;
         if (residualScale > 0.0f) {
             float residual = noise_.process() * residualScale;
-            residual = useParallelResidual_
+            residualSample = useParallelResidual_
                 ? residualBank_.processCascade(residual)
                 : residualFilter_.process(residual);
-            sample += residual;
         } else if (residualWasActive) {
             // Do not let the residual filter's state ring after the measured
             // percussive envelope has reached its noise floor.
             residualBank_.reset();
             residualFilter_.reset();
         }
-        sample += mech_.process() * mechanicalNoiseGain_;
+        const float mechanicalSample =
+            mech_.process() * mechanicalNoiseGain_;
         sample = toneFilter_.process(sample);
+        residualSample = toneFilter_.process(residualSample);
+        const float filteredMechanical = toneFilter_.process(mechanicalSample);
         sample = dcBlock_.process(sample);
+        residualSample = dcBlock_.process(residualSample);
+        const float filteredTransient =
+            residualSample + dcBlock_.process(filteredMechanical);
 
         age_ += sampleInterval_;
         if (state_ == VoiceState::Attack) {
@@ -498,7 +508,8 @@ private:
             : 1.0f;
         const float velocityGain = key_ && key_->hasMeasuredVelocityTake
             ? 1.0f : velocity_;
-        return sample * measuredDecay * gain_ * masterGain_ * velocityGain;
+        const float commonGain = gain_ * masterGain_ * velocityGain;
+        return (sample * measuredDecay + filteredTransient) * commonGain;
     }
     ResonatorSoA soa_;          // SIMD SoA partial bank
     std::array<float, ResonatorSoA::kMax> partialBaseGain_{};
