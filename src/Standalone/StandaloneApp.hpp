@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 #include <filesystem>
@@ -37,6 +38,7 @@ private:
         bool complete = false;
         bool cancelled = false;
         std::string status;
+        std::vector<std::string> pitchDiagnostics;
         std::shared_ptr<InstrumentProfile> profile;
     };
 
@@ -346,6 +348,26 @@ public:
             try {
                 auto measured = measurement_.measureLibrary(
                     target.sampleDirectory, target.profileName, target.sfzFile);
+
+                // Transfer only the concise SFZ pitch warnings to the UI
+                // completion message. The engine report also contains scanner
+                // and progress text; avoid duplicating that entire report in
+                // the scrollable Measurement Studio log.
+                std::vector<std::string> pitchDiagnostics;
+                {
+                    std::istringstream reportStream(measurement_.lastReport());
+                    std::string reportLine;
+                    while (std::getline(reportStream, reportLine)) {
+                        if (reportLine.rfind(
+                                "SFZ VELOCITY PITCH WARNING:", 0) == 0 ||
+                            reportLine.rfind("  VELOCITY TAKE:", 0) == 0 ||
+                            reportLine.find(
+                                "additional SFZ velocity pitch warnings omitted") !=
+                                std::string::npos) {
+                            pitchDiagnostics.push_back(std::move(reportLine));
+                        }
+                    }
+                }
                 if (measurement_.cancellationRequested())
                     throw std::runtime_error("Measurement cancelled");
                 auto newProfile =
@@ -379,6 +401,7 @@ public:
                 message.progress.keysCompleted = kNumKeys;
                 message.complete = true;
                 message.status = completedStatus;
+                message.pitchDiagnostics = std::move(pitchDiagnostics);
                 message.profile = std::move(newProfile);
                 measurementUiQueue_.tryPush(std::move(message));
             } catch (const std::exception& error) {
@@ -1229,6 +1252,11 @@ private:
         MeasurementUiMessage measurementMessage;
         while (measurementUiQueue_.tryPop(measurementMessage)) {
             auto& state = gui_.measurement();
+            // The measurement worker is the SPSC queue producer. Append the
+            // diagnostic lines only here, on the UI thread, so the log view
+            // and its scroll/selection state have a single owner.
+            for (const auto& diagnostic : measurementMessage.pitchDiagnostics)
+                state.addLog(diagnostic);
             if (measurementMessage.profile) {
                 auto measuredProfile = measurementMessage.profile;
                 profileHistory_.push_back(measuredProfile);
