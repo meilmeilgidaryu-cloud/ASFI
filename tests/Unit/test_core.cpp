@@ -1390,6 +1390,7 @@ int main() {
     std::filesystem::remove_all(wavTestDir);
     shutdownMediaFoundation();
     reportTestStage("completed: expanded audio formats, Media Foundation fallback and SFZ fixtures");
+    reportTestStage("starting: mechanical event analysis");
 
     // Event analysis records onset/active duration and spectral characteristics
     // independently of pitched-note fundamental detection.
@@ -1409,6 +1410,8 @@ int main() {
     assert(eventMetrics.bandDecayMeasured);
     for (float rate : eventMetrics.bandDecayRates)
         assert(std::isfinite(rate));
+    reportTestStage("completed: mechanical event analysis");
+    reportTestStage("starting: stereo pitch analysis");
 
     // Stereo metrics are retained alongside the mono pitch-analysis signal.
     std::vector<float> stereoLeft(8192);
@@ -1426,6 +1429,8 @@ int main() {
     assert(stereoMetrics.stereoWidth > 0.1f);
     assert(std::abs(stereoMetrics.interChannelDelayMs) < 2.5f);
     assert(stereoMetrics.spectralCentroidHz > 0.0f);
+    reportTestStage("completed: stereo pitch analysis");
+    reportTestStage("starting: static SFZ note analysis");
 
     // A single measured SFZ key (without velocity-layer metadata) still has
     // measured onset and 10%-to-90% attack timing. This provenance is separate
@@ -1438,6 +1443,8 @@ int main() {
     assert(measuredStaticSample.onsetDelayMs >= 0.0f);
     assert(measuredStaticSample.attackTime > 0.0f);
     assert(!measuredStaticSample.hasMeasuredVelocityTake);
+    reportTestStage("completed: static SFZ note analysis");
+    reportTestStage("starting: partial phase analysis");
     const auto measured440 = std::min_element(
         stereoMetrics.partials.begin(), stereoMetrics.partials.end(),
         [](const Partial& left, const Partial& right) {
@@ -1487,6 +1494,8 @@ int main() {
     const float firstRenderedSample = phaseAlignedRenderer.process();
     assert(std::abs(firstRenderedSample -
                     renderedFrequencySine.front()) < 0.01f);
+    reportTestStage("completed: partial phase analysis");
+    reportTestStage("starting: partial energy and stiff-string analysis");
 
     // The partial bank must preserve relative spectral ratios while keeping
     // the sum of squared lane amplitudes bounded. Peak-only normalization
@@ -1525,6 +1534,8 @@ int main() {
         assert(std::abs(corrected.front().frequencyRatio -
                         measuredFrequency / stiffF0) < 1.0e-4f);
     }
+    reportTestStage("completed: stiff-string partial mapping");
+    reportTestStage("starting: measured voice no-duplicate regression");
 
     // A measured static key already contains the string partial bank. It must
     // render identically at full velocity whether or not it also has a
@@ -1569,6 +1580,7 @@ int main() {
             assert(std::abs(staticRight[frame] - takeRight[frame]) < 1.0e-7f);
         }
     }
+    reportTestStage("completed: measured voice no-duplicate regression");
 
     // A persistent non-harmonic peak is recorded as a body resonance mode,
     // separately from the note's harmonic partial series.
