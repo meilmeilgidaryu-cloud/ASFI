@@ -1284,7 +1284,7 @@ private:
     void scrollPresetList_(int delta) {
         if (!component_)
             return;
-        const int step = delta < 0 ? 3 : -3;
+        const int step = delta < 0 ? -3 : 3;
         const int maxOffset = std::max(
             0, static_cast<int>(component_->presets().presets.size()) - 1);
         presetScrollOffset_ = std::clamp(presetScrollOffset_ + step, 0, maxOffset);
@@ -1563,7 +1563,7 @@ private:
             const auto& presets = component_->presets().presets;
             const int selected = component_->presets().selectedIndex;
             if (selected >= 0 && selected < static_cast<int>(presets.size()) &&
-                !presets[static_cast<size_t>(selected)].isBuiltin &&
+                isPresetDeletable(presets[static_cast<size_t>(selected)]) &&
                 MessageBoxW(hwnd_,
                     L"Delete the selected preset from your library? This cannot be undone.",
                     L"Delete instrument preset",
@@ -1683,7 +1683,7 @@ private:
                 const auto& presets = component_->presets().presets;
                 const int selected = component_->presets().selectedIndex;
                 if (selected >= 0 && selected < static_cast<int>(presets.size()) &&
-                    !presets[static_cast<size_t>(selected)].isBuiltin &&
+                    isPresetDeletable(presets[static_cast<size_t>(selected)]) &&
                     MessageBoxW(hwnd_,
                         L"Delete the selected preset from your library? This cannot be undone.",
                         L"Delete instrument preset",
