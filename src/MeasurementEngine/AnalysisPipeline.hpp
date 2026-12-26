@@ -676,6 +676,17 @@ public:
             samples, numSamples, sampleRate, measuredF0,
             result.onsetDelayMs, result.attackTime,
             result.decay, result.partials);
+        // The aggregate Partial represents a sum of the individual strings.
+        // Measuring its beating as a common gain curve and then applying that
+        // curve to every separately rendered string would double-modulate
+        // unison beating. Wait for independent per-string envelope fits.
+        for (size_t partialIndex = 0;
+             partialIndex < result.unisonPartials.size() &&
+             partialIndex < result.partialEnvelopes.size(); ++partialIndex) {
+            if (result.unisonPartials[partialIndex].measured)
+                result.partialEnvelopes[partialIndex] =
+                    PartialAmplitudeEnvelope{};
+        }
 
         const float separationRatio = hEnergy + pEnergy > 1.0e-8f
             ? hEnergy / (hEnergy + pEnergy) : 0.5f;
