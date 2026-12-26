@@ -63,6 +63,9 @@ int wmain(int argc, wchar_t** argv) {
 
         auto profile = engine.measureLibrary(
             sampleDirectory, "VCSL Kawai Grand", sfzPath);
+        std::cout << "[ASFI] ENGINE DIAGNOSTICS BEGIN\\n"
+                  << engine.lastReport()
+                  << "[ASFI] ENGINE DIAGNOSTICS END\\n";
         profile.name = "VCSL Kawai Grand";
         profile.manufacturer = "Versilian Studios LLC / VCSL";
         profile.model = "Grand Piano, Kawai";
@@ -81,8 +84,16 @@ int wmain(int argc, wchar_t** argv) {
             metrics.eventTakes = measured.sampleEventTakes.size();
             for (int keyIndex = 0; keyIndex < measured.numKeys; ++keyIndex) {
                 const int midiNote = measured.lowestMidiNote + keyIndex;
-                const auto& tonal = measured.keys[static_cast<size_t>(keyIndex)];
-                if (!tonal.partials.empty()) {
+                bool hasMeasuredTonalProfile = false;
+                for (size_t micIndex = 0; micIndex < sfs::kMaxMicSlots;
+                     ++micIndex) {
+                    if (!measured.micKeys[micIndex]
+                             [static_cast<size_t>(keyIndex)].partials.empty()) {
+                        hasMeasuredTonalProfile = true;
+                        break;
+                    }
+                }
+                if (hasMeasuredTonalProfile) {
                     ++metrics.tonalKeys;
                     if (!metrics.tonalKeyList.empty())
                         metrics.tonalKeyList += ",";
