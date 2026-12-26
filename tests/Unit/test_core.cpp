@@ -209,17 +209,20 @@ int main() {
 
     size_t discoveryProgressCallbacks = 0;
     size_t lastDiscoveredAudioCount = 0;
+    size_t lastScannedEntryCount = 0;
     std::string lastDiscoveredAudioPath;
     const auto discoveredWithProgress = WavLoader::findAudioFiles(
         wavTestDir.string(),
-        [&](size_t count, const std::string& path) {
+        [&](size_t count, size_t scanned, const std::string& path) {
             ++discoveryProgressCallbacks;
             lastDiscoveredAudioCount = count;
+            lastScannedEntryCount = scanned;
             lastDiscoveredAudioPath = path;
         });
     assert(discoveredWithProgress.size() == 1);
     assert(discoveryProgressCallbacks >= 1);
     assert(lastDiscoveredAudioCount == 1);
+    assert(lastScannedEntryCount >= 1);
     assert(std::filesystem::path(lastDiscoveredAudioPath).filename() ==
            wavPath.filename());
 
