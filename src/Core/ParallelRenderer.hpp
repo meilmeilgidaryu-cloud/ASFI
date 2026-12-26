@@ -244,40 +244,40 @@ private:
             if (stopping_.load(std::memory_order_acquire))
                 return;
             if (workerIndex < dispatchWorkerCount_) {
-            const size_t begin = (workerIndex + 1) * dispatchChunk_;
-            const size_t end = std::min(
-                begin + dispatchChunk_, dispatchActiveCount_);
-            float* const outL = workerL_[workerIndex].data();
-            float* const outR = workerR_[workerIndex].data();
-            Simd::clear(outL, dispatchFrames_);
-            Simd::clear(outR, dispatchFrames_);
-
-            alignas(32) float voiceL[512];
-            alignas(32) float voiceR[512];
-            try {
-                for (size_t index = begin; index < end; ++index) {
-                    dispatchFunction_(
-                        dispatchContext_, dispatchActiveIdx_[index],
-                        voiceL, voiceR, dispatchFrames_);
-#if SFS_HAS_AVX2
-                    scaleAdd_prefetch(
-                        outL, voiceL, 1.0f, dispatchFrames_);
-                    scaleAdd_prefetch(
-                        outR, voiceR, 1.0f, dispatchFrames_);
-#else
-                    SimdWide::scaleAdd(
-                        outL, voiceL, 1.0f, dispatchFrames_);
-                    SimdWide::scaleAdd(
-                        outR, voiceR, 1.0f, dispatchFrames_);
-#endif
-                }
-                workerStats_[workerIndex].value.fetch_add(
-                    end - begin, std::memory_order_relaxed);
-            } catch (...) {
-                workerFailed_.store(true, std::memory_order_release);
+                const size_t begin = (workerIndex + 1) * dispatchChunk_;
+                const size_t end = std::min(
+                    begin + dispatchChunk_, dispatchActiveCount_);
+                float* const outL = workerL_[workerIndex].data();
+                float* const outR = workerR_[workerIndex].data();
                 Simd::clear(outL, dispatchFrames_);
                 Simd::clear(outR, dispatchFrames_);
-            }
+
+                alignas(32) float voiceL[512];
+                alignas(32) float voiceR[512];
+                try {
+                    for (size_t index = begin; index < end; ++index) {
+                        dispatchFunction_(
+                            dispatchContext_, dispatchActiveIdx_[index],
+                            voiceL, voiceR, dispatchFrames_);
+    #if SFS_HAS_AVX2
+                        scaleAdd_prefetch(
+                            outL, voiceL, 1.0f, dispatchFrames_);
+                        scaleAdd_prefetch(
+                            outR, voiceR, 1.0f, dispatchFrames_);
+    #else
+                        SimdWide::scaleAdd(
+                            outL, voiceL, 1.0f, dispatchFrames_);
+                        SimdWide::scaleAdd(
+                            outR, voiceR, 1.0f, dispatchFrames_);
+    #endif
+                    }
+                    workerStats_[workerIndex].value.fetch_add(
+                        end - begin, std::memory_order_relaxed);
+                } catch (...) {
+                    workerFailed_.store(true, std::memory_order_release);
+                    Simd::clear(outL, dispatchFrames_);
+                    Simd::clear(outR, dispatchFrames_);
+                }
 
             }
 
