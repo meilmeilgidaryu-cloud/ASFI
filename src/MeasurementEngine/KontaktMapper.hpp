@@ -521,9 +521,21 @@ private:
 
         const std::string lowerName = toLower(name);
         const std::string lowerPath = toLower(path);
-        ref.articulation = detectArticulation(lowerName, lowerPath);
-        inferMicMetadata(ref, lowerPath);
         ref.midiNote = detectMidiNote(name, path);
+        ref.articulation = detectArticulation(lowerName, lowerPath);
+        // In piano sample libraries, PedalOff / PedalOn commonly identifies
+        // the sustain-pedal condition under which a note was recorded. It is
+        // not a standalone pedal movement when the same file has a pitched
+        // key mapping. Keep that sample in the playable sustain map.
+        if (ref.midiNote >= 21 && ref.midiNote <= 108 &&
+            (lowerPath.find("pedaloff") != std::string::npos ||
+             lowerPath.find("pedalon") != std::string::npos) &&
+            (ref.articulation == KontaktArticulation::Pedal ||
+             ref.articulation == KontaktArticulation::PedalDown ||
+             ref.articulation == KontaktArticulation::PedalUp)) {
+            ref.articulation = KontaktArticulation::Unknown;
+        }
+        inferMicMetadata(ref, lowerPath);
         detectVelocity(lowerName, ref);
         setMidiVelocityRange(ref);
 
@@ -622,6 +634,31 @@ private:
                              3, midi) &&
             midi >= 21 && midi <= 108)
             return midi;
+
+        // Some piano libraries use a one-based key index in filenames
+        // instead of a pitch token or MIDI number: 01=A0, ..., 88=C8.
+        // Accept that convention only when the containing path identifies a
+        // piano library, and only for a numeric prefix followed by a delimiter.
+        const std::string lowerFullPath = toLower(fullPath);
+        if (lowerFullPath.find("piano") != std::string::npos) {
+            size_t prefixEnd = 0;
+            while (prefixEnd < name.size() &&
+                   std::isdigit(static_cast<unsigned char>(name[prefixEnd])))
+                ++prefixEnd;
+            const bool delimitedPrefix = prefixEnd > 0 &&
+                prefixEnd <= 2 && prefixEnd < name.size() &&
+                (name[prefixEnd] == '-' || name[prefixEnd] == '_' ||
+                 std::isspace(static_cast<unsigned char>(name[prefixEnd])));
+            if (delimitedPrefix) {
+                int keyIndex = 0;
+                const auto parsedIndex = std::from_chars(
+                    name.data(), name.data() + prefixEnd, keyIndex);
+                if (parsedIndex.ec == std::errc{} &&
+                    parsedIndex.ptr == name.data() + prefixEnd &&
+                    keyIndex >= 1 && keyIndex <= 88)
+                    return 20 + keyIndex;
+            }
+        }
 
         static constexpr const char* ignoredPrefixes[] = {
             "velocity", "velo", "vel", "round", "rr", "take", "alt",
