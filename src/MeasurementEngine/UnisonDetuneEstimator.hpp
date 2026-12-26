@@ -102,6 +102,11 @@ public:
 
         std::vector<double> power(bins, 0.0);
         const size_t count = baseReal.size();
+        std::vector<double> hannWindow(count, 1.0);
+        for (size_t frame = 0; frame < count; ++frame) {
+            hannWindow[frame] = 0.5 - 0.5 * std::cos(
+                2.0 * 3.14159265358979323846 * frame / (count - 1));
+        }
         for (size_t bin = 0; bin < bins; ++bin) {
             const double deltaHz = -maxOffsetHz + bin * frequencyStep;
             const double phaseStep = 2.0 * 3.14159265358979323846 *
@@ -111,8 +116,7 @@ public:
             double oscReal = 1.0, oscImag = 0.0;
             double sumReal = 0.0, sumImag = 0.0;
             for (size_t frame = 0; frame < count; ++frame) {
-                const double hann = 0.5 - 0.5 * std::cos(
-                    2.0 * 3.14159265358979323846 * frame / (count - 1));
+                const double hann = hannWindow[frame];
                 const double x = baseReal[frame], y = baseImag[frame];
                 sumReal += hann * (x * oscReal - y * oscImag);
                 sumImag += hann * (x * oscImag + y * oscReal);
