@@ -538,12 +538,11 @@ public:
         const std::filesystem::recursive_directory_iterator end;
         size_t scannedEntries = 0;
         size_t lastReportedEntryCount = 0;
-        std::filesystem::path lastVisitedPath;
-        auto lastProgressAt = std::chrono::steady_clock::now();
+        auto lastProgressAt = std::chrono::steady_clock::time_point{};
 
         while (!error && it != end) {
-            ++scannedEntries;
-            lastVisitedPath = it->path();
+            if (progress)
+                ++scannedEntries;
             std::error_code entryError;
             if (it->is_regular_file(entryError) && !entryError) {
                 auto extension8 = it->path().extension().u8string();
@@ -567,15 +566,18 @@ public:
                 }
             }
 
-            const auto now = std::chrono::steady_clock::now();
-            if (progress && (scannedEntries == 1 ||
-                now - lastProgressAt >= std::chrono::milliseconds(250))) {
-                const auto path8 = it->path().u8string();
-                const std::string currentPath(
-                    reinterpret_cast<const char*>(path8.data()), path8.size());
-                progress(files.size(), scannedEntries, currentPath);
-                lastProgressAt = now;
-                lastReportedEntryCount = scannedEntries;
+            if (progress) {
+                const auto now = std::chrono::steady_clock::now();
+                if (scannedEntries == 1 ||
+                    now - lastProgressAt >= std::chrono::milliseconds(250)) {
+                    const auto path8 = it->path().u8string();
+                    const std::string currentPath(
+                        reinterpret_cast<const char*>(path8.data()),
+                        path8.size());
+                    progress(files.size(), scannedEntries, currentPath);
+                    lastProgressAt = now;
+                    lastReportedEntryCount = scannedEntries;
+                }
             }
 
             it.increment(error);
@@ -585,10 +587,9 @@ public:
 
         std::sort(files.begin(), files.end());
         if (progress && scannedEntries != lastReportedEntryCount &&
-            !lastVisitedPath.empty()) {
-            const auto path8 = lastVisitedPath.u8string();
-            const std::string finalPath(
-                reinterpret_cast<const char*>(path8.data()), path8.size());
+            scannedEntries > 0) {
+            const std::string finalPath = files.empty()
+                ? directory : files.back();
             progress(files.size(), scannedEntries, finalPath);
         }
         return files;
