@@ -2263,6 +2263,9 @@ int main() {
     assert(noMicBlend.player == 0.0f && noMicBlend.room == 0.0f &&
            noMicBlend.ambient == 0.0f);
     reportTestStage("empty-library: mic blend checks passed");
+    assert(SfzParser::findSfzFilesForSampleDirectory(
+        emptyLibraryDir.string()).empty());
+    reportTestStage("empty-library: SFZ parent search short-circuited");
 
     MeasurementEngine emptyLibraryEngine;
     bool filenameScanCompletionReported = false;
