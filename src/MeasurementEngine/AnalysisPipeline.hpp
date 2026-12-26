@@ -420,7 +420,7 @@ public:
 
         // Residual from percussive
         result.residual.energy = clamp(pEnergy / (hEnergy + pEnergy + 1e-8f) * 0.45f, 0.01f, 0.35f);
-        result.residual.spectralTilt = -3.0f - 2.5f * sepQuality;
+        result.residual.spectralTilt = -3.0f - 2.5f * separationRatio;
 
         if (!hpss.percussive.empty()) {
             size_t nBins = hpss.percussive[0].size();
