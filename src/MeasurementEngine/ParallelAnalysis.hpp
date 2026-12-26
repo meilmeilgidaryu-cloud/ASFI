@@ -57,6 +57,7 @@ struct ParallelNoteResult {
     size_t partialCount = 0;
     ParallelAnalysisFailure failure = ParallelAnalysisFailure::Cancelled;
     std::string failureDetail;
+    std::string sourcePath;
     bool analysisAttempted = false;
     bool ok = false;
 };
@@ -83,6 +84,7 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
                 ParallelNoteResult result;
                 result.midiNote = jobs[i].midiNote;
                 result.mic = jobs[i].mic;
+                result.sourcePath = jobs[i].path;
 
                 // Every job increments the completion counter, including jobs
                 // skipped due to cancellation or failed decoding. This keeps the
