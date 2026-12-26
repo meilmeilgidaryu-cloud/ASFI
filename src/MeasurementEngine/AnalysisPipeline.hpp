@@ -593,17 +593,37 @@ public:
         // keeps the original measured composite partial unchanged.
         if (result.stringDetuningMeasured && result.numStrings >= 2) {
             std::vector<UnisonPartialPhasors> perPartial(result.partials.size());
-            bool anyMeasuredPhasor = false;
+            std::vector<size_t> candidateIndices;
+            candidateIndices.reserve(result.partials.size());
             for (size_t partialIndex = 0;
                  partialIndex < result.partials.size(); ++partialIndex) {
                 const auto& partial = result.partials[partialIndex];
-                if (!std::isfinite(partial.frequencyRatio) ||
-                    partial.frequencyRatio < 0.5f ||
-                    partial.frequencyRatio > 48.0f ||
-                    !std::isfinite(partial.amplitude) ||
-                    partial.amplitude <= 0.0f ||
-                    partial.confidence < 0.10f)
-                    continue;
+                if (std::isfinite(partial.frequencyRatio) &&
+                    partial.frequencyRatio >= 0.5f &&
+                    partial.frequencyRatio <= 48.0f &&
+                    std::isfinite(partial.amplitude) &&
+                    partial.amplitude > 0.0f &&
+                    std::isfinite(partial.confidence) &&
+                    partial.confidence >= 0.10f)
+                    candidateIndices.push_back(partialIndex);
+            }
+            // The split search is the expensive part of measurement. Spend
+            // it on the strongest, best-supported partials first, with a
+            // hard cap per note so large SFZ banks remain tractable.
+            std::sort(candidateIndices.begin(), candidateIndices.end(),
+                [&](size_t left, size_t right) {
+                    const auto& a = result.partials[left];
+                    const auto& b = result.partials[right];
+                    return a.amplitude * a.confidence >
+                           b.amplitude * b.confidence;
+                });
+            constexpr size_t kMaximumPhasorFitsPerNote = 12;
+            if (candidateIndices.size() > kMaximumPhasorFitsPerNote)
+                candidateIndices.resize(kMaximumPhasorFitsPerNote);
+
+            bool anyMeasuredPhasor = false;
+            for (const size_t partialIndex : candidateIndices) {
+                const auto& partial = result.partials[partialIndex];
 
                 const float partialFrequency =
                     measuredF0 * partial.frequencyRatio;
