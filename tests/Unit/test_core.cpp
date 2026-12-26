@@ -1060,8 +1060,14 @@ int main() {
         .partials.push_back({1.0f, 0.8f, 0.0f, 2.0f, 0.01f, 0.9f});
     serializationSource->micKeys[static_cast<size_t>(MicSlot::Close)][39]
         .bodyModes.push_back({2400.0f, 0.2f, 18.0f, 5.0f});
+    serializationSource->micKeys[static_cast<size_t>(MicSlot::Close)][39]
+        .onsetDelayMs = 1.75f;
+    serializationSource->micKeys[static_cast<size_t>(MicSlot::Close)][39]
+        .hasMeasuredAttackTiming = true;
     serializationSource->keys[39].bodyModes =
         {{1500.0f, 0.3f, 22.0f, 4.0f}};
+    serializationSource->keys[39].onsetDelayMs = 3.25f;
+    serializationSource->keys[39].hasMeasuredAttackTiming = true;
     MicrophoneProfile serializedMic;
     serializedMic.name = "Close Neumann";
     serializedMic.microphoneType = "neumann";
@@ -1095,6 +1101,7 @@ int main() {
     releaseTake.audioFeatures = eventMetrics;
     releaseTake.hasAudioFeatures = true;
     releaseTake.tonalFeatures = serializationSource->keys[39];
+    releaseTake.tonalFeatures.hasMeasuredAttackTiming = true;
     releaseTake.hasTonalFeatures = true;
     serializationSource->sampleEventTakes.push_back(releaseTake);
 
@@ -1149,7 +1156,14 @@ int main() {
     assert(std::abs(serializationLoaded->microphones[0].frequencyResponseDb[3] + 2.5f) < 1e-6f);
     assert(serializationLoaded->eventProfiles[
         static_cast<size_t>(AcousticEventKind::Hammer)].measured);
-    assert(serializationLoaded->formatVersion == "3.0");
+    assert(serializationLoaded->formatVersion == "4.0");
+    assert(serializationLoaded->keys[39].hasMeasuredAttackTiming);
+    assert(std::abs(serializationLoaded->keys[39].onsetDelayMs - 3.25f) < 1e-6f);
+    assert(!serializationLoaded->keys[0].hasMeasuredAttackTiming);
+    const auto& loadedCloseMicTiming =
+        serializationLoaded->micKeys[static_cast<size_t>(MicSlot::Close)][39];
+    assert(loadedCloseMicTiming.hasMeasuredAttackTiming);
+    assert(std::abs(loadedCloseMicTiming.onsetDelayMs - 1.75f) < 1e-6f);
     assert(serializationLoaded->sampleEventTakes.size() == 2);
     const auto& loadedReleaseTake = serializationLoaded->sampleEventTakes[0];
     assert(loadedReleaseTake.eventType == SampleEventType::NoteRelease);
@@ -1165,6 +1179,7 @@ int main() {
     assert(loadedReleaseTake.hasAudioFeatures);
     assert(loadedReleaseTake.audioFeatures.measured);
     assert(loadedReleaseTake.hasTonalFeatures);
+    assert(loadedReleaseTake.tonalFeatures.hasMeasuredAttackTiming);
     assert(!loadedReleaseTake.tonalFeatures.partials.empty());
     const auto& loadedMechanicalTake = serializationLoaded->sampleEventTakes[1];
     assert(loadedMechanicalTake.eventType == SampleEventType::MechanicalNoise);
@@ -2004,9 +2019,21 @@ int main() {
     // A procedural/default key has no measured 10% acoustic onset threshold.
     // Keep its legacy smooth 0%-start envelope instead of introducing a 10%
     // amplitude step at MIDI Note On.
+    KeyProfile measuredStaticAttackKey;
+    measuredStaticAttackKey.fundamentalHz = midiNoteToHz(60);
+    measuredStaticAttackKey.attackTime = 0.025f;
+    measuredStaticAttackKey.hasMeasuredAttackTiming = true;
+    measuredStaticAttackKey.hasMeasuredVelocityTake = false;
+    Voice measuredStaticAttackVoice;
+    measuredStaticAttackVoice.prepare(48000.0f);
+    measuredStaticAttackVoice.noteOn(
+        calibratedAttackNote, measuredStaticAttackKey, {});
+    assert(std::abs(measuredStaticAttackVoice.currentEnergy() - 0.1f) < 1e-6f);
+
     KeyProfile proceduralAttackKey;
     proceduralAttackKey.fundamentalHz = midiNoteToHz(60);
     proceduralAttackKey.attackTime = 0.025f;
+    proceduralAttackKey.hasMeasuredAttackTiming = false;
     proceduralAttackKey.hasMeasuredVelocityTake = false;
     Voice proceduralAttackVoice;
     proceduralAttackVoice.prepare(48000.0f);
