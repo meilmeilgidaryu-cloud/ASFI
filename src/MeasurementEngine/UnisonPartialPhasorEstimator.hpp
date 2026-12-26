@@ -221,6 +221,7 @@ public:
         // Correct the known four-pole low-pass transfer function at each
         // measured string offset so magnitude and phase refer to the onset.
         std::array<double, 3> componentAmplitudes{};
+        std::array<std::complex<double>, 3> filterResponses{};
         double amplitudeSum = 0.0;
         double minimumAmplitude = std::numeric_limits<double>::max();
         double maximumAmplitude = 0.0;
@@ -234,6 +235,7 @@ public:
                 response * response * response * response;
             if (std::abs(totalResponse) <= 1.0e-9)
                 return result;
+            filterResponses[stringIndex] = totalResponse;
             coefficients[stringIndex] /= totalResponse;
             componentAmplitudes[stringIndex] =
                 2.0 * std::abs(coefficients[stringIndex]);
@@ -259,7 +261,8 @@ public:
                  ++stringIndex) {
                 const double phase = 2.0 * 3.14159265358979323846 *
                     offsetsHz[stringIndex] * observation.timeSeconds;
-                fitted += coefficients[stringIndex] * envelope *
+                fitted += coefficients[stringIndex] *
+                    filterResponses[stringIndex] * envelope *
                     std::complex<double>(std::cos(phase), std::sin(phase));
             }
             residualEnergy += observation.weight *
