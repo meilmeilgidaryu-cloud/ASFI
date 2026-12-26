@@ -1715,7 +1715,7 @@ int main() {
             }
             stiffModeNote[frame] += 0.16f *
                 std::sin(kTwoPi * 1500.0f * time + 0.37f) *
-                std::exp(-time * 12.0f);
+                std::exp(-time * 4.0f);
         }
         const auto stiffModeAnalysis = AnalysisPipeline::analyze(
             stiffModeNote.data(), stiffModeNote.size(), 48000.0f,
@@ -1729,6 +1729,7 @@ int main() {
         for (const auto& mode : stiffModeAnalysis.bodyModes)
             stiffModeDiagnostic += " " + std::to_string(mode.frequency);
         reportTestStage(stiffModeDiagnostic.c_str());
+        assert(std::abs(stiffModeAnalysis.inharmonicityB - stiffModeB) < 0.0012f);
         const auto bodyMode = std::min_element(
             stiffModeAnalysis.bodyModes.begin(),
             stiffModeAnalysis.bodyModes.end(),
