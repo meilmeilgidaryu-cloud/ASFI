@@ -316,8 +316,6 @@ public:
 
         // 5. Refine partials
         auto refined = PartialRefiner::refine(rawPeaks, expectedF0, sampleRate, 40);
-        PartialRefiner::estimatePhases(
-            refined, samples, numSamples, sampleRate, result.onsetDelayMs);
 
         // 6. Inharmonicity from refined peaks
         std::vector<std::pair<float, float>> peaksForInh;
@@ -327,8 +325,13 @@ public:
         auto inh = InharmonicityEstimator::estimate(peaksForInh, expectedF0);
         result.inharmonicityB = inh.B;
 
-        // 7. Convert to engine Partials (blend measured + model)
+        // 7. Convert to engine Partials (blend measured + model).
+        // Estimate phase at each final render frequency, not at the raw peak
+        // frequency used before the inharmonic model blend.
         result.partials = PartialRefiner::toEnginePartials(refined, expectedF0, inh.B);
+        PartialRefiner::estimateEnginePhases(
+            result.partials, samples, numSamples, sampleRate,
+            expectedF0, result.onsetDelayMs);
 
         // Confidence
         float sepQuality = (hEnergy + pEnergy > 1e-8f) ? hEnergy / (hEnergy + pEnergy) : 0.5f;
