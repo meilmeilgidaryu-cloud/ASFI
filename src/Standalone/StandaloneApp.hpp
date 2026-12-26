@@ -459,6 +459,7 @@ public:
     }
 
     void shutdown() {
+        shuttingDown_.store(true, std::memory_order_release);
 #ifdef _WIN32
         window_.destroy();
 #endif
@@ -637,6 +638,7 @@ private:
     std::thread sampleLoadThread_;
     SpscQueue<PresetLoadMessage, 4> presetLoadQueue_;
     std::atomic<bool> sampleLoading_{false};
+    std::atomic<bool> shuttingDown_{false};
 
     std::filesystem::path executableDirectory_() const {
 #ifdef _WIN32
@@ -952,8 +954,11 @@ private:
                     message.success = false;
                     message.status = "PCM sample loading failed with an unknown error.";
                 }
-                while (!presetLoadQueue_.tryPush(std::move(message)))
+                while (!presetLoadQueue_.tryPush(std::move(message))) {
+                    if (shuttingDown_.load(std::memory_order_acquire))
+                        break;
                     std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                }
                 sampleLoading_.store(false, std::memory_order_release);
             });
     }
