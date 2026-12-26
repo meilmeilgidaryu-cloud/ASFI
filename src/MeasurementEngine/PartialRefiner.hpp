@@ -84,6 +84,96 @@ public:
         return refined;
     }
 
+    // Refine CQT peak locations with a continuous-frequency waveform fit.
+    // A narrow bounded search around each CQT peak provides sub-bin pitch
+    // estimates while reusing one Hann window for the entire partial set.
+    static void refineFrequenciesFromWaveform(
+        std::vector<RefinedPartial>& partials,
+        const float* samples, size_t numSamples,
+        float sampleRate, float onsetDelayMs, float attackTime) {
+        if (partials.empty() || !samples || numSamples < 2048 ||
+            !std::isfinite(sampleRate) || sampleRate < 8000.0f ||
+            !std::isfinite(onsetDelayMs) || !std::isfinite(attackTime))
+            return;
+
+        const double startSeconds =
+            std::max(0.0, static_cast<double>(onsetDelayMs) * 0.001) +
+            std::max(0.0, static_cast<double>(attackTime)) * 0.65 + 0.015;
+        const size_t start = std::min(
+            numSamples - 1,
+            static_cast<size_t>(startSeconds * sampleRate));
+        const size_t remaining = numSamples - start;
+        const size_t windowSize = std::min<size_t>(32768, remaining);
+        if (windowSize < static_cast<size_t>(sampleRate * 0.08f) ||
+            windowSize < 2048)
+            return;
+
+        std::vector<float> window(windowSize);
+        const double denominator = static_cast<double>(windowSize - 1);
+        for (size_t i = 0; i < windowSize; ++i) {
+            const double phase = 2.0 * static_cast<double>(kPi) *
+                static_cast<double>(i) / denominator;
+            window[i] = static_cast<float>(0.5 * (1.0 - std::cos(phase)));
+        }
+
+        constexpr double kGoldenRatioConjugate = 0.6180339887498948482;
+        for (auto& partial : partials) {
+            const double initialFrequency = partial.frequency;
+            if (!std::isfinite(initialFrequency) ||
+                initialFrequency < 20.0 ||
+                initialFrequency >= sampleRate * 0.45f ||
+                partial.confidence < 0.10f)
+                continue;
+
+            // CQT's 36 bins/octave plus log-parabolic interpolation normally
+            // leaves less than 1% error. Keep the fit bounded to avoid jumping
+            // to an adjacent partial or a distant noise resonance.
+            double lower = std::max(20.0, initialFrequency * 0.985);
+            double upper = std::min(
+                static_cast<double>(sampleRate) * 0.45,
+                initialFrequency * 1.015);
+            if (upper - lower < 0.05)
+                continue;
+
+            double x1 = upper -
+                kGoldenRatioConjugate * (upper - lower);
+            double x2 = lower +
+                kGoldenRatioConjugate * (upper - lower);
+            double y1 = projectionEnergy_(
+                samples, start, window, sampleRate, x1);
+            double y2 = projectionEnergy_(
+                samples, start, window, sampleRate, x2);
+
+            for (int iteration = 0; iteration < 10; ++iteration) {
+                if (y1 < y2) {
+                    lower = x1;
+                    x1 = x2;
+                    y1 = y2;
+                    x2 = lower +
+                        kGoldenRatioConjugate * (upper - lower);
+                    y2 = projectionEnergy_(
+                        samples, start, window, sampleRate, x2);
+                } else {
+                    upper = x2;
+                    x2 = x1;
+                    y2 = y1;
+                    x1 = upper -
+                        kGoldenRatioConjugate * (upper - lower);
+                    y1 = projectionEnergy_(
+                        samples, start, window, sampleRate, x1);
+                }
+            }
+
+            const double refinedFrequency = 0.5 * (lower + upper);
+            const double edgeTolerance =
+                (initialFrequency * 0.015) * 0.02;
+            if (refinedFrequency <= initialFrequency * 0.985 + edgeTolerance ||
+                refinedFrequency >= initialFrequency * 1.015 - edgeTolerance)
+                continue;
+            partial.frequency = static_cast<float>(refinedFrequency);
+        }
+    }
+
     // Estimate each partial's phase from the original attack waveform.
     // This legacy analysis helper reports phase at the measured onset sample.
     static void estimatePhases(std::vector<RefinedPartial>& partials,
@@ -126,6 +216,42 @@ public:
     }
 
 private:
+    static double projectionEnergy_(
+        const float* samples, size_t start,
+        const std::vector<float>& window,
+        float sampleRate, double frequency) noexcept {
+        const double omega = 2.0 * static_cast<double>(kPi) *
+            frequency / static_cast<double>(sampleRate);
+        const double stepReal = std::cos(omega);
+        const double stepImag = std::sin(omega);
+        double oscillatorReal = 1.0;
+        double oscillatorImag = 0.0;
+        double projectionReal = 0.0;
+        double projectionImag = 0.0;
+
+        for (size_t i = 0; i < window.size(); ++i) {
+            const double value = static_cast<double>(samples[start + i]) *
+                                 static_cast<double>(window[i]);
+            projectionReal += value * oscillatorReal;
+            projectionImag -= value * oscillatorImag;
+            const double nextReal =
+                oscillatorReal * stepReal - oscillatorImag * stepImag;
+            oscillatorImag =
+                oscillatorReal * stepImag + oscillatorImag * stepReal;
+            oscillatorReal = nextReal;
+            if ((i & 1023u) == 1023u) {
+                const double magnitude = std::hypot(
+                    oscillatorReal, oscillatorImag);
+                if (magnitude > 1.0e-12) {
+                    oscillatorReal /= magnitude;
+                    oscillatorImag /= magnitude;
+                }
+            }
+        }
+        return projectionReal * projectionReal +
+               projectionImag * projectionImag;
+    }
+
     static bool estimatePhaseAtFrequency_(
         const float* samples, size_t numSamples, float sampleRate,
         float frequency, float onsetDelayMs, float& phaseRadians) noexcept {

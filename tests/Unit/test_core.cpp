@@ -128,6 +128,44 @@ int main() {
         assert(spectrum.size() >= 20);
     }
 
+    // Sub-bin waveform fitting refines a CQT estimate to the actual sinusoid.
+    {
+        constexpr float sampleRate = 48000.0f;
+        constexpr float trueFrequency = 441.27f;
+        std::vector<float> signal(48000);
+        for (size_t i = 0; i < signal.size(); ++i) {
+            const double phase = 2.0 * static_cast<double>(kPi) *
+                trueFrequency * static_cast<double>(i) / sampleRate;
+            signal[i] = 0.7f * static_cast<float>(std::sin(phase));
+        }
+        PartialRefiner::RefinedPartial partial;
+        partial.frequency = 439.0f;
+        partial.amplitude = 1.0f;
+        partial.confidence = 0.95f;
+        std::vector<PartialRefiner::RefinedPartial> partials{partial};
+        PartialRefiner::refineFrequenciesFromWaveform(
+            partials, signal.data(), signal.size(), sampleRate, 0.0f, 0.01f);
+        assert(std::abs(partials.front().frequency - trueFrequency) < 0.15f);
+    }
+
+    // Key-specific body modes must be retained alongside non-duplicate
+    // global modes, with no temporary vector allocation in the Note On path.
+    {
+        ModalBank bank;
+        bank.prepare(48000.0f);
+        const std::vector<ModalResonatorParams> globalModes{
+            {440.0f, 0.15f, 12.0f, 1.5f},
+            {880.0f, 0.10f, 18.0f, 2.0f}
+        };
+        const std::vector<ModalResonatorParams> keyModes{
+            {440.6f, 0.20f, 16.0f, 1.0f},
+            {660.0f, 0.12f, 14.0f, 2.5f}
+        };
+        bank.setModes(globalModes, keyModes);
+        assert(bank.numModes() == 3);
+        bank.reset();
+    }
+
     // Preset browser always protects the built-in default while allowing
     // any saved measured preset (including factory-derived tones) to be removed.
     MainComponent presetBrowser;

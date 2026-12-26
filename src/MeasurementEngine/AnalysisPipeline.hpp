@@ -329,6 +329,9 @@ public:
 
         // 5. Refine partials
         auto refined = PartialRefiner::refine(rawPeaks, expectedF0, sampleRate, 40);
+        PartialRefiner::refineFrequenciesFromWaveform(
+            refined, samples, numSamples, sampleRate,
+            result.onsetDelayMs, result.attackTime);
 
         // Measure damping independently for each partial using its CQT ridge.
         // This replaces the old harmonic-index-only decay heuristic.

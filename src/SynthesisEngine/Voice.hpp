@@ -107,7 +107,7 @@ public:
         }
         soa_.setFrequencyRatio(pitchBendRatio_);
 
-        modal_.setModes(globalModes.empty() ? key.bodyModes : globalModes);
+        modal_.setModes(globalModes, key.bodyModes);
         // A measured Take already contains the recorded string harmonics and
         // their measured decay. Adding the generic Karplus-Strong loop on top
         // duplicates the fundamental with an unrelated phase/decay and creates
