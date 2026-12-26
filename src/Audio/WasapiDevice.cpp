@@ -19,6 +19,7 @@ namespace sfs {
 
 void WasapiDevice::resetPerformanceStats_() noexcept {
     callbackCount_.store(0, std::memory_order_relaxed);
+    callbackExceptions_.store(0, std::memory_order_relaxed);
     renderDeadlineMisses_.store(0, std::memory_order_relaxed);
     callbackDeadlineMisses_.store(0, std::memory_order_relaxed);
     noFramesAvailableWakeups_.store(0, std::memory_order_relaxed);
@@ -505,7 +506,10 @@ void WasapiDevice::audioThreadFunc() {
             if (callback_)
                 callback_(left, right, framesAvailable);
         } catch (...) {
-            // Never unwind through the Win32 audio thread.
+            // Never unwind through the Win32 audio thread. Preserve the
+            // failure count so a silent block can be distinguished from
+            // a hardware buffer/endpoint failure in AudioDiagnostics.csv.
+            callbackExceptions_.fetch_add(1, std::memory_order_relaxed);
             std::fill_n(left, framesAvailable, 0.0f);
             std::fill_n(right, framesAvailable, 0.0f);
         }
