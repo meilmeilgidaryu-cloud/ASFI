@@ -1691,7 +1691,56 @@ int main() {
     assert(std::abs(resonancePeak->frequency - 1500.0f) < 120.0f);
     assert(resonancePeak->decay >= 0.35f);
     assert(resonancePeak->decay <= 45.0f);
-    reportTestStage("body resonance assertions passed");
+    // A stiff-string upper partial may be >85 cents away from an integer
+    // harmonic. It must remain in the string bank rather than being excited
+    // again as a narrow soundboard mode. A separate decaying body peak remains.
+    reportTestStage("starting: stiff-string body-mode discrimination");
+    {
+        constexpr float stiffModeF0 = 220.0f;
+        constexpr float stiffModeB = 0.0025f;
+        constexpr size_t stiffModeFrames = 48000;
+        std::vector<float> stiffModeNote(stiffModeFrames, 0.0f);
+        const float actualSeventhPartial =
+            inharmonicPartialFreq(stiffModeF0, stiffModeB, 7);
+        for (size_t frame = 0; frame < stiffModeNote.size(); ++frame) {
+            const float time = static_cast<float>(frame) / 48000.0f;
+            const float stringEnvelope = std::exp(-time * 0.85f);
+            for (int harmonic = 1; harmonic <= 10; ++harmonic) {
+                const float order = static_cast<float>(harmonic);
+                const float frequency =
+                    inharmonicPartialFreq(stiffModeF0, stiffModeB, harmonic);
+                const float amplitude = 0.65f * std::pow(order, -1.18f);
+                stiffModeNote[frame] += stringEnvelope * amplitude *
+                    std::sin(kTwoPi * frequency * time + 0.13f * order);
+            }
+            stiffModeNote[frame] += 0.16f *
+                std::sin(kTwoPi * 1500.0f * time + 0.37f) *
+                std::exp(-time * 12.0f);
+        }
+        const auto stiffModeAnalysis = AnalysisPipeline::analyze(
+            stiffModeNote.data(), stiffModeNote.size(), 48000.0f,
+            stiffModeF0);
+        const auto bodyMode = std::min_element(
+            stiffModeAnalysis.bodyModes.begin(),
+            stiffModeAnalysis.bodyModes.end(),
+            [](const ModalResonatorParams& left,
+               const ModalResonatorParams& right) {
+                return std::abs(left.frequency - 1500.0f) <
+                       std::abs(right.frequency - 1500.0f);
+            });
+        assert(bodyMode != stiffModeAnalysis.bodyModes.end());
+        assert(std::abs(bodyMode->frequency - 1500.0f) < 140.0f);
+        const auto falseStringMode = std::find_if(
+            stiffModeAnalysis.bodyModes.begin(),
+            stiffModeAnalysis.bodyModes.end(),
+            [&](const ModalResonatorParams& mode) {
+                return std::abs(1200.0f * std::log2(
+                    mode.frequency / actualSeventhPartial)) < 68.0f;
+            });
+        assert(falseStringMode == stiffModeAnalysis.bodyModes.end());
+    }
+    reportTestStage("completed: stiff-string body-mode discrimination");
+
     for (const auto& partial : resonanceAnalysis.partials) {
         const float frequency =
             resonanceAnalysis.fundamentalHz * partial.frequencyRatio;
