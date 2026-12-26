@@ -408,8 +408,9 @@ public:
             std::to_string(scannedFilesystemEntries) +
                 " filesystem entries scanned | " +
                 std::to_string(discoveredAudioFiles) +
-                " supported audio files | " +
-                std::to_string(named.size()) +
+                " supported audio files discovered | " +
+                std::to_string(filenamePathsParsed) +
+                " filenames parsed | " + std::to_string(named.size()) +
                 " recognized instrument / event samples",
             scannedFilesystemEntries, scannedFilesystemEntries, 0);
         report("Filename scan → filesystem entries=" +
