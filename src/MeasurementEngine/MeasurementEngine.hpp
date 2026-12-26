@@ -10,6 +10,7 @@
 #include "Core/ThreadPool.hpp"
 #include <string>
 #include <vector>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <utility>
