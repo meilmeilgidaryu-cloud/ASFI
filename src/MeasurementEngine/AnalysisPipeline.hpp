@@ -750,7 +750,7 @@ public:
             // uses a conservative transient fallback instead of sustaining
             // uncorrelated noise throughout the note.
             if (peakFrameEnergy > 1.0e-18) {
-                const double onsetThreshold = peakFrameEnergy * 0.01;
+                const double onsetThreshold = peakFrameEnergy * 0.01; // 10% in amplitude (energy ratio 1%)
                 size_t onsetFrame = peakFrame;
                 for (size_t frame = 0; frame <= peakFrame; ++frame) {
                     if (percussiveFrameEnergy[frame] >= onsetThreshold) {
