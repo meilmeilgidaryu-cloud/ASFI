@@ -22,6 +22,7 @@
 #include "Audio/WasapiDevice.hpp"
 #include "VST3/PluginProcessor.hpp"
 #include <algorithm>
+#include <bit>
 #include <iostream>
 #include <cmath>
 #include <cassert>
@@ -281,6 +282,15 @@ int main() {
                 bytes[offset + byte] =
                     static_cast<uint8_t>((value >> (byte * 8)) & 0xffu);
         };
+        auto appendU16 = [&](uint16_t value) {
+            bytes.push_back(static_cast<uint8_t>(value & 0xffu));
+            bytes.push_back(static_cast<uint8_t>(value >> 8));
+        };
+        auto appendU32 = [&](uint32_t value) {
+            for (unsigned int byte = 0; byte < 4; ++byte)
+                bytes.push_back(static_cast<uint8_t>(
+                    (value >> (byte * 8)) & 0xffu));
+        };
         putU16(8, channels);
         putU16(10, bitsPerSample);
         putU32(12, 44100);
@@ -303,15 +313,15 @@ int main() {
             bytes.insert(bytes.end(), std::begin(blockMagic),
                          std::end(blockMagic));
             const int32_t base = deltaEncoded ? padded[0] : 0;
-            putU32(bytes.size(), static_cast<uint32_t>(base));
+            appendU32(static_cast<uint32_t>(base));
             const int16_t blockBits = static_cast<int16_t>(
                 deltaEncoded ? encodedWidth : -static_cast<int>(encodedWidth));
-            putU16(bytes.size(), static_cast<uint16_t>(blockBits));
+            appendU16(static_cast<uint16_t>(blockBits));
             const uint16_t flags = static_cast<uint16_t>(
                 (floatSamples ? 0x0002u : 0u) |
                 (midSide ? 0x0001u : 0u));
-            putU16(bytes.size(), flags);
-            putU32(bytes.size(), 0);
+            appendU16(flags);
+            appendU32(0);
 
             for (size_t frame = 0; frame < 512; ++frame) {
                 int32_t encoded = padded[frame];
@@ -401,7 +411,7 @@ int main() {
     }
     const WavData corruptNcw = WavLoader::load(corruptNcwPath.string());
     assert(!corruptNcw.valid);
-    assert(corruptNcw.error.find("signature") != std::string::npos);
+    assert(corruptNcw.error.find("Truncated NCW") != std::string::npos);
 
     // AIFF uses big-endian chunk metadata, signed PCM samples, and an 80-bit
     // extended sample-rate field. Decode a known 44.1 kHz mono fixture.
@@ -733,7 +743,7 @@ int main() {
     // The discovered fixtures include WAV, RF64, RIFX, AIFF, AIFC, FLAC,
     // WAVE_FORMAT_EXTENSIBLE, and a deliberately truncated WAV.
     const auto discoveredAudio = WavLoader::findAudioFiles(wavTestDir.string());
-    assert(discoveredAudio.size() == 10);
+    assert(discoveredAudio.size() == 15);
 
     // SFZ path normalization works on both Windows and POSIX and malformed
     // integer opcodes are ignored rather than throwing out of measurement.
