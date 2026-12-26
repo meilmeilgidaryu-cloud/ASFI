@@ -2249,6 +2249,23 @@ int main() {
         std::max(1.0e-8f, std::min(boundaryLowGain, boundaryHighGain));
     assert(boundaryGainRatio < 1.05f);
 
+    // Check all MIDI values: the measured loudness curve must rise
+    // monotonically and no adjacent velocity step may create a sudden jump.
+    float previousVelocityGain = 0.0f;
+    for (int velocity = 1; velocity <= 127; ++velocity) {
+        const KeyProfile velocityKey = velocityManager.blendedKey(60, velocity);
+        assert(!velocityKey.partials.empty());
+        const float currentGain = velocityKey.partials[0].amplitude;
+        assert(currentGain + 1.0e-6f >= previousVelocityGain);
+        if (previousVelocityGain > 0.0f) {
+            const float adjacentRatio =
+                std::max(currentGain, previousVelocityGain) /
+                std::max(1.0e-8f, std::min(currentGain, previousVelocityGain));
+            assert(adjacentRatio < 1.05f);
+        }
+        previousVelocityGain = currentGain;
+    }
+
     // Changing the attack scale must move the measured decay start by the
     // same amount; otherwise the broadband tail begins before the attack ends.
     measuredTakeSet.takes[0].decay.stages[0] = {0.025f, 1.0f};
