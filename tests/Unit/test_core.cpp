@@ -67,6 +67,26 @@ int main() {
     assert(copiedLogText.find("\r\nMeasurement event 249") != std::string::npos);
     assert(copiedLogText.find("Measurement event 248") != std::string::npos);
 
+    // Long-running measurement stages must keep producing readable progress
+    // history even when the overall percentage does not cross a 10% boundary.
+    MeasurementStudioState progressLog;
+    const auto progressStart =
+        std::chrono::steady_clock::time_point{} + std::chrono::seconds(1);
+    assert(progressLog.shouldAppendProgressLog(
+        "Merging filename metadata", 0.08f, progressStart));
+    assert(!progressLog.shouldAppendProgressLog(
+        "Merging filename metadata", 0.081f,
+        progressStart + std::chrono::seconds(2)));
+    assert(progressLog.shouldAppendProgressLog(
+        "Merging filename metadata", 0.082f,
+        progressStart + std::chrono::seconds(3)));
+    assert(progressLog.shouldAppendProgressLog(
+        "Classifying sample recordings", 0.085f,
+        progressStart + std::chrono::milliseconds(3100)));
+    assert(progressLog.shouldAppendProgressLog(
+        "Classifying sample recordings", 0.10f,
+        progressStart + std::chrono::milliseconds(3200)));
+
     auto reportTestStage = [](const char* stage) {
         std::cerr << "[ASFI test] " << stage << std::endl;
     };
@@ -186,6 +206,42 @@ int main() {
     assert(stereoWav.rightSamples[1] < -0.9999f);
     const auto discoveredWavs = WavLoader::findWavFiles(wavTestDir.string());
     assert(discoveredWavs.size() == 1);
+
+    size_t discoveryProgressCallbacks = 0;
+    size_t lastDiscoveredAudioCount = 0;
+    size_t lastScannedEntryCount = 0;
+    std::string lastDiscoveredAudioPath;
+    const auto discoveredWithProgress = WavLoader::findAudioFiles(
+        wavTestDir.string(),
+        [&](size_t count, size_t scanned, const std::string& path) {
+            ++discoveryProgressCallbacks;
+            lastDiscoveredAudioCount = count;
+            lastScannedEntryCount = scanned;
+            lastDiscoveredAudioPath = path;
+        });
+    assert(discoveredWithProgress.size() == 1);
+    assert(discoveryProgressCallbacks >= 1);
+    assert(lastDiscoveredAudioCount == 1);
+    assert(lastScannedEntryCount >= 1);
+    assert(std::filesystem::path(lastDiscoveredAudioPath).filename() ==
+           wavPath.filename());
+
+    size_t filenameParseCallbacks = 0;
+    size_t lastFilenameParseCompleted = 0;
+    size_t lastFilenameParseTotal = 0;
+    const auto parsedFilenameSamples = KontaktMapper::scanLibrary(
+        wavTestDir.string(), {},
+        [&](size_t completed, size_t total, const std::string& path) {
+            ++filenameParseCallbacks;
+            lastFilenameParseCompleted = completed;
+            lastFilenameParseTotal = total;
+            assert(std::filesystem::path(path).filename() ==
+                   wavPath.filename());
+        });
+    assert(parsedFilenameSamples.empty());
+    assert(filenameParseCallbacks == 1);
+    assert(lastFilenameParseCompleted == 1);
+    assert(lastFilenameParseTotal == 1);
 
     // AIFF uses big-endian chunk metadata, signed PCM samples, and an 80-bit
     // extended sample-rate field. Decode a known 44.1 kHz mono fixture.

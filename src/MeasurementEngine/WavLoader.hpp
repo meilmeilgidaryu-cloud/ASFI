@@ -8,7 +8,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <chrono>
 #include <filesystem>
+#include <functional>
 #include <fstream>
 #include <limits>
 #include <string>
@@ -525,7 +527,8 @@ public:
     }
 
     static std::vector<std::string> findAudioFiles(
-        const std::string& directory) {
+        const std::string& directory,
+        const std::function<void(size_t, size_t, const std::string&)>& progress = {}) {
         std::vector<std::string> files;
         std::error_code error;
         const auto root = std::filesystem::u8path(directory);
@@ -533,8 +536,13 @@ public:
             root, std::filesystem::directory_options::skip_permission_denied,
             error);
         const std::filesystem::recursive_directory_iterator end;
+        size_t scannedEntries = 0;
+        size_t lastReportedEntryCount = 0;
+        auto lastProgressAt = std::chrono::steady_clock::time_point{};
 
         while (!error && it != end) {
+            if (progress)
+                ++scannedEntries;
             std::error_code entryError;
             if (it->is_regular_file(entryError) && !entryError) {
                 auto extension8 = it->path().extension().u8string();
@@ -558,12 +566,32 @@ public:
                 }
             }
 
+            if (progress) {
+                const auto now = std::chrono::steady_clock::now();
+                if (scannedEntries == 1 ||
+                    now - lastProgressAt >= std::chrono::milliseconds(250)) {
+                    const auto path8 = it->path().u8string();
+                    const std::string currentPath(
+                        reinterpret_cast<const char*>(path8.data()),
+                        path8.size());
+                    progress(files.size(), scannedEntries, currentPath);
+                    lastProgressAt = now;
+                    lastReportedEntryCount = scannedEntries;
+                }
+            }
+
             it.increment(error);
             if (error)
                 error.clear();
         }
 
         std::sort(files.begin(), files.end());
+        if (progress && scannedEntries != lastReportedEntryCount &&
+            scannedEntries > 0) {
+            const std::string finalPath = files.empty()
+                ? directory : files.back();
+            progress(files.size(), scannedEntries, finalPath);
+        }
         return files;
     }
 

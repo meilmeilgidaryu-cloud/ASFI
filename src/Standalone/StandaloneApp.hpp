@@ -309,6 +309,13 @@ public:
             : path;
         gui_.measurement().lastProgressLogBucket = -1;
         gui_.measurement().lastProgressLogStage.clear();
+        gui_.measurement().lastProgressLogAt = {};
+        gui_.measurement().lastProgressWatchdogLogAt =
+            std::chrono::steady_clock::now();
+        gui_.measurement().hasProgressLogTimestamp = false;
+        gui_.measurement().lastProgressAt =
+            gui_.measurement().lastProgressWatchdogLogAt;
+        gui_.measurement().hasProgressTimestamp = true;
         gui_.measurement().libraryPath = path;
         gui_.measurement().phase = MeasurementStudioState::Phase::SelectingLibrary;
         gui_.measurement().statusMessage = "Starting measurement...";
@@ -1004,6 +1011,7 @@ private:
             }
             const auto& progress = measurementMessage.progress;
             state.lastProgressAt = std::chrono::steady_clock::now();
+            state.lastProgressWatchdogLogAt = state.lastProgressAt;
             state.hasProgressTimestamp = true;
             state.progress = progress.overallProgress;
             state.stageMessage = progress.stage.empty()
@@ -1016,21 +1024,21 @@ private:
             state.activeWorkers = progress.activeWorkers;
             state.keysCompleted = progress.keysCompleted;
 
-            // Keep the scrollable log useful rather than flooding it with
-            // every heartbeat: record each new stage and each 10% milestone.
-            const int progressBucket = static_cast<int>(
-                std::floor(progress.overallProgress * 10.0f));
-            if (state.stageMessage != state.lastProgressLogStage ||
-                progressBucket > state.lastProgressLogBucket) {
+            // Preserve stage and 10% milestone entries, with a short
+            // heartbeat so long-running stages remain visibly active.
+            if (state.shouldAppendProgressLog(
+                    state.stageMessage, progress.overallProgress,
+                    state.lastProgressAt)) {
                 std::string entry = "[" + state.stageMessage + "]";
                 if (!state.detailMessage.empty())
                     entry += " " + state.detailMessage;
                 if (progress.total > 0)
                     entry += " (" + std::to_string(progress.completed) +
                              "/" + std::to_string(progress.total) + ")";
+                if (progress.activeWorkers > 0)
+                    entry += " | workers=" +
+                             std::to_string(progress.activeWorkers);
                 state.addLog(entry);
-                state.lastProgressLogStage = state.stageMessage;
-                state.lastProgressLogBucket = progressBucket;
             }
 
             state.phase = measurementMessage.complete
@@ -1042,6 +1050,37 @@ private:
                 : MeasurementStudioState::Phase::Analyzing;
             if (measurementMessage.complete)
                 gui_.statusText = measurementMessage.status;
+        }
+
+        // A progress callback can be absent while a scan or decoder is blocked.
+        // Report the quiet interval explicitly instead of implying that the
+        // worker is idle or that a hardware audio underrun occurred.
+        auto& measurementState = gui_.measurement();
+        const auto monitorNow = std::chrono::steady_clock::now();
+        if (measuring_.load(std::memory_order_acquire) &&
+            measurementState.hasProgressTimestamp &&
+            monitorNow - measurementState.lastProgressAt >=
+                std::chrono::seconds(5) &&
+            monitorNow - measurementState.lastProgressWatchdogLogAt >=
+                std::chrono::seconds(5)) {
+            const auto quietSeconds =
+                std::chrono::duration_cast<std::chrono::seconds>(
+                    monitorNow - measurementState.lastProgressAt).count();
+            std::string monitorEntry =
+                "[Measurement monitor] No progress callback for " +
+                std::to_string(quietSeconds) + " s";
+            if (!measurementState.stageMessage.empty())
+                monitorEntry += " | stage: " +
+                                measurementState.stageMessage;
+            if (measurementState.stageTotal > 0)
+                monitorEntry += " | items: " +
+                    std::to_string(measurementState.stageCompleted) + "/" +
+                    std::to_string(measurementState.stageTotal);
+            if (!measurementState.detailMessage.empty())
+                monitorEntry += " | last detail: " +
+                                measurementState.detailMessage;
+            measurementState.addLog(monitorEntry);
+            measurementState.lastProgressWatchdogLogAt = monitorNow;
         }
 
         gui_.updateOutputMeter(outputPeakLeft_.load(std::memory_order_relaxed),

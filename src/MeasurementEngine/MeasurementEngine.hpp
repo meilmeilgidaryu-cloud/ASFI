@@ -361,14 +361,58 @@ public:
                 selectedSfzFile);
         }
         emitProgress_(0.06f, "Scanning sample filenames",
-                      "Discovering WAV / AIFF / FLAC files and reading note, velocity, RR and mic hints",
+                      "Discovering supported audio files and reading note, velocity, RR and mic hints",
                       0, 0, 0);
-        auto named = KontaktMapper::scanLibrary(directory);
-        emitProgress_(0.08f, "Sample filename scan complete",
-                      std::to_string(named.size()) +
-                          " filename-derived sample records found",
-                      named.size(), named.size(), 0);
-        report("Filename scan → " + std::to_string(named.size()));
+        auto filenameParseLastReport = std::chrono::steady_clock::now();
+        size_t scannedFilesystemEntries = 0;
+        size_t discoveredAudioFiles = 0;
+        size_t filenamePathsParsed = 0;
+        auto named = KontaktMapper::scanLibrary(
+            directory,
+            [this, &scannedFilesystemEntries, &discoveredAudioFiles](
+                size_t discovered, size_t scanned, const std::string& path) {
+                if (cancellationRequested())
+                    throw std::runtime_error("Measurement cancelled");
+                scannedFilesystemEntries = scanned;
+                discoveredAudioFiles = discovered;
+                // WavLoader already rate-limits discovery callbacks to 250 ms.
+                // Forward each one so the final counters are never lost to a
+                // second, independent throttle.
+                emitProgress_(
+                    0.06f, "Discovering audio files",
+                    "Scanned " + std::to_string(scanned) +
+                        " filesystem entries; found " +
+                        std::to_string(discovered) +
+                        " supported audio files | " + sampleFileName_(path),
+                    scanned, 0, 0);
+            },
+            [this, &filenameParseLastReport, &filenamePathsParsed](
+                size_t completed, size_t total, const std::string& path) {
+                if (cancellationRequested())
+                    throw std::runtime_error("Measurement cancelled");
+                filenamePathsParsed = completed;
+                if (!progressDue_(filenameParseLastReport, completed, total))
+                    return;
+                emitProgress_(
+                    stageProgress_(0.06f, 0.02f, completed, total),
+                    "Reading filename metadata",
+                    sampleFileName_(path),
+                    completed, total, 0);
+            });
+        emitProgress_(
+            0.08f, "Sample filename scan complete",
+            std::to_string(scannedFilesystemEntries) +
+                " filesystem entries scanned | " +
+                std::to_string(discoveredAudioFiles) +
+                " supported audio files discovered | " +
+                std::to_string(filenamePathsParsed) +
+                " filenames parsed | " + std::to_string(named.size()) +
+                " recognized instrument / event samples",
+            scannedFilesystemEntries, scannedFilesystemEntries, 0);
+        report("Filename scan → filesystem entries=" +
+            std::to_string(scannedFilesystemEntries) +
+            ", audio files=" + std::to_string(discoveredAudioFiles) +
+            ", recognized samples=" + std::to_string(named.size()));
         if (allSamples.empty()) {
             allSamples = named;
         } else {
