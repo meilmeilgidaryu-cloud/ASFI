@@ -17,6 +17,7 @@
 #include "MeasurementEngine/WavLoader.hpp"
 #include "MeasurementEngine/SfzParser.hpp"
 #include "MeasurementEngine/VelocityPitchDiagnostics.hpp"
+#include "MeasurementEngine/UnisonPartialPhasorEstimator.hpp"
 #include "VoiceManager/VoiceManager.hpp"
 #include "SynthesisEngine/Voice.hpp"
 #include "MIDI/MidiHandler.hpp"
@@ -1721,6 +1722,57 @@ int main() {
         assert(singleString.detuneCents[2] == 0.0f);
     }
 
+    // A controlled synthetic partial must recover independent per-string
+    // onset magnitudes and phases, not just the shared frequency offsets.
+    {
+        constexpr float sampleRate = 48000.0f;
+        constexpr float centerFrequency = 1760.0f;
+        constexpr size_t frames = 120000;
+        const std::array<float, 3> detunes{-2.4f, 0.0f, 2.4f};
+        const std::array<float, 3> amplitudes{0.45f, 0.40f, 0.35f};
+        const std::array<float, 3> phases{0.20f, -0.80f, 1.10f};
+        std::vector<float> signal(frames, 0.0f);
+        for (size_t frame = 0; frame < frames; ++frame) {
+            const float time = static_cast<float>(frame) / sampleRate;
+            const float envelope = std::exp(-0.18f * time);
+            for (size_t stringIndex = 0; stringIndex < 3; ++stringIndex) {
+                const float frequency =
+                    centerFrequency * centsToRatio(detunes[stringIndex]);
+                signal[frame] += envelope * amplitudes[stringIndex] *
+                    std::cos(kTwoPi * frequency * time + phases[stringIndex]);
+            }
+        }
+
+        const auto fit = UnisonPartialPhasorEstimator::estimate(
+            signal.data(), signal.size(), sampleRate, centerFrequency, 3,
+            detunes, 0.0f, 0.005f, 0.18f);
+        assert(fit.measured);
+        assert(fit.stringCount == 3);
+        const float amplitudeSum = amplitudes[0] + amplitudes[1] + amplitudes[2];
+        for (size_t stringIndex = 0; stringIndex < 3; ++stringIndex) {
+            const float expectedWeight = amplitudes[stringIndex] / amplitudeSum;
+            assert(std::abs(fit.amplitudeWeights[stringIndex] -
+                            expectedWeight) < 0.035f);
+            const float phaseError = std::remainder(
+                fit.phaseRadians[stringIndex] - phases[stringIndex],
+                2.0f * kPi);
+            assert(std::abs(phaseError) < 0.18f);
+            assert(std::abs(fit.frequencyRatios[stringIndex] -
+                            centsToRatio(detunes[stringIndex])) < 1.0e-6f);
+        }
+
+        std::vector<float> oneString(frames, 0.0f);
+        for (size_t frame = 0; frame < frames; ++frame) {
+            const float time = static_cast<float>(frame) / sampleRate;
+            oneString[frame] =
+                0.7f * std::cos(kTwoPi * centerFrequency * time + 0.4f);
+        }
+        const auto rejected = UnisonPartialPhasorEstimator::estimate(
+            oneString.data(), oneString.size(), sampleRate, centerFrequency,
+            3, detunes, 0.0f, 0.005f, 0.0f);
+        assert(!rejected.measured);
+    }
+
     // Verify the complete analysis path can recover unison offsets from a
     // multi-string piano note, not just from a pre-isolated synthetic partial.
     {
@@ -1756,47 +1808,57 @@ int main() {
         for (size_t stringIndex = 0; stringIndex < 3; ++stringIndex)
             assert(std::abs(analysis.stringDetuneCents[stringIndex] -
                             cents[stringIndex]) < 0.65f);
+        assert(analysis.unisonPartials.size() == analysis.partials.size());
+        assert(std::any_of(analysis.unisonPartials.begin(),
+                           analysis.unisonPartials.end(),
+                           [](const UnisonPartialPhasors& value) {
+                               return value.measured;
+                           }));
     }
 
-    // The analysis may estimate the split tuning of multiple piano strings,
-    // but the retained Partial is still one aggregate complex phasor. Do not
-    // fan it out into independently detuned oscillators until per-string
-    // amplitude and phase have also been measured.
+    // Measured tuning metadata alone is not enough to create individual
+    // strings. Only a matching, normalized per-partial complex phasor enables
+    // multi-lane synthesis; incomplete/corrupt data falls back to one lane.
     {
         KeyProfile unresolvedKey;
         unresolvedKey.numStrings = 3;
-        std::array<float, StringExcitationModel::kMaximumStrings> detunes{};
-        assert(StringExcitationModel::resolveDetunings(
-                   unresolvedKey, detunes) == 1);
-        assert(detunes[0] == 0.0f && detunes[1] == 0.0f && detunes[2] == 0.0f);
+        unresolvedKey.stringDetuneCents = {-2.4f, 0.0f, 2.4f};
+        unresolvedKey.partials.push_back(
+            {1.0f, 0.8f, 0.2f, 2.0f, 0.01f, 0.9f});
+        assert(StringExcitationModel::resolvePartialPhasors(
+                   unresolvedKey, 0) == nullptr);
 
-        KeyProfile measuredUnisonKey;
-        measuredUnisonKey.numStrings = 3;
-        measuredUnisonKey.stringDetuneCents = {-2.4f, 0.0f, 2.4f};
-        assert(StringExcitationModel::resolveDetunings(
-                   measuredUnisonKey, detunes) == 1);
-        assert(detunes[0] == 0.0f && detunes[1] == 0.0f && detunes[2] == 0.0f);
-        // Measurement metadata is preserved; only unsupported synthetic
-        // per-string phase relationships are withheld from the renderer.
-        assert(measuredUnisonKey.numStrings == 3);
-        assert(std::abs(measuredUnisonKey.stringDetuneCents[0] + 2.4f) < 1.0e-6f);
-        assert(std::abs(measuredUnisonKey.stringDetuneCents[2] - 2.4f) < 1.0e-6f);
-
-        KeyProfile bassUnisonKey;
-        bassUnisonKey.numStrings = 1;
-        bassUnisonKey.stringDetuneCents = {4.0f, 0.0f, 0.0f};
-        assert(StringExcitationModel::resolveDetunings(
-                   bassUnisonKey, detunes) == 1);
-        assert(detunes[0] == 0.0f);
-
-        KeyProfile malformedUnisonKey;
-        malformedUnisonKey.numStrings = 3;
-        malformedUnisonKey.stringDetuneCents = {
-            std::numeric_limits<float>::quiet_NaN(), 100.0f, -100.0f
+        auto& keyPhasors = unresolvedKey.unisonPartials.emplace_back();
+        keyPhasors.frequencyRatios = {
+            centsToRatio(-2.4f), 1.0f, centsToRatio(2.4f)
         };
-        assert(StringExcitationModel::resolveDetunings(
-                   malformedUnisonKey, detunes) == 1);
-        assert(detunes[0] == 0.0f && detunes[1] == 0.0f && detunes[2] == 0.0f);
+        keyPhasors.amplitudeWeights = {0.35f, 0.32f, 0.33f};
+        keyPhasors.phaseRadians = {0.2f, -0.8f, 1.1f};
+        keyPhasors.confidence = 0.92f;
+        keyPhasors.stringCount = 3;
+        keyPhasors.measured = true;
+        const auto* resolved =
+            StringExcitationModel::resolvePartialPhasors(unresolvedKey, 0);
+        assert(resolved != nullptr && resolved->stringCount == 3);
+
+        KeyProfile malformedKey = unresolvedKey;
+        malformedKey.unisonPartials[0].amplitudeWeights = {0.5f, 0.5f, 0.5f};
+        assert(StringExcitationModel::resolvePartialPhasors(
+                   malformedKey, 0) == nullptr);
+
+        KeyProfile lowConfidenceKey = unresolvedKey;
+        lowConfidenceKey.unisonPartials[0].confidence = 0.3f;
+        assert(StringExcitationModel::resolvePartialPhasors(
+                   lowConfidenceKey, 0) == nullptr);
+
+        KeyProfile singleStringKey;
+        singleStringKey.numStrings = 1;
+        singleStringKey.partials = unresolvedKey.partials;
+        singleStringKey.unisonPartials = unresolvedKey.unisonPartials;
+        assert(StringExcitationModel::resolvePartialPhasors(
+                   singleStringKey, 0) == nullptr);
+
+        std::array<float, StringExcitationModel::kMaximumStrings> detunes{};
         assert(ResonatorSoA::kMax == kMaxPartialsPerVoice * 3);
         assert(StringExcitationModel::frequencyWithDetuning(440.0f, -1.0f) <
                440.0f);
