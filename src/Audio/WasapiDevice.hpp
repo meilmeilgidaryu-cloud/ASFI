@@ -6,6 +6,8 @@
 #include <functional>
 #include <atomic>
 #include <mutex>
+#include <algorithm>
+#include <cstdint>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -35,8 +37,37 @@ struct AudioSettings {
     int sampleRate = 48000;
     int bufferSize = 256;
     int numChannels = 2;
+    // false: WASAPI shared mode (Windows audio engine).
+    // true: WASAPI exclusive mode (endpoint format/period requested directly).
     bool exclusiveMode = false;
 };
+
+// IAudioClient3 accepts only periods aligned to the endpoint's shared-mode
+// fundamental period. Map a user's requested frame count to the nearest
+// supported period without exceeding the advertised range.
+inline uint32_t resolveWasapiSharedPeriodFrames(
+    uint32_t requestedFrames, uint32_t fundamentalFrames,
+    uint32_t minimumFrames, uint32_t maximumFrames) noexcept {
+    if (fundamentalFrames == 0 || minimumFrames == 0 ||
+        maximumFrames < minimumFrames)
+        return 0;
+
+    // IAudioClient3 requires PeriodInFrames to be an integer multiple of the
+    // fundamental period. The minimum period is a lower bound, not an offset.
+    const uint64_t minMultiple =
+        (static_cast<uint64_t>(minimumFrames) + fundamentalFrames - 1u) /
+        fundamentalFrames;
+    const uint64_t maxMultiple = maximumFrames / fundamentalFrames;
+    if (minMultiple > maxMultiple)
+        return 0;
+
+    const uint64_t roundedMultiple =
+        (static_cast<uint64_t>(requestedFrames) + fundamentalFrames / 2u) /
+        fundamentalFrames;
+    const uint64_t selectedMultiple = std::min(
+        maxMultiple, std::max(minMultiple, roundedMultiple));
+    return static_cast<uint32_t>(selectedMultiple * fundamentalFrames);
+}
 
 // Lock-free snapshot of the most recent WASAPI render activity. Deadline
 // overruns measure processing time against the available frame budget; they
@@ -128,7 +159,7 @@ private:
     static void updateMaximum_(std::atomic<float>& target, float value) noexcept;
 
 #ifdef _WIN32
-    bool startSharedMode(const AudioSettings& settings);
+    bool startAudioStream(const AudioSettings& settings);
     void audioThreadFunc();
     static DWORD WINAPI audioThreadProc(LPVOID param);
 

@@ -62,6 +62,7 @@ add_library(sfs_measurement STATIC
     src/MeasurementEngine/KontaktMapper.hpp
     src/MeasurementEngine/SfzParser.hpp
     src/MeasurementEngine/FlacDecoder.cpp
+    src/MeasurementEngine/NcwDecoder.cpp
     src/MeasurementEngine/MediaFoundationDecoder.cpp)
 target_link_libraries(sfs_measurement PUBLIC sfs_core sfs_dsp)
 target_include_directories(sfs_measurement PUBLIC

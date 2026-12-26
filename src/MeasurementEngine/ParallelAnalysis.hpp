@@ -21,6 +21,7 @@ struct ParallelNoteJob {
     MicSlot mic = MicSlot::Close;
     std::string path;
     float velocityCenter = 0.75f;
+    float pitchTuneCents = 0.0f;
     int midiVelocityMin = 1;
     int midiVelocityMax = 127;
     int roundRobinIndex = 0;
@@ -35,6 +36,15 @@ struct ParallelNoteJob {
     std::string takeId;
     std::string micName;
 };
+
+// Convert an SFZ tuning/transpose offset to the frequency multiplier used
+// by the algorithmic profile. Invalid metadata is ignored, not guessed.
+inline float sfzPitchAdjustmentRatio(float tuneCents) noexcept {
+    if (!std::isfinite(tuneCents))
+        return 1.0f;
+    const float boundedCents = std::clamp(tuneCents, -2400.0f, 2400.0f);
+    return std::exp2(boundedCents / 1200.0f);
+}
 
 enum class ParallelAnalysisFailure : uint8_t {
     None = 0,
@@ -110,12 +120,17 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
                                 wav.samples.data(), wav.samples.size(),
                                 static_cast<float>(wav.sampleRate), expectedF0,
                                 left, right);
+                            const float mappingPitchRatio =
+                                sfzPitchAdjustmentRatio(jobs[i].pitchTuneCents);
 
                             KeyProfile key;
-                            key.fundamentalHz = analysis.fundamentalHz;
+                            key.fundamentalHz =
+                                analysis.fundamentalHz * mappingPitchRatio;
                             key.inharmonicityB = analysis.inharmonicityB;
                             key.partials = analysis.partials;
                             key.bodyModes = analysis.bodyModes;
+                            for (auto& mode : key.bodyModes)
+                                mode.frequency *= mappingPitchRatio;
                             key.decay = analysis.decay;
                             key.residual = analysis.residual;
                             key.onsetDelayMs = analysis.onsetDelayMs;
@@ -153,7 +168,8 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
                             take.micElevationDegrees = jobs[i].micElevationDegrees;
                             take.micDirectionMeasured = jobs[i].micDirectionMeasured;
                             take.velocityRangeKnown = jobs[i].velocityRangeKnown;
-                            take.fundamentalHz = analysis.fundamentalHz;
+                            take.fundamentalHz =
+                                analysis.fundamentalHz * mappingPitchRatio;
                             take.inharmonicityB = analysis.inharmonicityB;
                             take.attackDelayMs = analysis.onsetDelayMs;
                             take.attackTime = analysis.attackTime;
@@ -170,6 +186,8 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
                             take.spectralBandEnergy = analysis.spectralBandEnergy;
                             take.partials = result.key.partials;
                             take.bodyModes = analysis.bodyModes;
+                            for (auto& mode : take.bodyModes)
+                                mode.frequency *= mappingPitchRatio;
                             take.decay = analysis.decay;
                             take.residual = analysis.residual;
                             take.confidence = analysis.confidence;

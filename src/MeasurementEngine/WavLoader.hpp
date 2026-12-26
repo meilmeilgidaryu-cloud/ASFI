@@ -33,6 +33,7 @@ struct WavData {
 };
 
 WavData loadFlacAudio(const std::string& path);
+WavData loadNcwAudio(const std::string& path);
 bool initializeMediaFoundation() noexcept;
 void shutdownMediaFoundation() noexcept;
 WavData loadMediaFoundationAudio(const std::string& path);
@@ -67,6 +68,17 @@ public:
             return loadAiff(path);
         if (std::memcmp(riff, "fLaC", 4) == 0)
             return loadFlacAudio(path);
+        // NCW is a Kontakt audio container, not a WAV stream. Route its
+        // signature (or extension, for a useful invalid-signature message)
+        // to the dedicated bounded decoder before Media Foundation fallback.
+        const auto extension8 = std::filesystem::u8path(path).extension().u8string();
+        std::string extension(
+            reinterpret_cast<const char*>(extension8.data()), extension8.size());
+        std::transform(extension.begin(), extension.end(), extension.begin(),
+            [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+        if (std::memcmp(riff, "\x01\xA8\x9E\xD6", 4) == 0 ||
+            extension == ".ncw")
+            return loadNcwAudio(path);
 
         const bool bigEndian = std::memcmp(riff, "RIFX", 4) == 0;
         const bool rf64 = std::memcmp(riff, "RF64", 4) == 0;
@@ -556,8 +568,9 @@ public:
                 if (extension == ".wav" || extension == ".wave" ||
                     extension == ".rf64" || extension == ".aiff" ||
                     extension == ".aif" || extension == ".aifc" ||
-                    extension == ".flac" || extension == ".mp3" ||
-                    extension == ".m4a" || extension == ".aac" ||
+                    extension == ".flac" || extension == ".ncw" ||
+                    extension == ".mp3" || extension == ".m4a" ||
+                    extension == ".aac" ||
                     extension == ".wma" || extension == ".mp4") {
                     const auto path8 = it->path().u8string();
                     files.emplace_back(

@@ -7,7 +7,7 @@
 
 A professional virtual instrument that:
 
-- Measures existing sample libraries (WAV, AIFF/AIF, selected AIFC PCM/float, FLAC + SFZ/Kontakt mapping).
+- Measures existing sample libraries (WAV, AIFF/AIF, selected AIFC PCM/float, FLAC, Kontakt NCW + SFZ/Kontakt filename mapping).
 - Extracts mathematical instrument models (no PCM retained)
 - Synthesizes sound in real-time using pure algorithmic DSP only
 - Never plays back samples, wavetables, grains, or recorded audio
@@ -60,9 +60,15 @@ The computer keyboard can also play chromatic notes: the lower row
 F1-F5 switch between the five pages. The Sound page organizes the full
 parameter set into envelope, resonance/space, and microphone sections. The
 Measurement page provides folder selection, detailed progress, and a complete
-scrollable/copyable analysis log. The Settings page lets you select a Windows
-WASAPI output endpoint, a WinMM MIDI input, and a polyphony limit of 64, 128,
-256, or 384 voices (or use the custom polyphony slider).
+scrollable/copyable analysis log. The Settings page lets you select a Windows audio output endpoint,
+WASAPI Shared or WASAPI Exclusive mode, sample rates (44.1, 48, 88.2, or
+96 kHz), and buffer sizes (64 through 6912 frames), as well as a WinMM MIDI
+input and a polyphony limit of 64, 128, 256, or 384 voices (or use the custom
+polyphony slider). Shared mode negotiates the closest endpoint-supported
+IAudioClient3 period where available; exclusive mode requests the selected
+sample rate and buffer duration. The active rate and frame count are shown
+separately from the requested settings. Unsupported changes restore the
+previous working configuration. An ASIO backend is not included in this build.
 
 The Presets page lists the built-in default and saved measured instruments.
 Select a tone and use **LOAD SELECTED PRESET** to activate it. Any saved
@@ -91,9 +97,13 @@ coordinate macros, and the Windows stack overflow caused by the large voice arra
 A scalar and block voice-rendering path, stable per-voice key storage, and CTest smoke tests
 are included.
 
-The standalone now has an event-driven WASAPI shared-mode renderer with endpoint mix-format
-detection and float/PCM output conversion. It also opens native Windows WinMM MIDI inputs and
-decodes Note On, Note Off, Control Change, and Pitch Bend messages. MIDI and GUI events are
+The standalone now has an event-driven WASAPI renderer supporting shared mode and
+exclusive mode. It validates the requested endpoint format, negotiates shared-mode periods
+through IAudioClient3 when available, and requests an exclusive-mode duration based on the
+selected buffer size. If an endpoint rejects a requested configuration, the standalone restores
+the previous working configuration. Output conversion supports the endpoint's float/PCM mix
+representation. It also opens native Windows WinMM MIDI inputs and decodes Note On, Note Off,
+Control Change, and Pitch Bend messages. MIDI and GUI events are
 routed through separate single-producer/single-consumer queues; GUI model updates are handed
 back to the UI thread. The synthesis engine is prepared at the endpoint's actual sample rate
 before the audio thread starts.
@@ -159,3 +169,48 @@ See `docs/` for architecture, design, and the current development roadmap.
 ## License
 
 See LICENSE file.
+
+## Acoustic Analysis Precision and Performance
+
+The measurement path now performs a weighted log-domain fit of multi-stage
+amplitude decay, estimates tuning and stiff-string inharmonicity jointly from
+the measured lower partials, and measures the decay rate of each partial from
+its own time-frequency ridge. CQT peaks are further refined against the
+original transient measurement buffer with a bounded continuous-frequency
+search. HPSS median filtering reuses scratch storage instead of allocating a
+temporary vector for each spectrogram cell.
+
+The synthesis path consumes the measured per-partial damping and combines
+per-key body modes with non-duplicate instrument-wide modes. The modal merge
+uses fixed-capacity storage and does not allocate a temporary container on the
+Note On path. Measurement audio is used transiently; the instrument remains
+algorithmic and does not retain or replay PCM samples.
+
+These improvements increase numerical consistency and reduce avoidable memory
+overhead, but they do not establish universal 100% physical reconstruction.
+Complete characterization still depends on accessible source material covering
+every required key, MIDI velocity, take/round-robin, articulation, microphone,
+pedal state, and release/mechanical event. Unsupported or unavailable source
+data must remain explicitly unmeasured rather than being fabricated.
+
+SFZ region pitch offsets are also retained during measurement: `tune` (cents)
+and `transpose` (semitones) are converted into the measured key/Take pitch and
+body-mode frequencies. The source waveform's raw measured pitch remains the
+basis for the analysis; the SFZ playback offset is applied only after analysis,
+so a mapping correction is not mistaken for a physical measurement.
+
+### Anti-whistle synthesis safeguards
+
+The partial tracker now rejects isolated peaks outside the expected
+stiff-string harmonic envelope before they can become independent oscillators.
+Body resonances are retained only when the measured tail is demonstrably
+decaying; invalid, rising, near-undamped, or high-frequency candidates are
+discarded. The runtime modal bank has fixed capacity, bounded frequency/Q/
+decay/gain ranges, and a normalized total modal gain. Modal excitation is
+kept as a subtle body contribution instead of a bank of loud independent
+sinusoidal tones.
+
+A synthetic preset-render regression checks finite output, bounded peak level,
+and rejection of injected ultrasonic and non-decaying modes. This prevents
+known classes of electronic whistles; it does not replace listening tests with
+real instruments and all supported sample-rate / velocity / pedal conditions.

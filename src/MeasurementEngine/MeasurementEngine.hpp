@@ -441,9 +441,100 @@ public:
                           mergeTotal, mergeTotal, 0);
         }
         if (allSamples.empty()) {
-            report("No usable WAV or SFZ regions found after mapping discovery and filename fallback");
-            throw std::runtime_error(
-                "No usable WAV samples or SFZ regions were found in the selected library.");
+            const KontaktAssetInventory kontaktAssets =
+                KontaktMapper::inspectKontaktAssets(directory);
+            const auto megabytes = [](std::uintmax_t bytes) {
+                return static_cast<double>(bytes) / (1024.0 * 1024.0);
+            };
+            report("Kontakt asset inventory: NCW=" +
+                std::to_string(kontaktAssets.ncwFiles) + " (" +
+                std::to_string(megabytes(kontaktAssets.ncwBytes)) + " MiB), NKI=" +
+                std::to_string(kontaktAssets.nkiInstruments) + ", NKM=" +
+                std::to_string(kontaktAssets.nkmMultis) + ", NKB=" +
+                std::to_string(kontaktAssets.nkbBanks) + ", NKP=" +
+                std::to_string(kontaktAssets.nkpPresets) + ", NKX=" +
+                std::to_string(kontaktAssets.nkxMonoliths) + " (" +
+                std::to_string(megabytes(kontaktAssets.nkxBytes)) + " MiB), NKC=" +
+                std::to_string(kontaktAssets.nkcCaches) + ", NKR=" +
+                std::to_string(kontaktAssets.nkrResources) + ", NICNT=" +
+                std::to_string(kontaktAssets.nicntManifests));
+            const auto reportExamples = [this](
+                const char* label, const std::vector<std::string>& examples) {
+                if (examples.empty())
+                    return;
+                std::string detail;
+                for (const auto& name : examples) {
+                    if (!detail.empty())
+                        detail += ", ";
+                    detail += name;
+                }
+                report(std::string(label) + ": " + detail);
+            };
+            reportExamples("Kontakt NCW files", kontaktAssets.ncwExamples);
+            reportExamples("Kontakt NKI instruments", kontaktAssets.nkiExamples);
+            reportExamples("Kontakt NKX monoliths", kontaktAssets.nkxExamples);
+            for (const auto& header : kontaktAssets.nkiHeaderInfo) {
+                std::string detail = "Kontakt NKI header: " + header.fileName + " | ";
+                if (!header.validHeader) {
+                    detail += header.error.empty()
+                        ? "unsupported header; no preset payload was read"
+                        : header.error;
+                } else if (header.format == KontaktPresetFormat::NISound) {
+                    detail += "NISound outer item header recognized; nested preset data was not traversed";
+                } else if (header.format == KontaktPresetFormat::NKSv1) {
+                    detail += "legacy NKS v1 header recognized; detailed zone counts are not present in this header";
+                } else {
+                    detail += std::string(KontaktMapper::kontaktPresetFormatName(header.format)) +
+                        " | patch=" + KontaktMapper::kontaktPatchTypeName(header.patchType) +
+                        " | zones=" + std::to_string(header.numberOfZones) +
+                        " | groups=" + std::to_string(header.numberOfGroups) +
+                        " | instruments=" + std::to_string(header.numberOfInstruments) +
+                        " | declared audio bytes=" + std::to_string(header.embeddedAudioBytes) +
+                        " | compressed preset bytes=" + std::to_string(header.compressedPresetBytes) +
+                        " | monolith flag=" + (header.isMonolith ? "true" : "false");
+                    detail += " | public header only; key/velocity maps and audio payload were not decoded";
+                }
+                report(detail);
+            }
+
+            std::string failure;
+            if (kontaktAssets.ncwFiles > 0) {
+                failure = "Found " + std::to_string(kontaktAssets.ncwFiles) +
+                    " Kontakt NCW audio files, but no SFZ regions or note-bearing sample filenames could map them to MIDI keys.";
+                if (kontaktAssets.nkiInstruments > 0 ||
+                    kontaktAssets.nkxMonoliths > 0) {
+                    failure += " The library also contains " +
+                        std::to_string(kontaktAssets.nkiInstruments) +
+                        " NKI instrument definitions and " +
+                        std::to_string(kontaktAssets.nkxMonoliths) +
+                        " NKX monolith containers; their internal key, velocity and sample-zone mappings are not yet imported by ASFI.";
+                }
+                failure += " NCW audio decoding is supported, but audio alone does not identify the instrument's MIDI zone mapping. Provide an SFZ mapping with sample/key/velocity opcodes, or use Kontakt to export accessible samples and their zone map. Copy-protected Kontakt content may not permit batch conversion.";
+            } else if (kontaktAssets.nkiInstruments > 0 ||
+                       kontaktAssets.nkmMultis > 0 ||
+                       kontaktAssets.nkbBanks > 0 ||
+                       kontaktAssets.nkpPresets > 0 ||
+                       kontaktAssets.nkxMonoliths > 0) {
+                failure = "The selected folder contains Kontakt preset/container files (NKI=" +
+                    std::to_string(kontaktAssets.nkiInstruments) +
+                    ", NKM=" + std::to_string(kontaktAssets.nkmMultis) +
+                    ", NKB=" + std::to_string(kontaktAssets.nkbBanks) +
+                    ", NKP=" + std::to_string(kontaktAssets.nkpPresets) +
+                    ", NKX=" + std::to_string(kontaktAssets.nkxMonoliths) +
+                    "), but no supported external audio samples or SFZ mapping. These Kontakt presets and monoliths are not standalone WAV/NCW streams; their internal zones and embedded audio are not yet imported by ASFI. ASFI does not bypass Kontakt library copy protection. Measurement requires accessible external audio plus SFZ mapping, or an authorized unprotected export from Kontakt.";
+            } else if (discoveredAudioFiles > 0) {
+                failure = "Found " + std::to_string(discoveredAudioFiles) +
+                    " supported audio files and parsed " +
+                    std::to_string(filenamePathsParsed) +
+                    " filenames, but none identified a playable MIDI note or supported acoustic event. Add an SFZ mapping with key/velocity/articulation opcodes, or use sample filenames that identify their note and event.";
+            } else {
+                // Retain the legacy phrase for callers and tests that
+                // classify the no-audio condition by its diagnostic text.
+                failure = "No usable WAV samples or other supported audio samples, NCW files, or SFZ sample regions were found in the selected library folder.";
+            }
+
+            report("Measurement stopped: " + failure);
+            throw std::runtime_error(failure);
         }
 
         // Separate dedicated event recordings from pitched sustain samples.
@@ -902,6 +993,7 @@ public:
                     j.midiNote = midi;
                     j.mic = slot;
                     j.path = ref.path;
+                    j.pitchTuneCents = ref.pitchTuneCents;
                     j.midiVelocityMin = ref.midiVelocityMin;
                     j.midiVelocityMax = ref.midiVelocityMax;
                     j.velocityRangeKnown = ref.velocityRangeKnown;

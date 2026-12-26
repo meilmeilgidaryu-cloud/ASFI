@@ -198,16 +198,27 @@ public:
                 {device.id, device.name, device.isDefault});
         }
         gui_.selectedAudioDeviceId = audioSettings_.deviceId;
-        if (audio_.isHardwareActive()) {
-            const auto defaultDevice = std::find_if(
-                adevs.begin(), adevs.end(),
-                [](const AudioDeviceInfo& device) { return device.isDefault; });
-            gui_.audioDeviceName = defaultDevice != adevs.end()
-                ? defaultDevice->name : "WASAPI output active";
-        } else {
-            gui_.audioDeviceName = "Offline render (no active WASAPI output)";
-            gui_.statusText = "Initialized - no active audio output device";
-        }
+        gui_.audioDriverChoices = {
+            {"shared", "WASAPI Shared", true},
+            {"exclusive", "WASAPI Exclusive", false}
+        };
+        gui_.audioSampleRateChoices = {
+            {"44100", "44.1 kHz", false},
+            {"48000", "48 kHz", true},
+            {"88200", "88.2 kHz", false},
+            {"96000", "96 kHz", false}
+        };
+        gui_.audioBufferSizeChoices = {
+            {"64", "64 frames", false},
+            {"128", "128 frames", false},
+            {"256", "256 frames", true},
+            {"512", "512 frames", false},
+            {"1024", "1024 frames", false},
+            {"2048", "2048 frames", false},
+            {"4096", "4096 frames", false},
+            {"6912", "6912 frames", false}
+        };
+        updateAudioSettingsUi_();
 
         auto mdevs = midi_.enumerateDevices();
         gui_.midiDeviceChoices.clear();
@@ -272,6 +283,15 @@ public:
                 });
                 window_.setAudioDeviceCallback([this](const std::string& id) {
                     selectAudioOutputDevice_(id);
+                });
+                window_.setAudioDriverCallback([this](const std::string& id) {
+                    selectAudioDriver_(id);
+                });
+                window_.setAudioSampleRateCallback([this](const std::string& id) {
+                    selectAudioSampleRate_(id);
+                });
+                window_.setAudioBufferSizeCallback([this](const std::string& id) {
+                    selectAudioBufferSize_(id);
                 });
                 window_.setMidiDeviceCallback([this](const std::string& id) {
                     selectMidiInputDevice_(id);
@@ -472,32 +492,160 @@ private:
         return found != options.end() ? found->name : fallback;
     }
 
-    void selectAudioOutputDevice_(const std::string& deviceId) {
-        if (deviceId.empty() || deviceId == audioSettings_.deviceId)
+    static std::string audioRateName_(int sampleRate) {
+        if (sampleRate > 0 && sampleRate % 1000 == 0)
+            return std::to_string(sampleRate / 1000) + " kHz";
+        if (sampleRate > 0 && sampleRate % 100 == 0)
+            return std::to_string(sampleRate / 1000) + "." +
+                   std::to_string((sampleRate % 1000) / 100) + " kHz";
+        return std::to_string(sampleRate) + " Hz";
+    }
+
+    void updateAudioSettingsUi_() {
+        gui_.selectedAudioDeviceId = audioSettings_.deviceId;
+        gui_.selectedAudioDriverId =
+            audioSettings_.exclusiveMode ? "exclusive" : "shared";
+        gui_.selectedAudioSampleRateId =
+            std::to_string(audioSettings_.sampleRate);
+        gui_.selectedAudioBufferSizeId =
+            std::to_string(audioSettings_.bufferSize);
+        gui_.audioDriverName = audioSettings_.exclusiveMode
+            ? "WASAPI Exclusive" : "WASAPI Shared";
+        gui_.audioSampleRateName = audioRateName_(audioSettings_.sampleRate);
+        gui_.audioBufferSizeName =
+            std::to_string(audioSettings_.bufferSize) + " frames";
+
+        if (audio_.isHardwareActive()) {
+            std::string activeName = deviceName_(
+                gui_.audioDeviceChoices, audioSettings_.deviceId,
+                "WASAPI output active");
+            if (audioSettings_.deviceId == "default") {
+                const auto devices = audio_.enumerateDevices();
+                const auto activeDefault = std::find_if(
+                    devices.begin(), devices.end(),
+                    [](const AudioDeviceInfo& device) { return device.isDefault; });
+                if (activeDefault != devices.end())
+                    activeName = activeDefault->name;
+            }
+            gui_.audioDeviceName = std::move(activeName);
+
+            const int actualRate = audio_.getActualSampleRate();
+            const int actualFrames = audio_.getActualBufferSize();
+            gui_.audioConfigurationStatus =
+                "Active: " + audioRateName_(actualRate) + " / " +
+                std::to_string(actualFrames) + " frames";
+            if (actualRate != audioSettings_.sampleRate ||
+                actualFrames != audioSettings_.bufferSize) {
+                gui_.audioConfigurationStatus +=
+                    " (device period/format adjusted)";
+            }
+        } else {
+            gui_.audioDeviceName = "Offline render (no active WASAPI output)";
+            gui_.audioConfigurationStatus =
+                "No active hardware output; settings are retained for retry.";
+        }
+    }
+
+    void applyAudioSettings_(const AudioSettings& requested,
+                             const std::string& changeDescription) {
+        const AudioSettings previous = audioSettings_;
+        if (requested.deviceId == previous.deviceId &&
+            requested.sampleRate == previous.sampleRate &&
+            requested.bufferSize == previous.bufferSize &&
+            requested.exclusiveMode == previous.exclusiveMode)
             return;
 
-        gui_.statusText = "Switching audio output...";
-        gui_.selectedAudioDeviceId = deviceId;
+        gui_.statusText = "Applying audio settings...";
         gui_.allNotesOffVisual();
-
-        // Stop and join the WASAPI render thread before touching VoiceManager.
-        // This makes the format re-prepare below exclusive to the UI thread.
         audio_.shutdown();
         voiceManager_.allNotesOff();
         voiceManager_.setSustainPedal(0.0f);
 
-        audioSettings_.deviceId = deviceId;
-        const bool initialized = audio_.initialize(
-            audioSettings_, audioCallback_, audioFormatCallback_);
-        if (audio_.isHardwareActive()) {
-            gui_.audioDeviceName = deviceName_(
-                gui_.audioDeviceChoices, deviceId, "WASAPI output active");
-            gui_.statusText = "Audio output changed";
+        bool applied = false;
+        try {
+            audio_.initialize(requested, audioCallback_, audioFormatCallback_);
+            applied = audio_.isHardwareActive();
+        } catch (...) {
+            applied = false;
+        }
+
+        if (applied) {
+            audioSettings_ = requested;
+            updateAudioSettingsUi_();
+            gui_.statusText = changeDescription + " applied";
+            gui_.measurement().addLog(
+                "[Audio] " + changeDescription + " | " +
+                gui_.audioConfigurationStatus);
+            return;
+        }
+
+        // Reject unsupported sample rates/periods without leaving the user in
+        // a silent state. Restore the last working endpoint and format.
+        audio_.shutdown();
+        bool restored = false;
+        try {
+            audio_.initialize(previous, audioCallback_, audioFormatCallback_);
+            restored = audio_.isHardwareActive();
+        } catch (...) {
+            restored = false;
+        }
+        audioSettings_ = previous;
+        updateAudioSettingsUi_();
+
+        if (restored) {
+            gui_.statusText =
+                changeDescription + " unavailable; previous settings restored";
+            gui_.audioConfigurationStatus =
+                "Requested settings were not accepted. " +
+                gui_.audioConfigurationStatus;
         } else {
-            gui_.audioDeviceName = "Offline render (output unavailable)";
-            gui_.statusText = initialized
-                ? "Selected output unavailable - offline mode"
-                : "Audio output initialization failed";
+            gui_.statusText =
+                changeDescription + " failed; audio output is offline";
+        }
+        gui_.measurement().addLog(
+            "[Audio] " + gui_.statusText + " | " +
+            gui_.audioConfigurationStatus);
+    }
+
+    void selectAudioOutputDevice_(const std::string& deviceId) {
+        if (deviceId.empty())
+            return;
+        AudioSettings requested = audioSettings_;
+        requested.deviceId = deviceId;
+        applyAudioSettings_(requested, "Audio output device");
+    }
+
+    void selectAudioDriver_(const std::string& driverId) {
+        if (driverId != "shared" && driverId != "exclusive")
+            return;
+        AudioSettings requested = audioSettings_;
+        requested.exclusiveMode = driverId == "exclusive";
+        applyAudioSettings_(requested,
+            requested.exclusiveMode ? "WASAPI Exclusive" : "WASAPI Shared");
+    }
+
+    void selectAudioSampleRate_(const std::string& sampleRateId) {
+        try {
+            const int sampleRate = std::stoi(sampleRateId);
+            if (sampleRate < 8000 || sampleRate > 384000)
+                return;
+            AudioSettings requested = audioSettings_;
+            requested.sampleRate = sampleRate;
+            applyAudioSettings_(requested, "Sample rate " + audioRateName_(sampleRate));
+        } catch (...) {
+        }
+    }
+
+    void selectAudioBufferSize_(const std::string& bufferSizeId) {
+        try {
+            const int bufferSize = std::stoi(bufferSizeId);
+            if (bufferSize < 16 || bufferSize > 65536)
+                return;
+            AudioSettings requested = audioSettings_;
+            requested.bufferSize = bufferSize;
+            applyAudioSettings_(requested,
+                "Buffer size " + std::to_string(bufferSize));
+        } catch (...) {
         }
     }
 

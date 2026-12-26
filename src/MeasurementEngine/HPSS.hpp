@@ -8,72 +8,92 @@
 
 namespace sfs {
 
-// Harmonic-Percussive Source Separation (median-filter based, classic Fitzgerald style)
-// Applied on a magnitude spectrogram (frames x frequency bins)
 class HPSS {
 public:
     struct Result {
-        std::vector<std::vector<float>> harmonic;   // same shape as input
+        std::vector<std::vector<float>> harmonic;
         std::vector<std::vector<float>> percussive;
     };
 
-    // harmFilterLen / percFilterLen in frames / bins
     static Result separate(const std::vector<std::vector<float>>& mag,
                            int harmFilterLen = 17,
                            int percFilterLen = 17) {
-        Result r;
-        if (mag.empty() || mag[0].empty()) return r;
+        Result result;
+        if (mag.empty() || mag.front().empty())
+            return result;
 
-        const size_t nFrames = mag.size();
-        const size_t nBins   = mag[0].size();
+        const size_t frameCount = mag.size();
+        const size_t binCount = mag.front().size();
+        for (const auto& frame : mag)
+            if (frame.size() != binCount)
+                return result;
 
-        r.harmonic.assign(nFrames, std::vector<float>(nBins, 0.0f));
-        r.percussive.assign(nFrames, std::vector<float>(nBins, 0.0f));
+        const int harmonicWindow = std::clamp(harmFilterLen, 1, 255) | 1;
+        const int percussiveWindow = std::clamp(percFilterLen, 1, 255) | 1;
+        result.harmonic.assign(frameCount, std::vector<float>(binCount, 0.0f));
+        result.percussive.assign(frameCount, std::vector<float>(binCount, 0.0f));
 
-        // Horizontal median (harmonic) – across time for each bin
-        std::vector<float> temp(nFrames);
-        for (size_t b = 0; b < nBins; ++b) {
-            for (size_t f = 0; f < nFrames; ++f) temp[f] = mag[f][b];
-            for (size_t f = 0; f < nFrames; ++f) {
-                r.harmonic[f][b] = medianFilter1D(temp, f, harmFilterLen);
-            }
+        // Reuse line and selection buffers. The old implementation allocated
+        // a new vector for every output cell in both median-filter passes.
+        std::vector<float> line;
+        std::vector<float> filtered;
+        std::vector<float> scratch;
+        scratch.reserve(static_cast<size_t>(
+            std::max(harmonicWindow, percussiveWindow)));
+
+        line.resize(frameCount);
+        for (size_t bin = 0; bin < binCount; ++bin) {
+            for (size_t frame = 0; frame < frameCount; ++frame)
+                line[frame] = mag[frame][bin];
+            medianFilterLine(line, harmonicWindow, filtered, scratch);
+            for (size_t frame = 0; frame < frameCount; ++frame)
+                result.harmonic[frame][bin] = filtered[frame];
         }
 
-        // Vertical median (percussive) – across frequency for each frame
-        std::vector<float> tempB(nBins);
-        for (size_t f = 0; f < nFrames; ++f) {
-            for (size_t b = 0; b < nBins; ++b) tempB[b] = mag[f][b];
-            for (size_t b = 0; b < nBins; ++b) {
-                r.percussive[f][b] = medianFilter1D(tempB, b, percFilterLen);
-            }
+        line.resize(binCount);
+        for (size_t frame = 0; frame < frameCount; ++frame) {
+            for (size_t bin = 0; bin < binCount; ++bin)
+                line[bin] = mag[frame][bin];
+            medianFilterLine(line, percussiveWindow, filtered, scratch);
+            for (size_t bin = 0; bin < binCount; ++bin)
+                result.percussive[frame][bin] = filtered[bin];
         }
 
-        // Soft mask
-        for (size_t f = 0; f < nFrames; ++f) {
-            for (size_t b = 0; b < nBins; ++b) {
-                float h = r.harmonic[f][b];
-                float p = r.percussive[f][b];
-                float eps = 1e-8f;
-                float maskH = h / (h + p + eps);
-                float maskP = p / (h + p + eps);
-                r.harmonic[f][b]   = mag[f][b] * maskH;
-                r.percussive[f][b] = mag[f][b] * maskP;
+        // Complementary soft masks retain the original magnitude exactly.
+        for (size_t frame = 0; frame < frameCount; ++frame) {
+            for (size_t bin = 0; bin < binCount; ++bin) {
+                const float harmonic = result.harmonic[frame][bin];
+                const float percussive = result.percussive[frame][bin];
+                const float denominator = harmonic + percussive + 1.0e-12f;
+                result.harmonic[frame][bin] =
+                    mag[frame][bin] * harmonic / denominator;
+                result.percussive[frame][bin] =
+                    mag[frame][bin] * percussive / denominator;
             }
         }
-        return r;
+        return result;
     }
 
 private:
-    static float medianFilter1D(const std::vector<float>& x, size_t center, int win) {
-        int half = win / 2;
-        std::vector<float> window;
-        window.reserve(win);
-        int start = std::max(0, static_cast<int>(center) - half);
-        int end   = std::min(static_cast<int>(x.size()), static_cast<int>(center) + half + 1);
-        for (int i = start; i < end; ++i) window.push_back(x[i]);
-        if (window.empty()) return 0.0f;
-        std::nth_element(window.begin(), window.begin() + window.size() / 2, window.end());
-        return window[window.size() / 2];
+    static void medianFilterLine(const std::vector<float>& input,
+                                 int windowLength,
+                                 std::vector<float>& output,
+                                 std::vector<float>& scratch) {
+        output.resize(input.size());
+        const size_t half = static_cast<size_t>(windowLength / 2);
+        for (size_t center = 0; center < input.size(); ++center) {
+            const size_t begin = center > half ? center - half : 0;
+            const size_t end = std::min(input.size(), center + half + 1);
+            scratch.clear();
+            for (size_t index = begin; index < end; ++index) {
+                const float value = input[index];
+                scratch.push_back(std::isfinite(value) ? value : 0.0f);
+            }
+            const auto middle = scratch.begin() +
+                static_cast<std::ptrdiff_t>(scratch.size() / 2);
+            std::nth_element(scratch.begin(), middle, scratch.end());
+            output[center] = scratch[scratch.size() / 2];
+        }
     }
 };
 

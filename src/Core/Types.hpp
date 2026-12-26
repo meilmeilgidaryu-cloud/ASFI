@@ -253,12 +253,16 @@ struct KeyVelocityTakes {
     void completeMissingVelocities() {
         if (takes.empty())
             return;
-        const bool hasExplicitVelocity = std::any_of(
+        // A SFZ region without lovel/hivel has the format-defined
+        // full MIDI velocity range (1..127). It is a usable fallback mapping,
+        // even though no velocity layer boundary was explicitly authored.
+        // Filename-only hints remain non-authoritative until mapped by SFZ.
+        const bool hasMappedVelocityRange = std::any_of(
             takes.begin(), takes.end(),
             [](const VelocityTakeProfile& take) {
-                return take.hasExplicitVelocityMapping;
+                return take.velocityRangeKnown && !take.hasVelocityHint;
             });
-        if (!hasExplicitVelocity)
+        if (!hasMappedVelocityRange)
             return;
         if (midiVelocityMap.size() != 127)
             midiVelocityMap.resize(127);
@@ -273,7 +277,7 @@ struct KeyVelocityTakes {
             std::vector<uint16_t> nearest;
             for (size_t takeIndex = 0; takeIndex < takes.size(); ++takeIndex) {
                 const auto& take = takes[takeIndex];
-                if (!take.velocityRangeKnown)
+                if (!take.velocityRangeKnown || take.hasVelocityHint)
                     continue;
                 const int low = std::clamp(take.midiVelocityMin, 1, 127);
                 const int high = std::clamp(take.midiVelocityMax, low, 127);

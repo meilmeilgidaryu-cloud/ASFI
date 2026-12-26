@@ -46,8 +46,9 @@ public:
     void noteOn(const NoteOnEvent& ev, const KeyProfile& key,
                 const std::vector<ModalResonatorParams>& globalModes,
                 float masterGain = 1.0f) {
-        midiNote_ = ev.midiNote;
-        velocity_ = clamp(ev.velocity, 0.0f, 1.0f);
+        midiNote_ = std::clamp(ev.midiNote, kMidiNoteMin, kMidiNoteMax);
+        velocity_ = std::isfinite(ev.velocity)
+            ? clamp(ev.velocity, 0.0f, 1.0f) : 0.8f;
         updateStereoPan_();
         key_ = &key;
         updateEnvelopeCoefficients_();
@@ -58,15 +59,29 @@ public:
             static_cast<double>(std::max(sampleRate_, 1.0f));
         onsetDelayFramesRemaining_ = static_cast<size_t>(
             std::ceil(onsetDelayFrames));
-        pendingKeyOnNoiseGain_ = key.keyOffNoiseGain * 2.0f;
+        pendingKeyOnNoiseGain_ =
+            std::isfinite(key.keyOffNoiseGain)
+                ? clamp(key.keyOffNoiseGain, 0.0f, 0.25f) * 2.0f
+                : 0.0f;
         pendingKeyOnTrigger_ = onsetDelayFramesRemaining_ > 0;
         if (!pendingKeyOnTrigger_) {
             // Preserve immediate key-on behavior for ordinary samples.
             mech_.triggerKeyOn(velocity_, pendingKeyOnNoiseGain_);
             pendingKeyOnNoiseGain_ = 0.0f;
         }
-        masterGain_ = masterGain;
-        baseFundamentalHz_ = key.fundamentalHz * centsToRatio(ev.detuneCents);
+        masterGain_ = std::isfinite(masterGain)
+            ? clamp(masterGain, 0.0f, 4.0f) : 0.0f;
+        const float expectedFundamental = midiNoteToHz(midiNote_);
+        const float measuredFundamental =
+            std::isfinite(key.fundamentalHz) &&
+            key.fundamentalHz >= expectedFundamental * 0.25f &&
+            key.fundamentalHz <= expectedFundamental * 4.0f
+                ? key.fundamentalHz : expectedFundamental;
+        const float detuneCents = std::isfinite(ev.detuneCents)
+            ? clamp(ev.detuneCents, -2400.0f, 2400.0f) : 0.0f;
+        baseFundamentalHz_ = clamp(
+            measuredFundamental * centsToRatio(detuneCents),
+            20.0f, std::max(20.0f, sampleRate_ * 0.40f));
 
         // --- SIMD SoA resonator bank ---
         const size_t n = std::min(key.partials.size(), ResonatorSoA::kMax);
@@ -74,19 +89,37 @@ public:
         soa_.reset();
 
         const float f0 = baseFundamentalHz_ * pitchBendRatio_;
+        const float velocityCurve =
+            std::isfinite(key.hammer.velocityCurve)
+                ? clamp(key.hammer.velocityCurve, 0.1f, 4.0f) : 1.0f;
         const float force = key.hasMeasuredVelocityTake
             ? 1.0f
-            : std::pow(velocity_, key.hammer.velocityCurve);
+            : clamp(std::pow(velocity_, velocityCurve), 0.0f, 1.0f);
         size_t written = 0;
         for (size_t i = 0; i < n; ++i) {
             const auto& p = key.partials[i];
+            if (!std::isfinite(p.frequencyRatio) ||
+                p.frequencyRatio < 0.5f || p.frequencyRatio > 48.0f ||
+                !std::isfinite(p.amplitude) || p.amplitude <= 0.0f ||
+                !std::isfinite(p.decayRate) || p.decayRate < 0.0f ||
+                !std::isfinite(p.phase) ||
+                !std::isfinite(p.confidence) || p.confidence < 0.02f)
+                continue;
             const float baseFrequency = baseFundamentalHz_ * p.frequencyRatio;
             const float frequency = baseFrequency * pitchBendRatio_;
-            if (frequency >= sampleRate_ * 0.49f || frequency < 20.0f) continue;
-            const float amp = p.amplitude *
+            if (!std::isfinite(frequency) ||
+                frequency >= sampleRate_ * 0.45f || frequency < 20.0f)
+                continue;
+            // Keep the measured velocity-layer gain curve intact. A 1.0
+            // clamp here flattened soft/forte RMS differences after the
+            // VoiceManager had already applied its measured loudness fit.
+            const float amplitude = clamp(p.amplitude, 0.0f, 16.0f);
+            const float amp = amplitude *
                 (key.hasMeasuredVelocityTake
                     ? 1.0f : (0.55f + 0.45f * velocity_));
-            const float decay = p.decayRate * (1.0f + 0.25f * (1.0f - velocity_));
+            const float safeDecay = clamp(p.decayRate, 0.05f, 120.0f);
+            const float decay =
+                safeDecay * (1.0f + 0.25f * (1.0f - velocity_));
             // Store the unbent frequency; pitch bend can then retune each lane
             // without resetting its resonator state.
             soa_.setup(written, baseFrequency, decay, amp, sampleRate_);
@@ -107,7 +140,7 @@ public:
         }
         soa_.setFrequencyRatio(pitchBendRatio_);
 
-        modal_.setModes(globalModes.empty() ? key.bodyModes : globalModes);
+        modal_.setModes(globalModes, key.bodyModes);
         // A measured Take already contains the recorded string harmonics and
         // their measured decay. Adding the generic Karplus-Strong loop on top
         // duplicates the fundamental with an unrelated phase/decay and creates
@@ -119,14 +152,20 @@ public:
             waveguide_.setDecay(1.5f + 2.0f * (1.0f - velocity_));
         }
 
-        modal_.excite(force * 0.2f);
+        modal_.excite(force * 0.08f);
         if (!key.hasMeasuredVelocityTake)
             waveguide_.excite(force * 0.15f);
 
         // Defer the hammer/mechanical trigger until the measured sample onset.
         // Modal and resonator states are already initialized but are not advanced
         // while onsetDelayFramesRemaining_ is non-zero.
-        residualBank_.applyBandEnergy(key.residual.bandEnergy, sampleRate_);
+        std::array<float, 8> safeBandEnergy{};
+        for (size_t band = 0; band < safeBandEnergy.size(); ++band) {
+            const float value = key.residual.bandEnergy[band];
+            safeBandEnergy[band] = std::isfinite(value)
+                ? clamp(value, 0.0f, 1.0f) : 0.0f;
+        }
+        residualBank_.applyBandEnergy(safeBandEnergy, sampleRate_);
         residualBank_.reset();
 
         // Keep tone filter on current brightness
@@ -186,7 +225,9 @@ public:
     }
 
     void setPitchBend(float semitones) noexcept {
-        pitchBendRatio_ = centsToRatio(clamp(semitones, -2.0f, 2.0f) * 100.0f);
+        pitchBendRatio_ = centsToRatio(
+            (std::isfinite(semitones)
+                ? clamp(semitones, -2.0f, 2.0f) : 0.0f) * 100.0f);
         if (!isActive()) return;
 
         soa_.setFrequencyRatio(pitchBendRatio_);
@@ -304,7 +345,7 @@ private:
             ? key_->residual.energy * velocity_ * 0.12f : 0.0f;
 
         float sample = soa_.process();
-        sample += modal_.process() * (0.35f * resonanceScale_);
+        sample += modal_.process() * (0.20f * resonanceScale_);
         sample += waveguide_.process() * (0.25f * resonanceScale_);
         if (residualScale > 0.0f)
             sample += noise_.process() * residualScale;

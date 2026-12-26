@@ -220,8 +220,18 @@ public:
     std::string audioDeviceName = "Default";
     std::string midiDeviceName = "Virtual";
     std::vector<GuiDeviceOption> audioDeviceChoices;
+    std::vector<GuiDeviceOption> audioDriverChoices;
+    std::vector<GuiDeviceOption> audioSampleRateChoices;
+    std::vector<GuiDeviceOption> audioBufferSizeChoices;
     std::vector<GuiDeviceOption> midiDeviceChoices;
     std::string selectedAudioDeviceId = "default";
+    std::string selectedAudioDriverId = "shared";
+    std::string selectedAudioSampleRateId = "48000";
+    std::string selectedAudioBufferSizeId = "256";
+    std::string audioDriverName = "WASAPI Shared";
+    std::string audioSampleRateName = "48 kHz";
+    std::string audioBufferSizeName = "256 frames";
+    std::string audioConfigurationStatus = "Waiting for audio endpoint";
     std::string selectedMidiDeviceId = "virtual";
     int activeVoices = 0;
     float cpuUsage = 0.0f;

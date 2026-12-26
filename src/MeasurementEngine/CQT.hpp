@@ -41,9 +41,17 @@ public:
         if (!samples || numBins_ == 0 || numSamples < 512)
             return spectrogram;
 
-        const size_t maxWindow = static_cast<size_t>(
+        const size_t theoreticalMaxWindow = static_cast<size_t>(
             params_.sampleRate * Q_ / params_.minFreq);
-        lastHopSize_ = std::max(size_t(64), maxWindow / 8);
+        const size_t effectiveMaxWindow = std::min(
+            {theoreticalMaxWindow, numSamples, size_t(8192)});
+        const float hopFactor = std::isfinite(params_.hopFactor)
+            ? clamp(params_.hopFactor, 0.0625f, 1.0f) : 0.25f;
+        // Use the actual capped window. The previous hop used the uncapped
+        // theoretical low-frequency window, so low-note frames could skip
+        // several entire 8192-sample analysis windows.
+        lastHopSize_ = std::max<size_t>(64,
+            static_cast<size_t>(std::lround(effectiveMaxWindow * hopFactor)));
 
         struct BinKernel {
             std::vector<float> real;
@@ -75,6 +83,7 @@ public:
             }
         }
 
+        spectrogram.reserve((numSamples + lastHopSize_ - 1) / lastHopSize_);
         for (size_t pos = 0; pos + 512 < numSamples; pos += lastHopSize_) {
             std::vector<float> frameMags(static_cast<size_t>(numBins_), 0.0f);
             const size_t remaining = numSamples - pos;

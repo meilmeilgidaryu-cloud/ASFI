@@ -135,6 +135,15 @@ public:
     void setAudioDeviceCallback(DeviceFn cb) {
         audioDeviceCb_ = std::move(cb);
     }
+    void setAudioDriverCallback(DeviceFn cb) {
+        audioDriverCb_ = std::move(cb);
+    }
+    void setAudioSampleRateCallback(DeviceFn cb) {
+        audioSampleRateCb_ = std::move(cb);
+    }
+    void setAudioBufferSizeCallback(DeviceFn cb) {
+        audioBufferSizeCb_ = std::move(cb);
+    }
     void setMidiDeviceCallback(DeviceFn cb) {
         midiDeviceCb_ = std::move(cb);
     }
@@ -1316,36 +1325,63 @@ private:
                                    width - margin, cardBottom);
 
         drawCard(dc, audioCard);
-        drawText(dc, L"WASAPI AUDIO OUTPUT",
+        drawText(dc, L"AUDIO OUTPUT",
                  rect(audioCard.left + 18, audioCard.top + 16,
                       audioCard.right - 18, audioCard.top + 44),
                  10, kAccent, true);
-        drawText(dc, L"ACTIVE DEVICE",
-                 rect(audioCard.left + 18, audioCard.top + 68,
-                      audioCard.right - 18, audioCard.top + 88),
+
+        drawText(dc, L"DRIVER",
+                 rect(audioCard.left + 18, audioCard.top + 49,
+                      audioCard.right - 18, audioCard.top + 66),
+                 9, kMuted, true);
+        audioDriverButton_ = rect(audioCard.left + 18, audioCard.top + 68,
+                                  audioCard.right - 18, audioCard.top + 105);
+        drawButton(dc, audioDriverButton_,
+                   toWide(component_->audioDriverName), kAccent);
+
+        drawText(dc, L"OUTPUT DEVICE",
+                 rect(audioCard.left + 18, audioCard.top + 111,
+                      audioCard.right - 18, audioCard.top + 128),
                  9, kMuted, true);
         drawText(dc, toWide(component_->audioDeviceName),
-                 rect(audioCard.left + 18, audioCard.top + 94,
-                      audioCard.right - 18, audioCard.top + 151),
-                 15, kText, true, DT_LEFT | DT_TOP | DT_WORDBREAK);
-        audioDeviceButton_ = rect(audioCard.left + 18, audioCard.top + 176,
-                                  audioCard.right - 18, audioCard.top + 222);
-        drawButton(dc, audioDeviceButton_, L"SELECT AUDIO OUTPUT", kAccent);
-        line(dc, audioCard.left + 18, audioCard.top + 244,
-             audioCard.right - 18, audioCard.top + 244, kBorder);
-        drawText(dc, L"WASAPI SHARED MODE",
-                 rect(audioCard.left + 18, audioCard.top + 264,
-                      audioCard.right - 18, audioCard.top + 288),
-                 9, kAccentBlue, true);
-        drawText(dc, L"The sample rate and render period follow the selected Windows endpoint mix format.",
-                 rect(audioCard.left + 18, audioCard.top + 294,
-                      audioCard.right - 18, audioCard.top + 370),
-                 10, kMuted, false, DT_LEFT | DT_TOP | DT_WORDBREAK);
-        line(dc, audioCard.left + 18, audioCard.top + 380,
-             audioCard.right - 18, audioCard.top + 380, kBorder);
+                 rect(audioCard.left + 18, audioCard.top + 130,
+                      audioCard.right - 18, audioCard.top + 158),
+                 11, kText, true, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        audioDeviceButton_ = rect(audioCard.left + 18, audioCard.top + 162,
+                                  audioCard.right - 18, audioCard.top + 199);
+        drawButton(dc, audioDeviceButton_, L"SELECT OUTPUT DEVICE", kAccentBlue);
+
+        drawText(dc, L"SAMPLE RATE",
+                 rect(audioCard.left + 18, audioCard.top + 205,
+                      audioCard.right - 18, audioCard.top + 222),
+                 9, kMuted, true);
+        audioSampleRateButton_ = rect(
+            audioCard.left + 18, audioCard.top + 224,
+            audioCard.right - 18, audioCard.top + 261);
+        drawButton(dc, audioSampleRateButton_,
+                   toWide(component_->audioSampleRateName), kAccentBlue);
+
+        drawText(dc, L"BUFFER SIZE",
+                 rect(audioCard.left + 18, audioCard.top + 267,
+                      audioCard.right - 18, audioCard.top + 284),
+                 9, kMuted, true);
+        audioBufferSizeButton_ = rect(
+            audioCard.left + 18, audioCard.top + 286,
+            audioCard.right - 18, audioCard.top + 323);
+        drawButton(dc, audioBufferSizeButton_,
+                   toWide(component_->audioBufferSizeName), kAccentBlue);
+
+        drawText(dc, toWide(component_->audioConfigurationStatus),
+                 rect(audioCard.left + 18, audioCard.top + 330,
+                      audioCard.right - 14, audioCard.top + 369),
+                 8, component_->audioDeviceName.find("Offline") !=
+                        std::string::npos ? kWarning : kMuted,
+                 false, DT_LEFT | DT_TOP | DT_WORDBREAK);
+        line(dc, audioCard.left + 18, audioCard.top + 378,
+             audioCard.right - 18, audioCard.top + 378, kBorder);
         drawText(dc, L"REAL-TIME AUDIO DIAGNOSTICS",
-                 rect(audioCard.left + 18, audioCard.top + 384,
-                      audioCard.right - 18, audioCard.top + 401),
+                 rect(audioCard.left + 18, audioCard.top + 382,
+                      audioCard.right - 18, audioCard.top + 399),
                  8, kAccentBlue, true);
 
         const auto shortMs = [](float value) {
@@ -1393,7 +1429,7 @@ private:
                 L"ms | " + toWide(component_->audioDiagnosticsFile)
         };
         for (size_t row = 0; row < 9; ++row) {
-            const int y = audioCard.top + 403 + static_cast<int>(row) * 15;
+            const int y = audioCard.top + 401 + static_cast<int>(row) * 14;
             const bool warning =
                 (row == 4 && component_->audioCallbackDeadlineMisses > 0) ||
                 (row == 6 && component_->audioCallbackExceptions > 0);
@@ -1799,10 +1835,31 @@ private:
         }
 
         if (activeTab_ == Tab::Settings) {
+            if (contains(audioDriverButton_, x, y)) {
+                showDeviceMenu_(component_->audioDriverChoices,
+                                component_->selectedAudioDriverId,
+                                audioDriverButton_, audioDriverCb_);
+                requestRedraw();
+                return;
+            }
             if (contains(audioDeviceButton_, x, y)) {
                 showDeviceMenu_(component_->audioDeviceChoices,
                                 component_->selectedAudioDeviceId,
                                 audioDeviceButton_, audioDeviceCb_);
+                requestRedraw();
+                return;
+            }
+            if (contains(audioSampleRateButton_, x, y)) {
+                showDeviceMenu_(component_->audioSampleRateChoices,
+                                component_->selectedAudioSampleRateId,
+                                audioSampleRateButton_, audioSampleRateCb_);
+                requestRedraw();
+                return;
+            }
+            if (contains(audioBufferSizeButton_, x, y)) {
+                showDeviceMenu_(component_->audioBufferSizeChoices,
+                                component_->selectedAudioBufferSizeId,
+                                audioBufferSizeButton_, audioBufferSizeCb_);
                 requestRedraw();
                 return;
             }
@@ -2067,6 +2124,9 @@ private:
     std::vector<RECT> presetRowRects_;
     std::vector<int> presetRowIndices_;
     RECT audioDeviceButton_{};
+    RECT audioDriverButton_{};
+    RECT audioSampleRateButton_{};
+    RECT audioBufferSizeButton_{};
     RECT midiDeviceButton_{};
     std::array<RECT, 4> polyphonyPresetButtons_{};
     std::array<bool, 128> keyboardHeldNotes_{};
@@ -2081,6 +2141,9 @@ private:
     MeasureFn measureCb_;
     CancelMeasureFn cancelMeasureCb_;
     DeviceFn audioDeviceCb_;
+    DeviceFn audioDriverCb_;
+    DeviceFn audioSampleRateCb_;
+    DeviceFn audioBufferSizeCb_;
     DeviceFn midiDeviceCb_;
     PresetActionFn loadPresetCb_;
     PresetActionFn deletePresetCb_;
