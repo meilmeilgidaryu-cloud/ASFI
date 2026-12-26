@@ -830,6 +830,24 @@ int main() {
         phaseFixture, phasedSine.data(), phasedSine.size(), 48000.0f, 0.0f);
     assert(std::abs(phaseFixture.front().phase - sourcePhase) < 0.05f);
 
+    // The partial bank must preserve relative spectral ratios while keeping
+    // the sum of squared lane amplitudes bounded. Peak-only normalization
+    // allowed dense piano spectra to overload the voice and master bus.
+    const std::vector<PartialRefiner::RefinedPartial> energyFixture{
+        {110.0f, 1.0f, 0.0f, 1.0f, 1},
+        {220.0f, 0.5f, 0.0f, 1.0f, 2},
+        {330.0f, 0.25f, 0.0f, 1.0f, 3}
+    };
+    const auto energyNormalized = PartialRefiner::toEnginePartials(
+        energyFixture, 110.0f, 0.0f);
+    double partialEnergy = 0.0;
+    for (const auto& partial : energyNormalized)
+        partialEnergy += static_cast<double>(partial.amplitude) *
+                         partial.amplitude;
+    assert(std::abs(partialEnergy - 1.0) < 1.0e-5);
+    assert(std::abs(energyNormalized[1].amplitude /
+                    energyNormalized[0].amplitude - 0.5f) < 1.0e-5f);
+
     // A persistent non-harmonic peak is recorded as a body resonance mode,
     // separately from the note's harmonic partial series.
     std::vector<float> resonantNote(16384);
@@ -1931,14 +1949,20 @@ int main() {
     manager.processBlock(stressLeft.data(), stressRight.data(),
                          stressLeft.size());
     bool stressSignal = false;
+    float stressPeak = 0.0f;
     for (size_t frame = 0; frame < stressLeft.size(); ++frame) {
         assert(std::isfinite(stressLeft[frame]));
         assert(std::isfinite(stressRight[frame]));
         stressSignal = stressSignal ||
             std::abs(stressLeft[frame]) > 1e-8f ||
             std::abs(stressRight[frame]) > 1e-8f;
+        stressPeak = std::max(stressPeak, std::max(
+            std::abs(stressLeft[frame]), std::abs(stressRight[frame])));
     }
     assert(stressSignal);
+    // 384 simultaneous voices must be reduced below the linked -1 dBFS
+    // ceiling by gain reduction, not saturated by the former soft clipper.
+    assert(stressPeak <= 0.8915f);
     manager.allNotesOff();
     assert(manager.activeVoices() == 0);
     reportTestStage("completed: voice manager and 384-voice stress");
