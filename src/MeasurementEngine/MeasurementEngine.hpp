@@ -6,6 +6,7 @@
 #include "WavLoader.hpp"
 #include "KontaktMapper.hpp"
 #include "SfzParser.hpp"
+#include "VelocityPitchDiagnostics.hpp"
 #include "ParallelAnalysis.hpp"
 #include "Core/ThreadPool.hpp"
 #include <algorithm>
@@ -1444,6 +1445,13 @@ public:
             for (auto& takeSet : micTakes)
                 takeSet.completeMissingVelocities();
         }
+
+        // Report velocity-layer pitch discontinuities while measurement
+        // provenance is still available in each Take. This is diagnostic
+        // only: the raw source tuning and authored SFZ tune/transpose values
+        // remain unchanged in the profile and synthesis path.
+        for (const auto& warning : VelocityPitchDiagnostics::collect(p))
+            report(warning);
 
         // Publish measured microphone geometry and relative response. Only
         // explicit metadata identifies mic make, orientation or distance;
