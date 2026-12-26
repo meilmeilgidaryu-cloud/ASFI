@@ -125,6 +125,11 @@ jobs:
         $factoryPresetDirectory = Join-Path $stage "FactoryPresets"
         New-Item -ItemType Directory -Force -Path $factoryPresetDirectory | Out-Null
         Copy-Item -LiteralPath $factoryPreset -Destination $factoryPresetDirectory
+        $factoryPreview = Join-Path $env:GITHUB_WORKSPACE "FactoryPresets/VCSL Kawai Grand.preview.wav"
+        if (-not (Test-Path -LiteralPath $factoryPreview -PathType Leaf)) {
+          throw "VCSL Kawai Grand synthesized preview is missing"
+        }
+        Copy-Item -LiteralPath $factoryPreview -Destination $factoryPresetDirectory
 
 
         # Bundle the matching MSVC 14.x runtime for systems without a separately
