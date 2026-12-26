@@ -503,6 +503,11 @@ private:
             destination.unisonPartials.assign(
                 source.unisonPartials.begin(),
                 source.unisonPartials.begin() + partialCount);
+        destination.partialEnvelopes.clear();
+        if (source.partialEnvelopes.size() >= partialCount)
+            destination.partialEnvelopes.assign(
+                source.partialEnvelopes.begin(),
+                source.partialEnvelopes.begin() + partialCount);
         const size_t modeCount = std::min(source.bodyModes.size(), kMaxModes);
         destination.bodyModes.assign(source.bodyModes.begin(),
                                      source.bodyModes.begin() + modeCount);
@@ -696,6 +701,12 @@ private:
             destination.unisonPartials.assign(
                 take.unisonPartials.begin(),
                 take.unisonPartials.begin() + destination.partials.size());
+        destination.partialEnvelopes.clear();
+        if (take.partialEnvelopes.size() >= destination.partials.size() &&
+            !destination.partials.empty())
+            destination.partialEnvelopes.assign(
+                take.partialEnvelopes.begin(),
+                take.partialEnvelopes.begin() + destination.partials.size());
         if (!take.bodyModes.empty()) {
             destination.bodyModes.assign(
                 take.bodyModes.begin(),
@@ -964,6 +975,7 @@ private:
                 // peaks. Merge by frequency, retaining distinct partials.
                 // A multi-mic blend has no single valid per-string phase.
                 out.unisonPartials.clear();
+                out.partialEnvelopes.clear();
                 for (const auto& sourcePartial : micScratch->partials) {
                     if (!std::isfinite(sourcePartial.frequencyRatio) ||
                         sourcePartial.frequencyRatio <= 0.0f ||
