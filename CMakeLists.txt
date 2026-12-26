@@ -60,6 +60,7 @@ add_library(sfs_measurement STATIC
     src/MeasurementEngine/PartialRefiner.hpp
     src/MeasurementEngine/UnisonDetuneEstimator.hpp
     src/MeasurementEngine/UnisonPartialPhasorEstimator.hpp
+    src/MeasurementEngine/PartialEnvelopeEstimator.hpp
     src/MeasurementEngine/WavLoader.hpp
     src/MeasurementEngine/KontaktMapper.hpp
     src/MeasurementEngine/SfzParser.hpp
