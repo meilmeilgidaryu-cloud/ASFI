@@ -60,6 +60,7 @@ public:
         soa_.reset();
 
         const float f0 = baseFundamentalHz_ * pitchBendRatio_;
+        const float force = std::pow(velocity_, key.hammer.velocityCurve);
         size_t written = 0;
         for (size_t i = 0; i < n; ++i) {
             const auto& p = key.partials[i];
@@ -71,6 +72,7 @@ public:
             // Store the unbent frequency; pitch bend can then retune each lane
             // without resetting its resonator state.
             soa_.setup(written, baseFrequency, decay, amp, sampleRate_);
+            soa_.excite(written, force * 0.75f, p.phase);
             ++written;
         }
         soa_.count = written;
@@ -89,8 +91,6 @@ public:
         waveguide_.setFrequency(f0);
         waveguide_.setDecay(1.5f + 2.0f * (1.0f - velocity_));
 
-        float force = std::pow(velocity_, key.hammer.velocityCurve);
-        soa_.excite(force * 0.75f);
         modal_.excite(force * 0.2f);
         waveguide_.excite(force * 0.15f);
 
