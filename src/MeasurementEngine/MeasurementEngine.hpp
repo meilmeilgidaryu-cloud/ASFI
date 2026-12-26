@@ -1073,22 +1073,16 @@ public:
         // explicit metadata identifies mic make, orientation or distance;
         // spectral response and latency are paired estimates from matching
         // recordings, not an anechoic calibration.
+        const size_t microphoneWorkPerDescriptor =
+            std::max<size_t>(1, matchedMicGroups.size());
+        const size_t microphoneWorkTotal =
+            microphoneDescriptors.size() * microphoneWorkPerDescriptor;
         emitProgress_(0.96f, "Calibrating microphone relationships",
-                      "Comparing matched Takes for relative frequency response, stereo image and latency",
-                      0, microphoneDescriptors.size(), confCount);
-        size_t microphoneCompleted = 0;
+                      "Comparing matched note / velocity / RR / group Takes for relative mic response and latency",
+                      0, microphoneWorkTotal, confCount);
+        size_t microphoneWorkCompleted = 0;
         auto microphoneLastReport = std::chrono::steady_clock::now();
         for (auto& [name, descriptor] : microphoneDescriptors) {
-            ++microphoneCompleted;
-            if (progressDue_(microphoneLastReport, microphoneCompleted,
-                             microphoneDescriptors.size())) {
-                emitProgress_(stageProgress_(0.96f, 0.025f,
-                                             microphoneCompleted,
-                                             microphoneDescriptors.size()),
-                              "Calibrating microphone relationships",
-                              name, microphoneCompleted,
-                              microphoneDescriptors.size(), confCount);
-            }
             const auto micInfo = micAccum.find(name);
             if (micInfo != micAccum.end() && micInfo->second.stereoCount > 0) {
                 const auto& mic = micInfo->second;
@@ -1106,7 +1100,35 @@ public:
             double relativeDelaySum = 0.0;
             size_t relativeDelayCount = 0;
 
+            if (matchedMicGroups.empty()) {
+                ++microphoneWorkCompleted;
+                emitProgress_(stageProgress_(0.96f, 0.025f,
+                                             microphoneWorkCompleted,
+                                             microphoneWorkTotal),
+                              "Calibrating microphone relationships",
+                              name + " | no matched multi-mic Take groups",
+                              microphoneWorkCompleted,
+                              microphoneWorkTotal, confCount);
+            }
             for (const auto& [matchKey, group] : matchedMicGroups) {
+                if (cancellationRequested())
+                    throw std::runtime_error("Measurement cancelled");
+                ++microphoneWorkCompleted;
+                if (progressDue_(microphoneLastReport,
+                                 microphoneWorkCompleted,
+                                 microphoneWorkTotal)) {
+                    const std::string detail = name + " | " +
+                        midiNoteName_(std::get<0>(matchKey)) +
+                        " | velocity " + std::to_string(std::get<1>(matchKey)) +
+                        "-" + std::to_string(std::get<2>(matchKey)) +
+                        " | matching microphone Take group";
+                    emitProgress_(stageProgress_(0.96f, 0.025f,
+                                                 microphoneWorkCompleted,
+                                                 microphoneWorkTotal),
+                                  "Calibrating microphone relationships",
+                                  detail, microphoneWorkCompleted,
+                                  microphoneWorkTotal, confCount);
+                }
                 const auto target = group.find(name);
                 if (target == group.end() || group.empty())
                     continue;
