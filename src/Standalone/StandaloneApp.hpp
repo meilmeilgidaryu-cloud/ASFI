@@ -16,8 +16,13 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include <filesystem>
+#include <fstream>
+#include <cstdlib>
+#include <cwchar>
 
 #ifdef _WIN32
+#include <ShlObj.h>
 #include "GUI/Win32Window.hpp"
 #endif
 
@@ -30,6 +35,14 @@ private:
         bool complete = false;
         bool cancelled = false;
         std::string status;
+        std::shared_ptr<InstrumentProfile> profile;
+    };
+
+    struct MeasurementTarget {
+        std::string sampleDirectory;
+        std::string sfzFile;
+        std::string profileName;
+        bool isVcslKawai = false;
     };
 
 public:
@@ -44,6 +57,7 @@ public:
         profileOwner_ = createDefaultPianoProfileStorage();
         profileHistory_.push_back(profileOwner_);
         publishedProfile_.store(profileOwner_.get(), std::memory_order_release);
+        initializePresetLibrary_();
 
         gui_.setCurrentProfileName(profileOwner_->name);
         lastUiProfile_ = profileOwner_.get();
@@ -260,6 +274,12 @@ public:
                 window_.setMidiDeviceCallback([this](const std::string& id) {
                     selectMidiInputDevice_(id);
                 });
+                window_.setLoadPresetCallback([this](int index) {
+                    loadPreset_(index);
+                });
+                window_.setDeletePresetCallback([this](int index) {
+                    deletePreset_(index);
+                });
                 hasGui_ = true;
             }
         }
@@ -273,6 +293,7 @@ public:
         if (measurementThread_.joinable())
             measurementThread_.join();
 
+        const MeasurementTarget target = resolveMeasurementTarget_(path);
         measurement_.resetCancel();
         gui_.measurement().cancelRequested = false;
         gui_.measurement().progress = 0.0f;
@@ -281,41 +302,49 @@ public:
         gui_.measurement().activeWorkers = 0;
         gui_.measurement().keysCompleted = 0;
         gui_.measurement().stageMessage = "Starting measurement";
-        gui_.measurement().detailMessage = path;
+        gui_.measurement().detailMessage = target.isVcslKawai
+            ? "VCSL Kawai Grand: measuring the selected SFZ and its own sample folder."
+            : path;
         gui_.measurement().lastProgressLogBucket = -1;
         gui_.measurement().lastProgressLogStage.clear();
         gui_.measurement().libraryPath = path;
         gui_.measurement().phase = MeasurementStudioState::Phase::SelectingLibrary;
         gui_.measurement().statusMessage = "Starting measurement...";
-        gui_.measurement().addLog("Measurement started: " + path);
+        gui_.measurement().addLog("Measurement source: " + path);
+        if (target.isVcslKawai) {
+            gui_.measurement().addLog("Instrument scope: " + target.sfzFile);
+            gui_.measurement().addLog("Instrument samples: " + target.sampleDirectory);
+        }
         gui_.statusText = "Measuring...";
 
-        measurementThread_ = std::thread([this, path]() {
+        measurementThread_ = std::thread([this, target]() {
             try {
-                auto measured = measurement_.measureLibrary(path, "Measured – " + path);
+                auto measured = measurement_.measureLibrary(
+                    target.sampleDirectory, target.profileName, target.sfzFile);
                 if (measurement_.cancellationRequested())
                     throw std::runtime_error("Measurement cancelled");
                 auto newProfile =
                     std::make_shared<InstrumentProfile>(std::move(measured));
-                const std::string completedStatus =
-                    "Measurement done – confidence " +
-                    std::to_string(newProfile->overallConfidence).substr(0, 4);
-
-                // Keep every published profile alive: active voices and public
-                // profile() readers may still refer to an older generation.
-                profileHistory_.push_back(newProfile);
-                if (!profileQueue_.tryPush(std::move(newProfile))) {
-                    MeasurementUiMessage errorMessage;
-                    errorMessage.complete = true;
-                    errorMessage.progress.stage = "Profile activation failed";
-                    errorMessage.progress.detail =
-                        "Measured profile queue is full; profile was not activated.";
-                    errorMessage.status = errorMessage.progress.detail;
-                    measurementUiQueue_.tryPush(std::move(errorMessage));
-                    measuring_.store(false, std::memory_order_release);
-                    return;
+                if (target.isVcslKawai) {
+                    newProfile->name = "VCSL Kawai Grand";
+                    newProfile->manufacturer = "Versilian Studios LLC / VCSL";
+                    newProfile->model = "Grand Piano, Kawai";
                 }
 
+                const std::filesystem::path savedPath =
+                    saveMeasuredPreset_(*newProfile, target.isVcslKawai);
+                const std::string savedStatus = savedPath.empty()
+                    ? "Preset save failed; measured profile is available in this session."
+                    : "Preset saved: " + pathToUtf8_(savedPath);
+                const std::string completedStatus =
+                    "Measurement done – confidence " +
+                    std::to_string(newProfile->overallConfidence).substr(0, 4) +
+                    " | " + savedStatus;
+
+                // The worker sends the new profile to the UI thread. The UI
+                // thread is the sole producer for profileQueue_, so preset
+                // selection and measurement completion cannot race as SPSC
+                // queue producers.
                 MeasurementUiMessage message;
                 message.progress.overallProgress = 1.0f;
                 message.progress.stage = "Measurement complete";
@@ -325,6 +354,7 @@ public:
                 message.progress.keysCompleted = kNumKeys;
                 message.complete = true;
                 message.status = completedStatus;
+                message.profile = std::move(newProfile);
                 measurementUiQueue_.tryPush(std::move(message));
             } catch (const std::exception& error) {
                 MeasurementUiMessage message;
@@ -534,6 +564,275 @@ private:
     SpscQueue<MeasurementUiMessage, 64> measurementUiQueue_;
     std::thread measurementThread_;
 
+    std::filesystem::path executableDirectory_() const {
+#ifdef _WIN32
+        std::vector<wchar_t> buffer(32768, L'\\0');
+        const DWORD length = GetModuleFileNameW(
+            nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+        if (length > 0 && length < buffer.size())
+            return std::filesystem::path(
+                std::wstring(buffer.data(), static_cast<size_t>(length))).parent_path();
+#endif
+        return std::filesystem::current_path();
+    }
+
+    static std::string pathToUtf8_(const std::filesystem::path& path) {
+        const auto value = path.u8string();
+        return std::string(reinterpret_cast<const char*>(value.data()), value.size());
+    }
+
+    void initializePresetLibrary_() {
+#ifdef _WIN32
+        PWSTR localAppData = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(
+                FOLDERID_LocalAppData, KF_FLAG_CREATE, nullptr, &localAppData)) &&
+            localAppData) {
+            presetDirectory_ = std::filesystem::path(localAppData) /
+                               L"ASFI" / L"Presets";
+            CoTaskMemFree(localAppData);
+        }
+#endif
+        if (presetDirectory_.empty()) {
+            const char* local = std::getenv("LOCALAPPDATA");
+            presetDirectory_ = local && *local
+                ? std::filesystem::u8path(local) / "ASFI" / "Presets"
+                : std::filesystem::current_path() / "ASFI-Presets";
+        }
+
+        std::error_code error;
+        std::filesystem::create_directories(presetDirectory_, error);
+        if (error) {
+            gui_.setPresetStatus("Cannot create preset folder: " + error.message());
+            return;
+        }
+
+        // Factory presets are copied once into the user's writable data folder.
+        // The marker intentionally survives preset deletion, so deleted factory
+        // presets are not silently restored on the next launch.
+        const auto factoryDirectory = executableDirectory_() / L"FactoryPresets";
+        const auto installedMarker = presetDirectory_ / L".factory-presets-installed";
+        if (std::filesystem::is_directory(factoryDirectory, error) &&
+            !std::filesystem::exists(installedMarker, error)) {
+            for (std::filesystem::directory_iterator it(factoryDirectory, error), end;
+                 !error && it != end; it.increment(error)) {
+                if (!it->is_regular_file(error) ||
+                    it->path().extension() != L".sfsp")
+                    continue;
+                const auto destination = presetDirectory_ / it->path().filename();
+                std::filesystem::copy_file(
+                    it->path(), destination,
+                    std::filesystem::copy_options::skip_existing, error);
+                if (error) {
+                    error.clear();
+                    continue;
+                }
+            }
+            std::ofstream marker(installedMarker, std::ios::binary);
+            if (marker)
+                marker << "Factory presets copied once. User deletions are permanent.\n";
+        }
+        refreshPresetEntries_();
+    }
+
+    void refreshPresetEntries_() {
+        auto& browser = gui_.presets();
+        browser.presets.clear();
+        browser.presets.push_back(
+            {"Default Acoustic Piano", "Factory", "", false, true});
+
+        std::error_code error;
+        if (std::filesystem::is_directory(presetDirectory_, error)) {
+            for (std::filesystem::directory_iterator it(presetDirectory_, error), end;
+                 !error && it != end; it.increment(error)) {
+                if (error)
+                    break;
+                if (!it->is_regular_file(error) ||
+                    it->path().extension() != L".sfsp")
+                    continue;
+                const auto stem = it->path().stem().u8string();
+                const std::string name(
+                    reinterpret_cast<const char*>(stem.data()), stem.size());
+                browser.presets.push_back({
+                    name, "Measured instrument", pathToUtf8_(it->path()),
+                    false, false});
+            }
+        }
+        std::sort(browser.presets.begin() + 1, browser.presets.end(),
+            [](const PresetEntry& a, const PresetEntry& b) {
+                return a.name < b.name;
+            });
+        if (browser.selectedIndex < 0 ||
+            browser.selectedIndex >= static_cast<int>(browser.presets.size()))
+            browser.selectedIndex = 0;
+        browser.statusMessage = std::to_string(browser.presets.size() - 1) +
+            " saved preset(s) | " + pathToUtf8_(presetDirectory_);
+    }
+
+    MeasurementTarget resolveMeasurementTarget_(const std::string& selectedPath) const {
+        MeasurementTarget target;
+        target.sampleDirectory = selectedPath;
+        target.profileName = "Measured Instrument";
+
+        std::vector<std::filesystem::path> roots;
+        const auto selected = std::filesystem::u8path(selectedPath);
+        roots.push_back(selected);
+        if (!selected.empty())
+            roots.push_back(selected.parent_path());
+
+        std::error_code error;
+        for (const auto& root : roots) {
+            if (std::filesystem::is_regular_file(root, error)) {
+                const auto filename = root.filename().u8string();
+                const std::string name(
+                    reinterpret_cast<const char*>(filename.data()), filename.size());
+                if (name == "Grand Piano, Kawai.sfz") {
+                    const auto sampleDir = root.parent_path() / L"Grand Piano, Kawai";
+                    if (std::filesystem::is_directory(sampleDir, error)) {
+                        target.sfzFile = pathToUtf8_(root);
+                        target.sampleDirectory = pathToUtf8_(sampleDir);
+                        target.profileName = "VCSL Kawai Grand";
+                        target.isVcslKawai = true;
+                        return target;
+                    }
+                }
+            }
+            if (!std::filesystem::is_directory(root, error)) {
+                error.clear();
+                continue;
+            }
+            std::filesystem::recursive_directory_iterator it(
+                root, std::filesystem::directory_options::skip_permission_denied,
+                error), end;
+            for (; !error && it != end; it.increment(error)) {
+                if (!it->is_regular_file(error) ||
+                    it->path().filename() != L"Grand Piano, Kawai.sfz")
+                    continue;
+                const auto sfz = it->path();
+                const auto sampleDir = sfz.parent_path() / L"Grand Piano, Kawai";
+                if (!std::filesystem::is_directory(sampleDir, error)) {
+                    error.clear();
+                    continue;
+                }
+                target.sfzFile = pathToUtf8_(sfz);
+                target.sampleDirectory = pathToUtf8_(sampleDir);
+                target.profileName = "VCSL Kawai Grand";
+                target.isVcslKawai = true;
+                return target;
+            }
+            error.clear();
+        }
+
+        const auto leaf = selected.filename().u8string();
+        target.profileName = leaf.empty()
+            ? "Measured Instrument"
+            : std::string(reinterpret_cast<const char*>(leaf.data()), leaf.size());
+        return target;
+    }
+
+    std::string browserPathForProfile_(const std::string& name) const {
+        for (const auto& entry : gui_.presets().presets) {
+            if (entry.name == name)
+                return entry.path;
+        }
+        return pathToUtf8_(presetDirectory_);
+    }
+
+    std::filesystem::path saveMeasuredPreset_(
+        const InstrumentProfile& profile, bool replaceVcsLProfile) const {
+        std::error_code error;
+        std::filesystem::create_directories(presetDirectory_, error);
+        if (error)
+            return {};
+
+        std::string filename = replaceVcsLProfile
+            ? "VCSL Kawai Grand"
+            : profile.name;
+        for (char& ch : filename) {
+            if (ch == '<' || ch == '>' || ch == ':' || ch == '"' ||
+                ch == '/' || ch == '\\' || ch == '|' || ch == '?' || ch == '*')
+                ch = '_';
+        }
+        if (filename.empty() || filename == "." || filename == "..")
+            filename = "Measured Instrument";
+
+        auto destination = presetDirectory_ / std::filesystem::u8path(filename + ".sfsp");
+        if (!replaceVcsLProfile) {
+            int suffix = 2;
+            while (std::filesystem::exists(destination, error) && !error) {
+                destination = presetDirectory_ /
+                    std::filesystem::u8path(filename + " (" +
+                                            std::to_string(suffix++) + ").sfsp");
+            }
+        }
+
+        const std::string encodedPath = pathToUtf8_(destination);
+        if (!saveInstrumentProfile(profile, encodedPath))
+            return {};
+        return destination;
+    }
+
+    void loadPreset_(int index) {
+        auto& browser = gui_.presets();
+        if (measuring_.load(std::memory_order_acquire)) {
+            browser.statusMessage = "Preset loading is disabled during measurement.";
+            return;
+        }
+        if (index < 0 || index >= static_cast<int>(browser.presets.size()))
+            return;
+
+        const auto& entry = browser.presets[static_cast<size_t>(index)];
+        std::shared_ptr<InstrumentProfile> next;
+        if (entry.isBuiltin) {
+            next = std::shared_ptr<InstrumentProfile>(
+                createDefaultPianoProfileStorage());
+        } else {
+            next = std::make_shared<InstrumentProfile>();
+            if (!loadInstrumentProfile(*next, entry.path)) {
+                browser.statusMessage = "Could not load preset: " + entry.name;
+                gui_.statusText = browser.statusMessage;
+                return;
+            }
+        }
+
+        if (!next || !profileQueue_.tryPush(next)) {
+            browser.statusMessage = "Preset switch queue is busy; retry.";
+            gui_.statusText = browser.statusMessage;
+            return;
+        }
+        profileHistory_.push_back(std::move(next));
+        browser.selectedIndex = index;
+        browser.statusMessage = "Loading preset: " + entry.name;
+        gui_.statusText = browser.statusMessage;
+    }
+
+    void deletePreset_(int index) {
+        auto& browser = gui_.presets();
+        if (index < 0 || index >= static_cast<int>(browser.presets.size()))
+            return;
+        const auto entry = browser.presets[static_cast<size_t>(index)];
+        if (entry.isBuiltin || entry.path.empty()) {
+            browser.statusMessage = "The built-in default profile cannot be deleted.";
+            gui_.statusText = browser.statusMessage;
+            return;
+        }
+
+        std::error_code error;
+        const bool removed = std::filesystem::remove(
+            std::filesystem::u8path(entry.path), error);
+        if (!removed || error) {
+            browser.statusMessage = "Preset deletion failed: " +
+                (error ? error.message() : entry.name);
+            gui_.statusText = browser.statusMessage;
+            return;
+        }
+
+        refreshPresetEntries_();
+        browser.selectedIndex = 0;
+        browser.statusMessage = "Deleted preset: " + entry.name;
+        gui_.statusText = browser.statusMessage;
+        gui_.measurement().addLog("Preset deleted: " + entry.name);
+    }
+
     void applyPendingProfile_() {
         std::shared_ptr<InstrumentProfile> nextProfile;
         while (profileQueue_.tryPop(nextProfile)) {
@@ -663,6 +962,27 @@ private:
         MeasurementUiMessage measurementMessage;
         while (measurementUiQueue_.tryPop(measurementMessage)) {
             auto& state = gui_.measurement();
+            if (measurementMessage.profile) {
+                auto measuredProfile = measurementMessage.profile;
+                profileHistory_.push_back(measuredProfile);
+                if (profileQueue_.tryPush(measuredProfile)) {
+                    refreshPresetEntries_();
+                    const std::string profileName = measuredProfile->name;
+                    state.addLog("Measured profile activated: " + profileName);
+                    state.addLog("Preset stored in: " +
+                                 browserPathForProfile_(profileName));
+                    const auto& entries = gui_.presets().presets;
+                    for (size_t index = 0; index < entries.size(); ++index) {
+                        if (entries[index].name == profileName) {
+                            gui_.presets().selectedIndex = static_cast<int>(index);
+                            break;
+                        }
+                    }
+                } else {
+                    measurementMessage.status =
+                        "Measurement saved, but profile activation queue is busy.";
+                }
+            }
             const auto& progress = measurementMessage.progress;
             state.lastProgressAt = std::chrono::steady_clock::now();
             state.hasProgressTimestamp = true;
@@ -744,6 +1064,7 @@ private:
     FDNReverb reverb_;
     MainComponent gui_;
     MeasurementEngine measurement_;
+    std::filesystem::path presetDirectory_;
     std::atomic<bool> measuring_{false};
     bool mediaFoundationInitialized_ = false;
 #ifdef _WIN32
