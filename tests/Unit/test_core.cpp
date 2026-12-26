@@ -2322,6 +2322,26 @@ int main() {
         previousVelocityGain = currentGain;
     }
 
+    // A loud Take with no MIDI velocity metadata must not enter the measured
+    // velocity RMS normalization range. The MIDI 112-selected Take and its
+    // output gain must remain unchanged when such a stray file is present.
+    const KeyProfile mappedVelocityReference =
+        velocityManager.blendedKey(60, 112);
+    VelocityTakeProfile unmappedLoudTake = quietLayer;
+    unmappedLoudTake.midiVelocity = 0;
+    unmappedLoudTake.velocityRangeKnown = false;
+    unmappedLoudTake.hasExplicitVelocityMapping = false;
+    unmappedLoudTake.hasVelocityHint = false;
+    unmappedLoudTake.midiVelocityMin = 1;
+    unmappedLoudTake.midiVelocityMax = 127;
+    unmappedLoudTake.rmsLevel = 0.064f;
+    measuredTakeSet.takes.push_back(unmappedLoudTake);
+    const KeyProfile mappedVelocityAfterUnmapped =
+        velocityManager.blendedKey(60, 112);
+    assert(std::abs(mappedVelocityAfterUnmapped.partials[0].amplitude -
+                    mappedVelocityReference.partials[0].amplitude) < 1.0e-6f);
+    measuredTakeSet.takes.pop_back();
+
     // Changing the attack scale must move the measured decay start by the
     // same amount; otherwise the broadband tail begins before the attack ends.
     measuredTakeSet.takes[0].decay.stages[0] = {0.025f, 1.0f};

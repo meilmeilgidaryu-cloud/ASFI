@@ -538,9 +538,6 @@ private:
         for (const auto& take : takeSet.takes) {
             if (!std::isfinite(take.rmsLevel) || take.rmsLevel <= 1.0e-8f)
                 continue;
-            maximumRms = std::max(
-                maximumRms, static_cast<double>(take.rmsLevel));
-
             int center = 0;
             if (take.midiVelocity >= 1 && take.midiVelocity <= 127) {
                 center = take.midiVelocity;
@@ -553,6 +550,12 @@ private:
             }
             if (center < 1 || center > 127)
                 continue;
+
+            // Only Takes that actually define a MIDI-velocity anchor belong
+            // in the normalization range. An unlabelled event/sample may have
+            // a much louder RMS but must not attenuate every playable velocity.
+            maximumRms = std::max(
+                maximumRms, static_cast<double>(take.rmsLevel));
 
             const size_t index = static_cast<size_t>(center - 1);
             if (rmsCounts[index] == 0) {
