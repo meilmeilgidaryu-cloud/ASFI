@@ -110,6 +110,10 @@ struct PresetEntry {
     bool isBuiltin = false;
 };
 
+inline bool isPresetDeletable(const PresetEntry& entry) noexcept {
+    return !entry.isBuiltin && !entry.path.empty();
+}
+
 struct PresetBrowserState {
     std::vector<PresetEntry> presets;
     std::string searchQuery;
