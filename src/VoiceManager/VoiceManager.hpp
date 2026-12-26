@@ -269,11 +269,6 @@ public:
             if (index >= profile.sampleEventTakes.size())
                 continue;
             const auto& event = profile.sampleEventTakes[index];
-            if (!scoreFor(event, bestScore) ||
-                (haveBest && !better(bestScore, bestScore))) {
-                // A fresh score object is required for each candidate so the
-                // previous best is never overwritten during ranking.
-            }
             Score candidateScore;
             if (!scoreFor(event, candidateScore))
                 continue;
