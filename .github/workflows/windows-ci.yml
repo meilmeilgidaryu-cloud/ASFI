@@ -187,7 +187,7 @@ jobs:
         $contentRoot = Join-Path $env:GITHUB_WORKSPACE "sample-content"
         $destination = Join-Path $contentRoot "Samples/VCSL Kawai Grand"
         New-Item -ItemType Directory -Force -Path $destination | Out-Null
-        Copy-Item -LiteralPath (Join-Path $sampleDirectory "*") -Destination $destination -Recurse -Force
+        Copy-Item -Path (Join-Path $sampleDirectory "*") -Destination $destination -Recurse -Force
         Copy-Item -LiteralPath "third_party/VCSL-KAWAI-NOTICE.txt" -Destination $contentRoot
         $sampleCount = @(Get-ChildItem -LiteralPath $destination -File -Recurse -Filter "*.wav").Count
         Write-Host "Staged original Kawai PCM recordings: $sampleCount"
