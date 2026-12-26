@@ -642,6 +642,18 @@ int main() {
     assert(noteNameRegions[1].midiNote == 22);  // A#0
     assert(noteNameRegions[2].midiNote == 61);  // Db4 / C#4
     assert(noteNameRegions[3].midiNote == 108); // C8
+    static constexpr const char* sharpNoteNames[12] = {
+        "C", "C#", "D", "D#", "E", "F",
+        "F#", "G", "G#", "A", "A#", "B"
+    };
+    for (int expectedMidi = 21; expectedMidi <= 108; ++expectedMidi) {
+        const std::string pitchName =
+            std::string(sharpNoteNames[expectedMidi % 12]) +
+            std::to_string(expectedMidi / 12 - 1);
+        int parsedMidi = -1;
+        assert(SfzParser::parseMidiNoteValue(pitchName, parsedMidi));
+        assert(parsedMidi == expectedMidi);
+    }
 
     // Ivy Audio - Piano in 162 stores its two SFZ files in the instrument
     // folder and the actual FLAC files one directory below in "Piano in 162
