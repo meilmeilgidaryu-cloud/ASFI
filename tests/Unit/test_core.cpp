@@ -445,25 +445,24 @@ int main() {
         assert(VoiceManager::selectMeasuredEventTake(
             eventProfile, SampleEventType::HammerAction, 60, 64) ==
             &eventProfile.sampleEventTakes[3]);
-        VoiceManager::EventTakeIndexByKey hammerIndices{};
-        VoiceManager::EventTakeIndexByKey keyReleaseIndices{};
+        auto eventIndices = std::make_unique<VoiceManager::EventTakeIndices>();
         VoiceManager::buildMeasuredEventTakeIndices(
-            eventProfile, hammerIndices, keyReleaseIndices);
+            eventProfile, eventIndices->hammer, eventIndices->keyRelease);
         const size_t c4KeyIndex = static_cast<size_t>(60 - kMidiNoteMin);
         const size_t cSharp4KeyIndex = static_cast<size_t>(61 - kMidiNoteMin);
-        assert(hammerIndices[c4KeyIndex].size() == 3);
-        assert(keyReleaseIndices[c4KeyIndex].size() == 1);
-        assert(hammerIndices[cSharp4KeyIndex].size() == 1);
-        assert(keyReleaseIndices[cSharp4KeyIndex].empty());
+        assert(eventIndices->hammer[c4KeyIndex].size() == 3);
+        assert(eventIndices->keyRelease[c4KeyIndex].size() == 1);
+        assert(eventIndices->hammer[cSharp4KeyIndex].size() == 1);
+        assert(eventIndices->keyRelease[cSharp4KeyIndex].empty());
 
         const auto* indexedSoftTake = VoiceManager::selectMeasuredEventTakeFromIndices(
-            eventProfile, hammerIndices[c4KeyIndex],
+            eventProfile, eventIndices->hammer[c4KeyIndex],
             SampleEventType::HammerAction, 60, 32, 1);
         const auto* indexedHardTake = VoiceManager::selectMeasuredEventTakeFromIndices(
-            eventProfile, hammerIndices[c4KeyIndex],
+            eventProfile, eventIndices->hammer[c4KeyIndex],
             SampleEventType::HammerAction, 60, 96, 0);
         const auto* indexedReleaseTake = VoiceManager::selectMeasuredEventTakeFromIndices(
-            eventProfile, keyReleaseIndices[c4KeyIndex],
+            eventProfile, eventIndices->keyRelease[c4KeyIndex],
             SampleEventType::KeyRelease, 60, 64, 0);
         assert(indexedSoftTake == softTake1);
         assert(indexedHardTake == hardTake);
@@ -472,7 +471,7 @@ int main() {
             eventProfile, std::vector<size_t>{9999},
             SampleEventType::HammerAction, 60, 32) == nullptr);
         assert(VoiceManager::selectMeasuredEventTakeFromIndices(
-            eventProfile, hammerIndices[cSharp4KeyIndex],
+            eventProfile, eventIndices->hammer[cSharp4KeyIndex],
             SampleEventType::HammerAction, 60, 32) == nullptr);
     }
 
