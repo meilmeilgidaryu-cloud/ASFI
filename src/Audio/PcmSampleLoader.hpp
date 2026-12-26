@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cctype>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -117,7 +118,7 @@ public:
                 return;
             }
 
-            const fs::path resolved = resolvePath(take.samplePath);
+            const std::filesystem::path resolved = resolvePath(take.samplePath);
             if (resolved.empty()) {
                 ++report.missingTakeReferences;
                 if (report.errors.size() < 8)
@@ -138,10 +139,11 @@ public:
             }
 
             ++report.uniqueFiles;
-            WavData source = WavLoader::load(
-                std::string(reinterpret_cast<const char*>(
-                    resolved.u8string().data()),
-                    resolved.u8string().size()));
+            const auto resolvedUtf8 = resolved.u8string();
+            const std::string resolvedPath(
+                reinterpret_cast<const char*>(resolvedUtf8.data()),
+                resolvedUtf8.size());
+            WavData source = WavLoader::load(resolvedPath);
             if (!source.valid || source.sampleRate < 8000 ||
                 source.sampleRate > 384000) {
                 failed.emplace(key, true);
