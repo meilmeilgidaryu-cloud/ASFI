@@ -302,8 +302,8 @@ private:
                 frame, 0, static_cast<int64_t>(frames - 1));
             const size_t sampleIndex =
                 static_cast<size_t>(safeFrame) * audio.channels + ch;
-            return static_cast<float>(audio.interleaved[sampleIndex]) /
-                   32768.0f;
+            const float sample = audio.interleaved[sampleIndex];
+            return std::isfinite(sample) ? sample : 0.0f;
         };
         const float y0 = at(static_cast<int64_t>(index) - 1);
         const float y1 = at(static_cast<int64_t>(index));
