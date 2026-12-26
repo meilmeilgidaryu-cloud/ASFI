@@ -664,6 +664,8 @@ private:
         while (measurementUiQueue_.tryPop(measurementMessage)) {
             auto& state = gui_.measurement();
             const auto& progress = measurementMessage.progress;
+            state.lastProgressAt = std::chrono::steady_clock::now();
+            state.hasProgressTimestamp = true;
             state.progress = progress.overallProgress;
             state.stageMessage = progress.stage.empty()
                 ? "Analyzing" : progress.stage;

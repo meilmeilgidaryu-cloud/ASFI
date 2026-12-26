@@ -15,6 +15,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <new>
@@ -850,8 +851,23 @@ private:
              progressCard.right - 18, progressCard.top + 231, kBorder);
         drawText(dc, L"CURRENT STAGE ITEMS",
                  rect(progressCard.left + 18, progressCard.top + 242,
-                      progressCard.right - 18, progressCard.top + 263),
+                      progressCard.left + 170, progressCard.top + 263),
                  9, kMuted, true);
+        if (measurement.phase == MeasurementStudioState::Phase::Analyzing &&
+            measurement.hasProgressTimestamp) {
+            const auto age = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - measurement.lastProgressAt);
+            const long long tenths = std::max<long long>(
+                0, (age.count() + 50) / 100);
+            const std::wstring ageText =
+                L"Last report: " + std::to_wstring(tenths / 10) + L"." +
+                std::to_wstring(tenths % 10) + L"s ago";
+            drawText(dc, ageText,
+                     rect(progressCard.left + 170, progressCard.top + 242,
+                          progressCard.right - 18, progressCard.top + 263),
+                     8, kMuted, false,
+                     DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        }
         const std::wstring itemCount =
             measurement.stageTotal > 0
                 ? std::to_wstring(measurement.stageCompleted) + L" / " +
