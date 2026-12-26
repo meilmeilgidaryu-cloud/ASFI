@@ -54,6 +54,53 @@ struct Partial {
     float confidence     = 1.0f;
 };
 
+// Per-partial envelope residuals at logarithmically spaced times after the
+// acoustic onset. Values multiply the existing measured attack, broadband
+// decay and exponential partial damping, so this stores only the shape that
+// those existing models do not explain.
+struct PartialAmplitudeEnvelope {
+    static constexpr size_t kKnotCount = 10;
+    static constexpr std::array<float, kKnotCount> kTimesSeconds{
+        0.02f, 0.04f, 0.08f, 0.16f, 0.32f,
+        0.64f, 1.28f, 2.56f, 5.12f, 10.24f
+    };
+
+    std::array<float, kKnotCount> residualScale{
+        1.0f, 1.0f, 1.0f, 1.0f, 1.0f,
+        1.0f, 1.0f, 1.0f, 1.0f, 1.0f
+    };
+    float confidence = 0.0f;
+    uint8_t validKnots = 0;
+    bool measured = false;
+
+    float evaluate(float elapsedSeconds) const noexcept {
+        if (!measured || validKnots < 5 ||
+            !std::isfinite(elapsedSeconds))
+            return 1.0f;
+
+        const size_t count = std::min(
+            static_cast<size_t>(validKnots), kKnotCount);
+        if (elapsedSeconds <= kTimesSeconds[0])
+            return std::clamp(residualScale[0], 0.25f, 4.0f);
+
+        for (size_t index = 1; index < count; ++index) {
+            const float nextTime = kTimesSeconds[index];
+            if (elapsedSeconds <= nextTime) {
+                const float previousTime = kTimesSeconds[index - 1];
+                const float span = std::max(1.0e-6f, nextTime - previousTime);
+                const float amount = std::clamp(
+                    (elapsedSeconds - previousTime) / span, 0.0f, 1.0f);
+                const float a = std::clamp(
+                    residualScale[index - 1], 0.25f, 4.0f);
+                const float b = std::clamp(
+                    residualScale[index], 0.25f, 4.0f);
+                return a + (b - a) * amount;
+            }
+        }
+        return std::clamp(residualScale[count - 1], 0.25f, 4.0f);
+    }
+};
+
 // Per-string complex phasors for one spectral partial. Frequencies are
 // multipliers of the parent Partial frequency; squared weights sum to one
 // so expanding a normalized partial preserves its total measured energy.
@@ -229,6 +276,8 @@ struct VelocityTakeProfile {
     std::array<float, 16> spectralBandEnergy{};
     std::vector<Partial> partials;
     std::vector<UnisonPartialPhasors> unisonPartials;
+    std::vector<PartialAmplitudeEnvelope> partialEnvelopes;
+    std::vector<PartialAmplitudeEnvelope> partialEnvelopes;
     std::vector<ModalResonatorParams> bodyModes;
     MultiStageDecay decay;
     NoiseStatistics residual;
@@ -421,7 +470,7 @@ struct InstrumentProfile {
     std::string manufacturer;
     std::string model;
     std::string measurementEngineVersion = "0.1.0";
-    std::string formatVersion = "5.0";
+    std::string formatVersion = "6.0";
     uint64_t    profileId = 0;
 
     float sampleRateUsed = 48000.0f;
