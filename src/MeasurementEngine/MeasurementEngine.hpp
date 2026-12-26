@@ -370,7 +370,8 @@ public:
         size_t filenamePathsParsed = 0;
         auto named = KontaktMapper::scanLibrary(
             directory,
-            [this, &discoveryLastReport](
+            [this, &discoveryLastReport, &scannedFilesystemEntries,
+             &discoveredAudioFiles](
                 size_t discovered, size_t scanned, const std::string& path) {
                 if (cancellationRequested())
                     throw std::runtime_error("Measurement cancelled");
@@ -390,7 +391,7 @@ public:
                         " supported audio files | " + sampleFileName_(path),
                     scanned, 0, 0);
             },
-            [this, &filenameParseLastReport](
+            [this, &filenameParseLastReport, &filenamePathsParsed](
                 size_t completed, size_t total, const std::string& path) {
                 if (cancellationRequested())
                     throw std::runtime_error("Measurement cancelled");
