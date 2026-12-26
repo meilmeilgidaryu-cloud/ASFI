@@ -14,7 +14,8 @@ public:
     static constexpr size_t kMaxSympathetic = 48;
 
     void prepare(float sampleRate) {
-        sampleRate_ = sampleRate;
+        sampleRate_ = std::isfinite(sampleRate) && sampleRate > 1.0f
+            ? std::clamp(sampleRate, 8000.0f, 384000.0f) : 48000.0f;
         for (auto& r : resonators_) r.reset();
         frequencies_.fill(0.0f);
         decayRates_.fill(kFallbackDecayRate);
