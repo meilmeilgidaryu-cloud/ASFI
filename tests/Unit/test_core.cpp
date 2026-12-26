@@ -441,6 +441,36 @@ int main() {
         assert(out.good());
     };
     writeEmptyAsset("The Maverick.nki");
+    auto writeU16At = [](std::vector<uint8_t>& bytes, size_t offset, uint16_t value) {
+        bytes.at(offset) = static_cast<uint8_t>(value & 0xFFu);
+        bytes.at(offset + 1) = static_cast<uint8_t>((value >> 8) & 0xFFu);
+    };
+    auto writeU32At = [](std::vector<uint8_t>& bytes, size_t offset, uint32_t value) {
+        for (size_t byte = 0; byte < 4; ++byte)
+            bytes.at(offset + byte) = static_cast<uint8_t>((value >> (byte * 8)) & 0xFFu);
+    };
+    auto writeU64At = [](std::vector<uint8_t>& bytes, size_t offset, uint64_t value) {
+        for (size_t byte = 0; byte < 8; ++byte)
+            bytes.at(offset + byte) = static_cast<uint8_t>((value >> (byte * 8)) & 0xFFu);
+    };
+    {
+        std::vector<uint8_t> nkiHeader(222, 0);
+        writeU32At(nkiHeader, 0, 0x7FA89012u);
+        writeU32At(nkiHeader, 4, 0);
+        writeU16At(nkiHeader, 8, 272);
+        writeU32At(nkiHeader, 10, 0xEA37631Au);
+        writeU16At(nkiHeader, 14, 1);
+        writeU16At(nkiHeader, 32, 88);
+        writeU16At(nkiHeader, 34, 3);
+        writeU16At(nkiHeader, 36, 1);
+        writeU32At(nkiHeader, 38, 123456u);
+        writeU32At(nkiHeader, 42, 1u);
+        std::ofstream out(ncwFixtureDir / "The Maverick.nki", std::ios::binary | std::ios::trunc);
+        assert(out.good());
+        out.write(reinterpret_cast<const char*>(nkiHeader.data()),
+                  static_cast<std::streamsize>(nkiHeader.size()));
+        assert(out.good());
+    }
     writeEmptyAsset("The Maverick.nkm");
     writeEmptyAsset("The Maverick.nkb");
     writeEmptyAsset("The Maverick.nkp");
@@ -461,8 +491,43 @@ int main() {
     assert(kontaktAssets.nicntManifests == 1);
     assert(kontaktAssets.nkxBytes == 4);
     assert(kontaktAssets.nkiExamples.size() == 1);
+    assert(kontaktAssets.nkiHeaderInfo.size() == 1);
+    const auto& nkiHeaderInfo = kontaktAssets.nkiHeaderInfo.front();
+    assert(nkiHeaderInfo.validHeader);
+    assert(nkiHeaderInfo.format == KontaktPresetFormat::NKSv42);
+    assert(nkiHeaderInfo.patchType == 1);
+    assert(nkiHeaderInfo.numberOfZones == 88);
+    assert(nkiHeaderInfo.numberOfGroups == 3);
+    assert(nkiHeaderInfo.numberOfInstruments == 1);
+    assert(nkiHeaderInfo.embeddedAudioBytes == 123456u);
+    assert(nkiHeaderInfo.monolithFlagKnown && nkiHeaderInfo.isMonolith);
     assert(kontaktAssets.nkxExamples.size() == 1);
     assert(kontaktAssets.nkxExamples.front() == "MAVERICK_001.nkx");
+
+    // NISound is identified from its bounded outer item header only. The
+    // parser deliberately does not traverse an EncryptionItem or payload.
+    const auto nisFixturePath = ncwFixtureDir / "NISound-header.nki";
+    {
+        std::vector<uint8_t> nisHeader(68, 0);
+        writeU64At(nisHeader, 0, 68);
+        writeU32At(nisHeader, 8, 1);
+        std::memcpy(nisHeader.data() + 12, "hsin", 4);
+        writeU64At(nisHeader, 40, 20);
+        std::memcpy(nisHeader.data() + 48, "DSIN", 4);
+        writeU32At(nisHeader, 52, 0x76u);
+        writeU32At(nisHeader, 56, 1);
+        writeU32At(nisHeader, 60, 1);
+        writeU32At(nisHeader, 64, 0);
+        std::ofstream out(nisFixturePath, std::ios::binary);
+        assert(out.good());
+        out.write(reinterpret_cast<const char*>(nisHeader.data()),
+                  static_cast<std::streamsize>(nisHeader.size()));
+        assert(out.good());
+    }
+    const auto nisHeaderInfo =
+        KontaktMapper::inspectKontaktNkiHeader(nisFixturePath);
+    assert(nisHeaderInfo.validHeader);
+    assert(nisHeaderInfo.format == KontaktPresetFormat::NISound);
 
     // AIFF uses big-endian chunk metadata, signed PCM samples, and an 80-bit
     // extended sample-rate field. Decode a known 44.1 kHz mono fixture.
