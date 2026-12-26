@@ -1031,6 +1031,9 @@ int main() {
     assert(!defaultVelocityRegions[0].hasExplicitVelocityMapping);
     assert(defaultVelocityRegions[0].midiVelocityMin == 1);
     assert(defaultVelocityRegions[0].midiVelocityMax == 127);
+    // Do not let this temporary fixture alter the later recursive SFZ
+    // discovery-count regression test.
+    std::filesystem::remove(defaultVelocitySfzPath);
 
     const auto parsedRegions = SfzParser::parse(sfzPath.string(), sfzDir.string());
     assert(parsedRegions.size() == 1);
