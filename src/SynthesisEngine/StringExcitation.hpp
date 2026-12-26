@@ -32,7 +32,7 @@ public:
             phasors.confidence > 1.0f)
             return nullptr;
 
-        float weightSum = 0.0f;
+        float weightEnergy = 0.0f;
         for (size_t index = 0; index < phasors.stringCount; ++index) {
             const float ratio = phasors.frequencyRatios[index];
             const float weight = phasors.amplitudeWeights[index];
@@ -42,10 +42,10 @@ public:
                 !std::isfinite(phase) ||
                 std::abs(phase) > 3.141593f + 1.0e-3f)
                 return nullptr;
-            weightSum += weight;
+            weightEnergy += weight * weight;
         }
-        if (!std::isfinite(weightSum) ||
-            std::abs(weightSum - 1.0f) > 0.01f)
+        if (!std::isfinite(weightEnergy) ||
+            std::abs(weightEnergy - 1.0f) > 0.02f)
             return nullptr;
         return &phasors;
     }
