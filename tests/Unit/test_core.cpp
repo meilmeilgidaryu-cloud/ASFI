@@ -251,7 +251,7 @@ int main() {
     auto writeNcwFixture = [&](const std::filesystem::path& path,
                                uint16_t channels, uint16_t bitsPerSample,
                                bool floatSamples, bool midSide,
-                               bool deltaEncoded,
+                               bool deltaEncoded, int16_t blockBitsOverride,
                                const std::vector<std::vector<int32_t>>& source) {
         assert(channels >= 1 && channels <= 2);
         assert(source.size() == channels);
@@ -263,8 +263,10 @@ int main() {
             assert(channel.size() == frameCount);
         assert(!deltaEncoded || (bitsPerSample == 16 && !floatSamples));
 
-        const unsigned int encodedWidth =
-            deltaEncoded ? 16u : static_cast<unsigned int>(bitsPerSample);
+        const unsigned int encodedWidth = blockBitsOverride != 0
+            ? static_cast<unsigned int>(std::abs(
+                static_cast<int>(blockBitsOverride)))
+            : deltaEncoded ? 16u : static_cast<unsigned int>(bitsPerSample);
         const size_t payloadBytes = 64u * encodedWidth;
         const uint32_t dataSize = static_cast<uint32_t>(
             channels * (16u + payloadBytes));
@@ -314,8 +316,10 @@ int main() {
                          std::end(blockMagic));
             const int32_t base = deltaEncoded ? padded[0] : 0;
             appendU32(static_cast<uint32_t>(base));
-            const int16_t blockBits = static_cast<int16_t>(
-                deltaEncoded ? encodedWidth : -static_cast<int>(encodedWidth));
+            const int16_t blockBits = blockBitsOverride != 0
+                ? blockBitsOverride
+                : static_cast<int16_t>(deltaEncoded
+                    ? encodedWidth : -static_cast<int>(encodedWidth));
             appendU16(static_cast<uint16_t>(blockBits));
             const uint16_t flags = static_cast<uint16_t>(
                 (floatSamples ? 0x0002u : 0u) |
@@ -323,6 +327,8 @@ int main() {
             appendU16(flags);
             appendU32(0);
 
+            std::vector<uint8_t> packedPayload(payloadBytes, 0);
+            size_t bitCursor = 0;
             for (size_t frame = 0; frame < 512; ++frame) {
                 int32_t encoded = padded[frame];
                 if (deltaEncoded) {
@@ -330,12 +336,17 @@ int main() {
                         ? padded[frame + 1] - padded[frame] : 0;
                 }
                 const uint32_t raw = static_cast<uint32_t>(encoded);
-                for (unsigned int byte = 0;
-                     byte < encodedWidth / 8u; ++byte) {
-                    bytes.push_back(static_cast<uint8_t>(
-                        (raw >> (byte * 8u)) & 0xffu));
+                for (unsigned int bit = 0; bit < encodedWidth; ++bit) {
+                    if ((raw & (uint32_t{1} << bit)) != 0) {
+                        packedPayload[bitCursor / 8] |=
+                            static_cast<uint8_t>(uint8_t{1} <<
+                                                 (bitCursor % 8));
+                    }
+                    ++bitCursor;
                 }
             }
+            bytes.insert(bytes.end(), packedPayload.begin(),
+                         packedPayload.end());
         }
 
         std::ofstream out(path, std::ios::binary);
@@ -346,7 +357,7 @@ int main() {
     };
 
     const auto directNcwPath = ncwFixtureDir / "C4_v80_RR1.ncw";
-    writeNcwFixture(directNcwPath, 2, 16, false, false, false,
+    writeNcwFixture(directNcwPath, 2, 16, false, false, false, 0,
         {{16384, -16384, 8192, -8192},
          {-16384, 16384, -8192, 8192}});
     const WavData directNcw = WavLoader::load(directNcwPath.string());
@@ -360,7 +371,7 @@ int main() {
     assert(std::abs(directNcw.samples[0]) < 1e-7f);
 
     const auto midSideNcwPath = ncwFixtureDir / "C5_v80_RR1.ncw";
-    writeNcwFixture(midSideNcwPath, 2, 16, false, true, false,
+    writeNcwFixture(midSideNcwPath, 2, 16, false, true, false, 0,
         {{0, 16384, -16384, 8192},
          {0, 8192, 4096, -4096}});
     const WavData midSideNcw = WavLoader::load(midSideNcwPath.string());
@@ -371,7 +382,7 @@ int main() {
     assert(std::abs(midSideNcw.rightSamples[2] + 0.625f) < 1e-6f);
 
     const auto floatNcwPath = ncwFixtureDir / "A4_v64.ncw";
-    writeNcwFixture(floatNcwPath, 1, 32, true, false, false,
+    writeNcwFixture(floatNcwPath, 1, 32, true, false, false, 0,
         {{std::bit_cast<int32_t>(0.5f),
           std::bit_cast<int32_t>(-0.25f),
           std::bit_cast<int32_t>(1.25f),
@@ -385,7 +396,7 @@ int main() {
     assert(std::abs(floatNcw.samples[2] - 1.25f) < 1e-6f);
 
     const auto deltaNcwPath = ncwFixtureDir / "C6_v96.ncw";
-    writeNcwFixture(deltaNcwPath, 1, 16, false, false, true,
+    writeNcwFixture(deltaNcwPath, 1, 16, false, false, true, 0,
         {{1000, 1200, 1600, 1000}});
     const WavData deltaNcw = WavLoader::load(deltaNcwPath.string());
     assert(deltaNcw.valid);
@@ -393,15 +404,23 @@ int main() {
     assert(std::abs(deltaNcw.samples[1] - 1200.0f / 32768.0f) < 1e-6f);
     assert(std::abs(deltaNcw.samples[2] - 1600.0f / 32768.0f) < 1e-6f);
 
+    const auto oneBitNcwPath = ncwFixtureDir / "C7_v32.ncw";
+    writeNcwFixture(oneBitNcwPath, 1, 16, false, false, false, -1,
+        {{0, -1, 0, -1}});
+    const WavData oneBitNcw = WavLoader::load(oneBitNcwPath.string());
+    assert(oneBitNcw.valid);
+    assert(std::abs(oneBitNcw.samples[0]) < 1e-7f);
+    assert(std::abs(oneBitNcw.samples[1] + 1.0f / 32768.0f) < 1e-7f);
+
     const auto discoveredNcw = WavLoader::findAudioFiles(ncwFixtureDir.string());
-    assert(discoveredNcw.size() == 4);
+    assert(discoveredNcw.size() == 5);
     const auto parsedNcwTake =
         KontaktMapper::parseSamplePath(directNcwPath.string());
     assert(parsedNcwTake.valid);
     assert(parsedNcwTake.midiNote == 60);
     assert(parsedNcwTake.hasVelocityHint);
     const auto mappedNcwTakes = KontaktMapper::scanLibrary(ncwFixtureDir.string());
-    assert(mappedNcwTakes.size() == 4);
+    assert(mappedNcwTakes.size() == 5);
 
     const auto corruptNcwPath = ncwFixtureDir / "corrupt.ncw";
     {
@@ -743,7 +762,7 @@ int main() {
     // The discovered fixtures include WAV, RF64, RIFX, AIFF, AIFC, FLAC,
     // WAVE_FORMAT_EXTENSIBLE, and a deliberately truncated WAV.
     const auto discoveredAudio = WavLoader::findAudioFiles(wavTestDir.string());
-    assert(discoveredAudio.size() == 15);
+    assert(discoveredAudio.size() == 16);
 
     // SFZ path normalization works on both Windows and POSIX and malformed
     // integer opcodes are ignored rather than throwing out of measurement.
