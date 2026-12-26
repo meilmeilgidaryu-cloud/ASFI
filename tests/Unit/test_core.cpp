@@ -348,6 +348,105 @@ int main() {
         assert(differenceEnergy > 1.0e-7);
     }
 
+    // Per-key mechanical Take lookup uses numeric event measurements only.
+    // It must honor MIDI velocity mapping, rotate equivalent Takes, and never
+    // treat missing/invalid event measurements as synthetic source material.
+    {
+        NoiseStatistics categoryFallback;
+        categoryFallback.attackMs = 2.4f;
+        categoryFallback.decayRate = 18.0f;
+        categoryFallback.roughness = 0.15f;
+        categoryFallback.bandEnergy = {
+            0.1f, 0.2f, 0.3f, 0.4f,
+            0.5f, 0.6f, 0.7f, 0.8f
+        };
+
+        AcousticEventProfile measuredEvent;
+        measuredEvent.measured = true;
+        measuredEvent.peakLevel = 0.22f;
+        measuredEvent.rmsLevel = 0.075f;
+        measuredEvent.decayRate = 42.0f;
+        measuredEvent.transientness = 0.73f;
+        measuredEvent.bandEnergy = {
+            2.0f, 4.0f, 8.0f, 4.0f,
+            2.0f, 1.0f, 0.5f, 0.25f
+        };
+        const NoiseStatistics perKeyNoise =
+            makeNoiseStatisticsFromEvent(measuredEvent, categoryFallback);
+        assert(std::abs(perKeyNoise.energy - 0.075f) < 1.0e-7f);
+        assert(std::abs(perKeyNoise.decayRate - 42.0f) < 1.0e-6f);
+        assert(std::abs(perKeyNoise.roughness - 0.73f) < 1.0e-6f);
+        assert(std::abs(perKeyNoise.attackMs - categoryFallback.attackMs) < 1.0e-7f);
+        assert(std::abs(perKeyNoise.bandEnergy[0] - 0.25f) < 1.0e-6f);
+        assert(std::abs(perKeyNoise.bandEnergy[2] - 1.0f) < 1.0e-6f);
+        assert(std::abs(perKeyNoise.bandEnergy[7] - 0.03125f) < 1.0e-6f);
+
+        AcousticEventProfile missingEvent;
+        const NoiseStatistics unchangedFallback =
+            makeNoiseStatisticsFromEvent(missingEvent, categoryFallback);
+        assert(unchangedFallback.energy == categoryFallback.energy);
+        assert(unchangedFallback.decayRate == categoryFallback.decayRate);
+        assert(unchangedFallback.bandEnergy == categoryFallback.bandEnergy);
+
+        auto eventProfileStorage = std::make_unique<InstrumentProfile>();
+        auto& eventProfile = *eventProfileStorage;
+        const auto makeEventTake = [&](SampleEventType type, int midiNote,
+                                       int velocityMin, int velocityMax,
+                                       int measuredVelocity, bool explicitRange,
+                                       float rms) {
+            SampleEventProfile take;
+            take.eventType = type;
+            take.midiNote = static_cast<int16_t>(midiNote);
+            take.velocityMin = static_cast<uint8_t>(velocityMin);
+            take.velocityMax = static_cast<uint8_t>(velocityMax);
+            take.measuredVelocity = static_cast<uint8_t>(measuredVelocity);
+            take.hasExplicitVelocityMapping = explicitRange;
+            take.hasAudioFeatures = true;
+            take.audioFeatures.measured = true;
+            take.audioFeatures.rmsLevel = rms;
+            take.audioFeatures.decayRate = 35.0f;
+            return take;
+        };
+
+        auto unrelatedKey = makeEventTake(
+            SampleEventType::HammerAction, 61, 1, 127, 64, true, 0.09f);
+        auto softHammerA = makeEventTake(
+            SampleEventType::HammerAction, 60, 1, 63, 32, true, 0.04f);
+        auto softHammerB = makeEventTake(
+            SampleEventType::HammerAction, 60, 1, 63, 32, true, 0.05f);
+        auto hardHammer = makeEventTake(
+            SampleEventType::HammerAction, 60, 64, 127, 96, true, 0.08f);
+        auto keyRelease = makeEventTake(
+            SampleEventType::NoteRelease, 60, 1, 127, 64, true, 0.03f);
+        auto unpitchedHammer = makeEventTake(
+            SampleEventType::HammerAction, -1, 1, 127, 64, true, 0.2f);
+        eventProfile.sampleEventTakes.push_back(unrelatedKey);
+        eventProfile.sampleEventTakes.push_back(softHammerA);
+        eventProfile.sampleEventTakes.push_back(softHammerB);
+        eventProfile.sampleEventTakes.push_back(hardHammer);
+        eventProfile.sampleEventTakes.push_back(keyRelease);
+        eventProfile.sampleEventTakes.push_back(unpitchedHammer);
+
+        const auto* softTake0 = VoiceManager::selectMeasuredEventTake(
+            eventProfile, SampleEventType::HammerAction, 60, 32, 0);
+        const auto* softTake1 = VoiceManager::selectMeasuredEventTake(
+            eventProfile, SampleEventType::HammerAction, 60, 32, 1);
+        const auto* hardTake = VoiceManager::selectMeasuredEventTake(
+            eventProfile, SampleEventType::HammerAction, 60, 96, 0);
+        const auto* releaseTake = VoiceManager::selectMeasuredEventTake(
+            eventProfile, SampleEventType::KeyRelease, 60, 64, 0);
+
+        assert(softTake0 == &eventProfile.sampleEventTakes[1]);
+        assert(softTake1 == &eventProfile.sampleEventTakes[2]);
+        assert(hardTake == &eventProfile.sampleEventTakes[3]);
+        assert(releaseTake == &eventProfile.sampleEventTakes[4]);
+        assert(VoiceManager::selectMeasuredEventTake(
+            eventProfile, SampleEventType::HammerAction, 62, 64) == nullptr);
+        assert(VoiceManager::selectMeasuredEventTake(
+            eventProfile, SampleEventType::HammerAction, 60, 64) ==
+            &eventProfile.sampleEventTakes[3]);
+    }
+
     // SFZ tune is in cents and transpose is converted from semitones.
     assert(std::abs(sfzPitchAdjustmentRatio(81.0f) -
                     std::exp2(81.0f / 1200.0f)) < 1.0e-7f);
