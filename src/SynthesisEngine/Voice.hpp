@@ -135,7 +135,9 @@ public:
         // The measurement pipeline defines onset as the 10%-of-peak crossing.
         // A sample with no leading onset delay has already reached that point
         // at Note On; a delayed sample initializes here when its wait expires.
-        gain_ = pendingKeyOnTrigger_ ? 0.0f : 0.1f;
+        gain_ = (key.hasMeasuredVelocityTake && pendingKeyOnTrigger_)
+            ? 0.0f
+            : (key.hasMeasuredVelocityTake ? 0.1f : 0.0f);
     }
 
     void noteOff(float releaseVelocity = 0.5f) {
@@ -260,14 +262,20 @@ private:
     void updateEnvelopeCoefficients_() noexcept {
         const float attack = key_ ? key_->attackTime : 0.005f;
         const float release = key_ ? key_->releaseTime : 0.1f;
-        // AnalysisPipeline::attackTime is the 10%-to-90% rise interval.
-        // Starting at 10% and using ln(9) makes the envelope reach 90% after
-        // exactly the measured interval, rather than treating it as a 0%-to-90%
-        // time constant.
-        constexpr float kLogNine = 2.1972245773362196f;
-        const float attackExponent =
-            -kLogNine * sampleInterval_ / std::max(attack, 0.0005f);
-        attackCoeff_ = clamp(-std::expm1(attackExponent), 0.0f, 1.0f);
+        if (key_ && key_->hasMeasuredVelocityTake) {
+            // Measured Take attackTime is the 10%-to-90% rise interval.
+            constexpr float kLogNine = 2.1972245773362196f;
+            const float attackExponent =
+                -kLogNine * sampleInterval_ / std::max(attack, 0.0005f);
+            attackCoeff_ = clamp(-std::expm1(attackExponent), 0.0f, 1.0f);
+        } else {
+            // Procedural/default keys have no measured 10% onset crossing.
+            // Preserve their original smooth 0%-to-90% attack behavior.
+            constexpr float kLogTen = 2.302585092994046f;
+            const float attackExponent =
+                -kLogTen * sampleInterval_ / std::max(attack, 0.0005f);
+            attackCoeff_ = clamp(-std::expm1(attackExponent), 0.0f, 1.0f);
+        }
         releaseCoeff_ = std::exp(-sampleInterval_ / std::max(release, 0.01f));
     }
 
@@ -282,8 +290,9 @@ private:
             return 0.0f;
         }
         if (pendingKeyOnTrigger_) {
-            // Begin the envelope at the measured 10% onset threshold.
-            gain_ = 0.1f;
+            // Measured Takes begin at their 10% onset threshold. An
+            // unmeasured/default voice keeps its procedural 0% start.
+            gain_ = key_ && key_->hasMeasuredVelocityTake ? 0.1f : 0.0f;
             mech_.triggerKeyOn(velocity_, pendingKeyOnNoiseGain_);
             pendingKeyOnTrigger_ = false;
             pendingKeyOnNoiseGain_ = 0.0f;
