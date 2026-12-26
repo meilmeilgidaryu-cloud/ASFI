@@ -430,6 +430,32 @@ public:
                             value.push_back(ch);
                         }
                     }
+                } else if (key == "sample" || key == "default_path") {
+                    // Some SFZ banks (including the VCSL Kawai Grand) use
+                    // unquoted file paths with spaces. Keep consuming spaces
+                    // until the next token is clearly another opcode (name=).
+                    const size_t valueStart = position;
+                    while (position < line.size() && line[position] != '<') {
+                        if (std::isspace(static_cast<unsigned char>(line[position]))) {
+                            size_t nextToken = position;
+                            while (nextToken < line.size() &&
+                                   std::isspace(static_cast<unsigned char>(line[nextToken])))
+                                ++nextToken;
+
+                            size_t tokenEnd = nextToken;
+                            while (tokenEnd < line.size() && line[tokenEnd] != '<' &&
+                                   line[tokenEnd] != '=' &&
+                                   !std::isspace(static_cast<unsigned char>(line[tokenEnd])))
+                                ++tokenEnd;
+
+                            if (tokenEnd < line.size() && line[tokenEnd] == '=') {
+                                position = nextToken;
+                                break;
+                            }
+                        }
+                        ++position;
+                    }
+                    value = trim(line.substr(valueStart, position - valueStart));
                 } else {
                     const size_t valueStart = position;
                     while (position < line.size() && line[position] != '<' &&
