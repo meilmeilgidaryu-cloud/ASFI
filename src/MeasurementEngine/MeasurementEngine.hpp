@@ -80,6 +80,7 @@ public:
         key.inharmonicityB = result.inharmonicityB;
         key.partials = std::move(result.partials);
         key.unisonPartials = std::move(result.unisonPartials);
+        key.partialEnvelopes = std::move(result.partialEnvelopes);
         key.decay = result.decay;
         key.residual = result.residual;
         key.onsetDelayMs = result.onsetDelayMs;
@@ -854,6 +855,7 @@ public:
                     key.inharmonicityB = tonal.inharmonicityB;
                     key.partials = tonal.partials;
                     key.unisonPartials = tonal.unisonPartials;
+                    key.partialEnvelopes = tonal.partialEnvelopes;
                     key.bodyModes = tonal.bodyModes;
                     key.decay = tonal.decay;
                     key.residual = tonal.residual;
@@ -1286,6 +1288,7 @@ public:
                     if (r.key.partials.size() > cur.partials.size()) {
                         cur.partials = r.key.partials;
                         cur.unisonPartials = r.key.unisonPartials;
+                        cur.partialEnvelopes = r.key.partialEnvelopes;
                     }
                     if (r.key.bodyModes.size() > cur.bodyModes.size())
                         cur.bodyModes = r.key.bodyModes;
@@ -1371,9 +1374,11 @@ public:
                     blended = best;
                     blendWeightSum = w;
                 } else {
-                    // Complex string phases are microphone-position dependent.
-                    // A multi-mic spectrum blend must use aggregate partials.
+                    // Complex string phases and partial envelopes are
+                    // microphone-position dependent; a multi-mic blend uses
+                    // the aggregate envelope model instead.
                     blended.unisonPartials.clear();
+                    blended.partialEnvelopes.clear();
                     const float combinedMicWeight = blendWeightSum + w;
                     blended.inharmonicityB =
                         (blended.inharmonicityB * blendWeightSum +

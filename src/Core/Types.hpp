@@ -54,6 +54,69 @@ struct Partial {
     float confidence     = 1.0f;
 };
 
+// Per-partial envelope residuals at logarithmically spaced times after the
+// acoustic onset. Values multiply the existing measured attack, broadband
+// decay and exponential partial damping, so this stores only the shape that
+// those existing models do not explain.
+struct PartialAmplitudeEnvelope {
+    static constexpr size_t kKnotCount = 10;
+    static constexpr std::array<float, kKnotCount> kTimesSeconds{
+        0.02f, 0.04f, 0.08f, 0.16f, 0.32f,
+        0.64f, 1.28f, 2.56f, 5.12f, 10.24f
+    };
+
+    std::array<float, kKnotCount> residualScale{
+        1.0f, 1.0f, 1.0f, 1.0f, 1.0f,
+        1.0f, 1.0f, 1.0f, 1.0f, 1.0f
+    };
+    float confidence = 0.0f;
+    uint8_t validKnots = 0;
+    bool measured = false;
+
+    static void locate(float elapsedSeconds, size_t& lower,
+                        float& amount) noexcept {
+        lower = 0;
+        amount = 0.0f;
+        if (!std::isfinite(elapsedSeconds) ||
+            elapsedSeconds < kTimesSeconds[0]) {
+            // The first measured knot begins at 20 ms. Leave the initial
+            // attack untouched rather than applying a future envelope value
+            // before the first supported measurement point.
+            lower = kKnotCount;
+            return;
+        }
+        const float position = std::log2(
+            elapsedSeconds / kTimesSeconds[0]);
+        if (!std::isfinite(position) ||
+            position >= static_cast<float>(kKnotCount - 1)) {
+            lower = kKnotCount - 1;
+            return;
+        }
+        lower = static_cast<size_t>(std::max(0.0f, std::floor(position)));
+        amount = std::clamp(
+            position - static_cast<float>(lower), 0.0f, 1.0f);
+    }
+
+    float evaluateAt(size_t lower, float amount) const noexcept {
+        if (!measured || validKnots < 5 || lower >= kKnotCount)
+            return 1.0f;
+        const size_t count = std::min(
+            static_cast<size_t>(validKnots), kKnotCount);
+        if (lower >= count - 1)
+            return std::clamp(residualScale[count - 1], 0.25f, 4.0f);
+        const float a = std::clamp(residualScale[lower], 0.25f, 4.0f);
+        const float b = std::clamp(residualScale[lower + 1], 0.25f, 4.0f);
+        return a + (b - a) * std::clamp(amount, 0.0f, 1.0f);
+    }
+
+    float evaluate(float elapsedSeconds) const noexcept {
+        size_t lower = 0;
+        float amount = 0.0f;
+        locate(elapsedSeconds, lower, amount);
+        return evaluateAt(lower, amount);
+    }
+};
+
 // Per-string complex phasors for one spectral partial. Frequencies are
 // multipliers of the parent Partial frequency; squared weights sum to one
 // so expanding a normalized partial preserves its total measured energy.
@@ -229,6 +292,7 @@ struct VelocityTakeProfile {
     std::array<float, 16> spectralBandEnergy{};
     std::vector<Partial> partials;
     std::vector<UnisonPartialPhasors> unisonPartials;
+    std::vector<PartialAmplitudeEnvelope> partialEnvelopes;
     std::vector<ModalResonatorParams> bodyModes;
     MultiStageDecay decay;
     NoiseStatistics residual;
@@ -317,6 +381,7 @@ struct KeyProfile {
 
     std::vector<Partial> partials;
     std::vector<UnisonPartialPhasors> unisonPartials;
+    std::vector<PartialAmplitudeEnvelope> partialEnvelopes;
     MultiStageDecay decay;
     NoiseStatistics residual;
     HammerModel hammer;
@@ -421,7 +486,7 @@ struct InstrumentProfile {
     std::string manufacturer;
     std::string model;
     std::string measurementEngineVersion = "0.1.0";
-    std::string formatVersion = "5.0";
+    std::string formatVersion = "6.0";
     uint64_t    profileId = 0;
 
     float sampleRateUsed = 48000.0f;

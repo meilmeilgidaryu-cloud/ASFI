@@ -88,6 +88,9 @@ public:
         const size_t n = std::min(key.partials.size(), kMaxPartialsPerVoice);
         soa_.count = 0;
         soa_.reset();
+        partialBaseGain_.fill(0.0f);
+        partialIndex_.fill(0);
+        partialEnvelopeUpdateCountdown_ = 0;
 
         const float f0 = baseFundamentalHz_ * pitchBendRatio_;
         const float velocityCurve =
@@ -141,6 +144,8 @@ public:
                 const float decay =
                     safeDecay * (1.0f + 0.25f * (1.0f - velocity_));
                 soa_.setup(written, baseFrequency, decay, amp, sampleRate_);
+                partialBaseGain_[written] = amp;
+                partialIndex_[written] = static_cast<uint8_t>(i);
                 soa_.exciteAtOutputPhase(
                     written, force * 0.75f, phase, frequency);
                 ++written;
@@ -366,6 +371,34 @@ private:
         const float residualScale = (key_ && key_->residual.energy > 0.0f)
             ? key_->residual.energy * velocity_ * 0.12f : 0.0f;
 
+        // Modulate each partial by the measured residual time envelope.
+        // The profile stores only the delta from the already-applied global
+        // attack/decay and exponential resonator model.
+        if (key_ && !key_->partialEnvelopes.empty() &&
+            key_->partialEnvelopes.size() == key_->partials.size()) {
+            // The curves change slowly compared with the audio sample rate.
+            // Refresh every 16 frames (0.33 ms at 48 kHz) to keep callback
+            // cost low while avoiding audible block-rate gain steps.
+            if (partialEnvelopeUpdateCountdown_ == 0) {
+                size_t envelopeKnot = 0;
+                float envelopeBlend = 0.0f;
+                PartialAmplitudeEnvelope::locate(
+                    age_, envelopeKnot, envelopeBlend);
+                for (size_t lane = 0; lane < soa_.count; ++lane) {
+                    const size_t partialIndex = partialIndex_[lane];
+                    const float residual = partialIndex <
+                            key_->partialEnvelopes.size()
+                        ? key_->partialEnvelopes[partialIndex].evaluateAt(
+                            envelopeKnot, envelopeBlend)
+                        : 1.0f;
+                    soa_.gain[lane] = partialBaseGain_[lane] * residual;
+                }
+                partialEnvelopeUpdateCountdown_ = 15;
+            } else {
+                --partialEnvelopeUpdateCountdown_;
+            }
+        }
+
         // Keep the measured string/body partial bank dry. Residual band
         // energies describe the broadband hammer/noise component, not the
         // sustained tonal spectrum; applying those peaking filters to the
@@ -413,6 +446,9 @@ private:
         return sample * measuredDecay * gain_ * masterGain_ * velocityGain;
     }
     ResonatorSoA soa_;          // SIMD SoA partial bank
+    std::array<float, ResonatorSoA::kMax> partialBaseGain_{};
+    std::array<uint8_t, ResonatorSoA::kMax> partialIndex_{};
+    uint8_t partialEnvelopeUpdateCountdown_ = 0;
     ModalBank modal_;
     DigitalWaveguide waveguide_;
     bool waveguideEnabled_ = false;
