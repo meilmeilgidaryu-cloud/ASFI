@@ -35,7 +35,9 @@ public:
         soa_.count = 0;
         modal_.prepare(sampleRate);
         waveguide_.prepare(sampleRate);
-        mech_.prepare(sampleRate);
+        mech_.prepare(sampleRate,
+            static_cast<uint64_t>(reinterpret_cast<uintptr_t>(this)) ^
+                0xA0761D6478BD642FULL);
         noise_ = PinkNoise(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(this)));
         toneFilter_.setLowpass(8000.0f, 0.707f, sampleRate);
         residualFilter_.setHighShelf(3000.0f, 0.7f, -3.0f, sampleRate);
@@ -60,15 +62,10 @@ public:
             static_cast<double>(std::max(sampleRate_, 1.0f));
         onsetDelayFramesRemaining_ = static_cast<size_t>(
             std::ceil(onsetDelayFrames));
-        pendingKeyOnNoiseGain_ =
-            std::isfinite(key.keyOffNoiseGain)
-                ? clamp(key.keyOffNoiseGain, 0.0f, 0.25f) * 2.0f
-                : 0.0f;
         pendingKeyOnTrigger_ = onsetDelayFramesRemaining_ > 0;
         if (!pendingKeyOnTrigger_) {
             // Preserve immediate key-on behavior for ordinary samples.
-            mech_.triggerKeyOn(velocity_, pendingKeyOnNoiseGain_);
-            pendingKeyOnNoiseGain_ = 0.0f;
+            mech_.triggerKeyOn(velocity_);
         }
         masterGain_ = std::isfinite(masterGain)
             ? clamp(masterGain, 0.0f, 4.0f) : 0.0f;
@@ -224,7 +221,6 @@ public:
         state_ = VoiceState::Finished;
         onsetDelayFramesRemaining_ = 0;
         pendingKeyOnTrigger_ = false;
-        pendingKeyOnNoiseGain_ = 0.0f;
         soa_.reset();
         modal_.reset();
         waveguide_.reset();
@@ -363,9 +359,8 @@ private:
             // Measured sample keys begin at the 10% onset threshold. An
             // unmeasured/default voice keeps its procedural 0% start.
             gain_ = key_ && key_->hasMeasuredAttackTiming ? 0.1f : 0.0f;
-            mech_.triggerKeyOn(velocity_, pendingKeyOnNoiseGain_);
+            mech_.triggerKeyOn(velocity_);
             pendingKeyOnTrigger_ = false;
-            pendingKeyOnNoiseGain_ = 0.0f;
         }
 
         const float residualScale = (key_ && key_->residual.energy > 0.0f)
@@ -474,7 +469,6 @@ private:
     float gain_ = 0.0f;
     float age_ = 0.0f;
     size_t onsetDelayFramesRemaining_ = 0;
-    float pendingKeyOnNoiseGain_ = 0.0f;
     bool pendingKeyOnTrigger_ = false;
     float releaseVel_ = 0.5f;
     float brightness_ = 0.5f;
