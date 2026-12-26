@@ -60,14 +60,18 @@ public:
         soa_.reset();
 
         const float f0 = baseFundamentalHz_ * pitchBendRatio_;
-        const float force = std::pow(velocity_, key.hammer.velocityCurve);
+        const float force = key.hasMeasuredVelocityTake
+            ? 1.0f
+            : std::pow(velocity_, key.hammer.velocityCurve);
         size_t written = 0;
         for (size_t i = 0; i < n; ++i) {
             const auto& p = key.partials[i];
             const float baseFrequency = baseFundamentalHz_ * p.frequencyRatio;
             const float frequency = baseFrequency * pitchBendRatio_;
             if (frequency >= sampleRate_ * 0.49f || frequency < 20.0f) continue;
-            const float amp = p.amplitude * (0.55f + 0.45f * velocity_);
+            const float amp = p.amplitude *
+                (key.hasMeasuredVelocityTake
+                    ? 1.0f : (0.55f + 0.45f * velocity_));
             const float decay = p.decayRate * (1.0f + 0.25f * (1.0f - velocity_));
             // Store the unbent frequency; pitch bend can then retune each lane
             // without resetting its resonator state.
@@ -266,7 +270,9 @@ private:
         const float measuredDecay = key_
             ? clamp(key_->decay.evaluate(age_), 0.0f, 1.0f)
             : 1.0f;
-        return sample * measuredDecay * gain_ * masterGain_ * velocity_;
+        const float velocityGain = key_ && key_->hasMeasuredVelocityTake
+            ? 1.0f : velocity_;
+        return sample * measuredDecay * gain_ * masterGain_ * velocityGain;
     }
     ResonatorSoA soa_;          // SIMD SoA partial bank
     ModalBank modal_;
