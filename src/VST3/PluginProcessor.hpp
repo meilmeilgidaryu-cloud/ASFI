@@ -4,6 +4,7 @@
 #include "Core/InstrumentProfile.hpp"
 #include "VoiceManager/VoiceManager.hpp"
 #include "DSP/FDNReverb.hpp"
+#include "DSP/StereoPeakLimiter.hpp"
 #include <string>
 #include <array>
 #include <atomic>
@@ -49,6 +50,7 @@ public:
         voiceManager_.setStereoWidth(stereoWidth_);
         reverb_.prepare(static_cast<float>(sampleRate));
         reverb_.setMix(reverbMix_);
+        finalLimiter_.prepare(static_cast<float>(sampleRate));
         prepared_ = true;
     }
 
@@ -58,6 +60,7 @@ public:
         if (!prepared_) return;
         voiceManager_.allNotesOff();
         reverb_.reset();
+        finalLimiter_.reset();
     }
 
     void process(float** outputs, int numChannels, int numSamples,
@@ -89,6 +92,8 @@ public:
                                        static_cast<size_t>(blockFrames));
             for (int frame = 0; frame < blockFrames; ++frame)
                 reverb_.process(blockLeft[frame], blockRight[frame]);
+            finalLimiter_.process(
+                blockLeft, blockRight, static_cast<size_t>(blockFrames));
 
             if (!hasStereoOutput) {
                 for (int frame = 0; frame < blockFrames; ++frame)
@@ -323,6 +328,7 @@ private:
     InstrumentProfile profile_;
     VoiceManager voiceManager_;
     FDNReverb reverb_;
+    StereoPeakLimiter finalLimiter_;
     std::array<float, VoiceManager::kMaxBlock> scratchRight_{};
     bool prepared_ = false;
 
