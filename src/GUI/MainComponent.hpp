@@ -62,11 +62,18 @@ struct MeasurementStudioState {
     Phase phase = Phase::Idle;
     std::string libraryPath;
     std::string statusMessage = "Ready to measure";
-    float progress = 0.0f;          // 0..1
+    std::string stageMessage = "Ready";
+    std::string detailMessage;
+    float progress = 0.0f;          // overall 0..1
+    size_t stageCompleted = 0;
+    size_t stageTotal = 0;
+    size_t activeWorkers = 0;
     int filesFound = 0;
     int filesAnalyzed = 0;
     int keysCompleted = 0;
     float overallConfidence = 0.0f;
+    int lastProgressLogBucket = -1;
+    std::string lastProgressLogStage;
     std::vector<std::string> logLines;
     bool cancelRequested = false;
 
