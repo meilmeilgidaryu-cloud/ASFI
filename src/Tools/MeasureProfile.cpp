@@ -181,8 +181,15 @@ bool renderAndValidateKawaiProfile(
          midiNote <= sfs::kMidiNoteMax; ++midiNote) {
         const auto soft = synth.blendedKey(midiNote, 32);
         const auto hard = synth.blendedKey(midiNote, 112);
-        if (soft.runtimePcmAudio && hard.runtimePcmAudio)
+        if (soft.runtimePcmAudio && hard.runtimePcmAudio) {
             ++pcmPlayableNotes;
+        } else {
+            std::cout << "[ASFI] PCM NOTE GAP: midi=" << midiNote
+                      << " soft=" << (soft.runtimePcmAudio ? "loaded" : "missing")
+                      << " hard=" << (hard.runtimePcmAudio ? "loaded" : "missing")
+                      << " soft-partials=" << soft.partials.size()
+                      << " hard-partials=" << hard.partials.size() << "\\n";
+        }
         if (soft.partials.empty() || hard.partials.empty() ||
             !std::isfinite(soft.fundamentalHz) ||
             !std::isfinite(hard.fundamentalHz) ||
