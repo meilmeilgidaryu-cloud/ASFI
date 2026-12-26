@@ -473,6 +473,29 @@ public:
             reportExamples("Kontakt NCW files", kontaktAssets.ncwExamples);
             reportExamples("Kontakt NKI instruments", kontaktAssets.nkiExamples);
             reportExamples("Kontakt NKX monoliths", kontaktAssets.nkxExamples);
+            for (const auto& header : kontaktAssets.nkiHeaderInfo) {
+                std::string detail = "Kontakt NKI header: " + header.fileName + " | ";
+                if (!header.validHeader) {
+                    detail += header.error.empty()
+                        ? "unsupported header; no preset payload was read"
+                        : header.error;
+                } else if (header.format == KontaktPresetFormat::NISound) {
+                    detail += "NISound outer item header recognized; nested preset data was not traversed";
+                } else if (header.format == KontaktPresetFormat::NKSv1) {
+                    detail += "legacy NKS v1 header recognized; detailed zone counts are not present in this header";
+                } else {
+                    detail += std::string(KontaktMapper::kontaktPresetFormatName(header.format)) +
+                        " | patch=" + KontaktMapper::kontaktPatchTypeName(header.patchType) +
+                        " | zones=" + std::to_string(header.numberOfZones) +
+                        " | groups=" + std::to_string(header.numberOfGroups) +
+                        " | instruments=" + std::to_string(header.numberOfInstruments) +
+                        " | declared audio bytes=" + std::to_string(header.embeddedAudioBytes) +
+                        " | compressed preset bytes=" + std::to_string(header.compressedPresetBytes) +
+                        " | monolith flag=" + (header.isMonolith ? "true" : "false");
+                    detail += " | public header only; key/velocity maps and audio payload were not decoded";
+                }
+                report(detail);
+            }
 
             std::string failure;
             if (kontaktAssets.ncwFiles > 0) {
