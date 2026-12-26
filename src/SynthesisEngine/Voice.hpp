@@ -96,57 +96,51 @@ public:
         const float force = key.hasMeasuredVelocityTake
             ? 1.0f
             : clamp(std::pow(velocity_, velocityCurve), 0.0f, 1.0f);
-        // The stored partial phase/amplitude belongs to the mixed string
-        // signal, not to any one physical string. Keep it as one composite
-        // resonator even when tuning offsets are measured; duplicating the
-        // same phasor across detuned lanes invents phase relationships and
-        // produces artificial chorus. Per-string lanes require independent
-        // complex amplitude/phase measurements, which this profile does not
-        // yet retain.
-        std::array<float, StringExcitationModel::kMaximumStrings>
-            centeredStringDetunes{};
-        const size_t renderStringCount =
-            StringExcitationModel::resolveDetunings(key, centeredStringDetunes);
-        const size_t partialsPerString = std::min(n, kMaxPartialsPerVoice);
-        const float stringGain = 1.0f /
-            static_cast<float>(renderStringCount);
-
+        // A partial is expanded into individual strings only when its
+        // measured complex phasors passed the decomposition confidence gate.
+        // Otherwise preserve the measured composite frequency/amplitude/phase.
         size_t written = 0;
-        for (size_t stringIndex = 0;
-             stringIndex < renderStringCount; ++stringIndex) {
-            const float stringFrequencyRatio =
-                centsToRatio(centeredStringDetunes[stringIndex]);
-            for (size_t i = 0; i < partialsPerString; ++i) {
-                const auto& p = key.partials[i];
-                if (!std::isfinite(p.frequencyRatio) ||
-                    p.frequencyRatio < 0.5f || p.frequencyRatio > 48.0f ||
-                    !std::isfinite(p.amplitude) || p.amplitude <= 0.0f ||
-                    !std::isfinite(p.decayRate) || p.decayRate < 0.0f ||
-                    !std::isfinite(p.phase) ||
-                    !std::isfinite(p.confidence) || p.confidence < 0.02f)
-                    continue;
+        for (size_t i = 0; i < partialsPerString; ++i) {
+            const auto& p = key.partials[i];
+            if (!std::isfinite(p.frequencyRatio) ||
+                p.frequencyRatio < 0.5f || p.frequencyRatio > 48.0f ||
+                !std::isfinite(p.amplitude) || p.amplitude <= 0.0f ||
+                !std::isfinite(p.decayRate) || p.decayRate < 0.0f ||
+                !std::isfinite(p.phase) ||
+                !std::isfinite(p.confidence) || p.confidence < 0.02f)
+                continue;
+
+            const auto* phasors =
+                StringExcitationModel::resolvePartialPhasors(key, i);
+            const size_t laneCount = phasors
+                ? static_cast<size_t>(phasors->stringCount) : 1u;
+            for (size_t stringIndex = 0;
+                 stringIndex < laneCount && written < ResonatorSoA::kMax;
+                 ++stringIndex) {
+                const float stringFrequencyRatio = phasors
+                    ? phasors->frequencyRatios[stringIndex] : 1.0f;
+                const float amplitudeWeight = phasors
+                    ? phasors->amplitudeWeights[stringIndex] : 1.0f;
+                const float phase = phasors
+                    ? phasors->phaseRadians[stringIndex] : p.phase;
                 const float baseFrequency = baseFundamentalHz_ *
                     p.frequencyRatio * stringFrequencyRatio;
                 const float frequency = baseFrequency * pitchBendRatio_;
                 if (!std::isfinite(frequency) ||
                     frequency >= sampleRate_ * 0.45f || frequency < 20.0f)
                     continue;
-                // Keep the measured velocity-layer gain curve intact while
-                // dividing the coherent unison sum so adding real string
-                // lanes does not create an artificial level jump.
+
                 const float amplitude =
-                    clamp(p.amplitude, 0.0f, 16.0f) * stringGain;
+                    clamp(p.amplitude, 0.0f, 16.0f) * amplitudeWeight;
                 const float amp = amplitude *
                     (key.hasMeasuredVelocityTake
                         ? 1.0f : (0.55f + 0.45f * velocity_));
                 const float safeDecay = clamp(p.decayRate, 0.05f, 120.0f);
                 const float decay =
                     safeDecay * (1.0f + 0.25f * (1.0f - velocity_));
-                // Store the unbent frequency; pitch bend can then retune each
-                // independent string lane without resetting its phase state.
                 soa_.setup(written, baseFrequency, decay, amp, sampleRate_);
                 soa_.exciteAtOutputPhase(
-                    written, force * 0.75f, p.phase, frequency);
+                    written, force * 0.75f, phase, frequency);
                 ++written;
             }
         }
