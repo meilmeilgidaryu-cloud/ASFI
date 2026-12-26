@@ -1403,6 +1403,73 @@ int main() {
     for (const auto& job : rejectedJobs)
         assert(!job.ok);
 
+    // A valid measured WAV must populate the static KeyProfile with the same
+    // onset/attack data as its velocity Take. This prevents legacy/static
+    // fallback voices from silently using the procedural attack envelope.
+    const auto measuredTimingWavPath =
+        wavTestDir / "measured-timing-c4.wav";
+    constexpr uint32_t measuredTimingRate = 44100;
+    constexpr size_t measuredTimingFrames = 16384;
+    constexpr size_t measuredTimingStart = 171;
+    std::vector<int16_t> measuredTimingPcm(measuredTimingFrames, 0);
+    const float measuredTimingF0 = midiNoteToHz(60);
+    for (size_t frame = measuredTimingStart;
+         frame < measuredTimingPcm.size(); ++frame) {
+        const float time = static_cast<float>(frame - measuredTimingStart) /
+                           static_cast<float>(measuredTimingRate);
+        const float sample =
+            0.55f * std::sin(2.0f * kPi * measuredTimingF0 * time) +
+            0.22f * std::sin(4.0f * kPi * measuredTimingF0 * time + 0.31f) +
+            0.11f * std::sin(6.0f * kPi * measuredTimingF0 * time + 0.57f);
+        measuredTimingPcm[frame] = static_cast<int16_t>(
+            std::lround(clamp(sample, -0.999f, 0.999f) * 32767.0f));
+    }
+    {
+        std::ofstream out(measuredTimingWavPath, std::ios::binary);
+        assert(out.good());
+        out.write("RIFF", 4);
+        writeU32Le(out, static_cast<uint32_t>(
+            36 + measuredTimingPcm.size() * sizeof(int16_t)));
+        out.write("WAVE", 4);
+        out.write("fmt ", 4);
+        writeU32Le(out, 16);
+        writeU16Le(out, 1); // PCM
+        writeU16Le(out, 1); // mono
+        writeU32Le(out, measuredTimingRate);
+        writeU32Le(out, measuredTimingRate * 2);
+        writeU16Le(out, 2);
+        writeU16Le(out, 16);
+        out.write("data", 4);
+        writeU32Le(out, static_cast<uint32_t>(
+            measuredTimingPcm.size() * sizeof(int16_t)));
+        for (int16_t sample : measuredTimingPcm)
+            writeU16Le(out, static_cast<uint16_t>(sample));
+        assert(out.good());
+    }
+    ParallelNoteJob measuredTimingJob;
+    measuredTimingJob.midiNote = 60;
+    measuredTimingJob.path = measuredTimingWavPath.string();
+    measuredTimingJob.midiVelocityMin = 64;
+    measuredTimingJob.midiVelocityMax = 127;
+    measuredTimingJob.velocityRangeKnown = true;
+    measuredTimingJob.hasExplicitVelocityMapping = true;
+    measuredTimingJob.velocityCenter = 0.75f;
+    ThreadPool measuredTimingPool(1);
+    const std::vector<ParallelNoteJob> measuredTimingJobs{measuredTimingJob};
+    const auto measuredTimingResults = runParallelAnalysis(
+        measuredTimingJobs, measuredTimingPool, nullptr);
+    assert(measuredTimingResults.size() == 1);
+    assert(measuredTimingResults[0].ok);
+    assert(measuredTimingResults[0].key.hasMeasuredAttackTiming);
+    assert(measuredTimingResults[0].key.onsetDelayMs > 1.0f);
+    assert(measuredTimingResults[0].key.attackTime > 0.0f);
+    assert(std::abs(
+        measuredTimingResults[0].key.onsetDelayMs -
+        measuredTimingResults[0].take.attackDelayMs) < 1.0e-6f);
+    assert(std::abs(
+        measuredTimingResults[0].key.attackTime -
+        measuredTimingResults[0].take.attackTime) < 1.0e-6f);
+
     // A progress callback is advisory: if client/UI notification throws,
     // analysis must still finish, join every worker, and return its results.
     ThreadPool throwingProgressPool(2);
@@ -2044,6 +2111,44 @@ int main() {
     assert(std::abs(multiMicHard.onsetDelayMs - 10.0f) < 1.0e-5f);
     assert(std::abs(multiMicSoft.attackTime - 0.020f) < 1.0e-5f);
     assert(std::abs(multiMicHard.attackTime - 0.005f) < 1.0e-5f);
+    assert(multiMicSoft.hasMeasuredAttackTiming);
+    assert(multiMicHard.hasMeasuredAttackTiming);
+
+    // Static multi-mic fallback also needs to blend measured onset values
+    // and retain provenance only when every participating mic was measured.
+    InstrumentProfile staticMicProfile;
+    staticMicProfile.numKeys = kNumKeys;
+    staticMicProfile.lowestMidiNote = kMidiNoteMin;
+    staticMicProfile.hasMicProfiles = true;
+    staticMicProfile.defaultMicBlend = {0.25f, 0.75f, 0.0f, 0.0f};
+    KeyProfile& staticClose =
+        staticMicProfile.getMicKey(MicSlot::Close, 60);
+    staticClose.fundamentalHz = midiNoteToHz(60);
+    staticClose.onsetDelayMs = 4.0f;
+    staticClose.attackTime = 0.020f;
+    staticClose.hasMeasuredAttackTiming = true;
+    staticClose.partials = {{1.0f, 1.0f, 0.0f, 0.01f, 0.0f, 1.0f}};
+    KeyProfile& staticPlayer =
+        staticMicProfile.getMicKey(MicSlot::Player, 60);
+    staticPlayer.fundamentalHz = midiNoteToHz(60);
+    staticPlayer.onsetDelayMs = 8.0f;
+    staticPlayer.attackTime = 0.040f;
+    staticPlayer.hasMeasuredAttackTiming = true;
+    staticPlayer.partials = {{1.0f, 0.8f, 0.0f, 0.01f, 0.0f, 1.0f}};
+    VoiceManager staticMicManager;
+    staticMicManager.prepare(48000.0f, 8);
+    staticMicManager.setProfile(&staticMicProfile);
+    const KeyProfile fullyMeasuredStaticBlend =
+        staticMicManager.blendedKey(60, 64);
+    assert(fullyMeasuredStaticBlend.hasMeasuredAttackTiming);
+    assert(std::abs(fullyMeasuredStaticBlend.onsetDelayMs - 7.0f) < 1.0e-5f);
+    assert(std::abs(fullyMeasuredStaticBlend.attackTime - 0.035f) < 1.0e-5f);
+
+    staticPlayer.hasMeasuredAttackTiming = false;
+    staticMicManager.setProfile(&staticMicProfile);
+    const KeyProfile partlyUnmeasuredStaticBlend =
+        staticMicManager.blendedKey(60, 64);
+    assert(!partlyUnmeasuredStaticBlend.hasMeasuredAttackTiming);
 
     // The playback path must not multiply velocity on top of the sample's
     // already measured RMS layer. A pianissimo Take remains audible, while
