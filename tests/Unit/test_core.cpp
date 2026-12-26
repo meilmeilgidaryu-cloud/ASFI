@@ -158,7 +158,7 @@ int main() {
         constexpr float sampleRate = 48000.0f;
         constexpr float expectedF0 = 29.135235f; // MIDI 22
         constexpr float sourceDetuneCents = -112.0f;
-        constexpr float actualF0 =
+        const float actualF0 =
             expectedF0 * std::exp2(sourceDetuneCents / 1200.0f);
         constexpr float inharmonicity = 0.00035f;
         constexpr size_t frames = 96000;
