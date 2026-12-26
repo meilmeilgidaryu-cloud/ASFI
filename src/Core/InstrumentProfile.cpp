@@ -455,8 +455,13 @@ bool saveInstrumentProfile(const InstrumentProfile& profile,
             if (value.validKnots > PartialAmplitudeEnvelope::kKnotCount ||
                 !std::isfinite(value.confidence) ||
                 value.confidence < 0.0f || value.confidence > 1.0f ||
-                (value.measured && value.validKnots < 5))
+                (value.measured && value.validKnots < 5) ||
+                (!value.measured && value.validKnots != 0))
                 return false;
+            for (const float scale : value.residualScale) {
+                if (!std::isfinite(scale) || scale < 0.25f || scale > 4.0f)
+                    return false;
+            }
             writePod(value.validKnots);
             writePod(value.confidence);
             writePod(value.measured);
@@ -1049,7 +1054,11 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
             }
         }
         const auto readTakeSetUnison = [&](KeyVelocityTakes& takeSet) {
-            for (auto& take : takeSet.takes) {
+            const size_t count = std::min(
+                takeSet.takes.size(),
+                static_cast<size_t>(kMaximumVelocityTakesPerKey));
+            for (size_t index = 0; index < count; ++index) {
+                auto& take = takeSet.takes[index];
                 if (!readUnisonPhasors(
                         take.unisonPartials, take.partials.size()))
                     return false;
@@ -1127,7 +1136,11 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
             }
         }
         const auto readTakeSetEnvelopes = [&](KeyVelocityTakes& takeSet) {
-            for (auto& take : takeSet.takes) {
+            const size_t count = std::min(
+                takeSet.takes.size(),
+                static_cast<size_t>(kMaximumVelocityTakesPerKey));
+            for (size_t index = 0; index < count; ++index) {
+                auto& take = takeSet.takes[index];
                 if (!readPartialEnvelopes(
                         take.partialEnvelopes, take.partials.size()))
                     return false;
