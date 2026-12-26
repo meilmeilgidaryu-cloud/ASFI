@@ -7,7 +7,7 @@
 
 A professional virtual instrument that:
 
-- Measures existing sample libraries (WAV, AIFF/AIF, selected AIFC PCM/float, FLAC + SFZ/Kontakt mapping).
+- Measures existing sample libraries (WAV, AIFF/AIF, selected AIFC PCM/float, FLAC, Kontakt NCW + SFZ/Kontakt filename mapping).
 - Extracts mathematical instrument models (no PCM retained)
 - Synthesizes sound in real-time using pure algorithmic DSP only
 - Never plays back samples, wavetables, grains, or recorded audio
