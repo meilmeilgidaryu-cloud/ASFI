@@ -443,13 +443,36 @@ public:
         if (allSamples.empty()) {
             const KontaktAssetInventory kontaktAssets =
                 KontaktMapper::inspectKontaktAssets(directory);
+            const auto megabytes = [](std::uintmax_t bytes) {
+                return static_cast<double>(bytes) / (1024.0 * 1024.0);
+            };
             report("Kontakt asset inventory: NCW=" +
-                std::to_string(kontaktAssets.ncwFiles) +
-                ", NKI=" + std::to_string(kontaktAssets.nkiInstruments) +
-                ", NKX=" + std::to_string(kontaktAssets.nkxMonoliths) +
-                ", NKC=" + std::to_string(kontaktAssets.nkcCaches) +
-                ", NKR=" + std::to_string(kontaktAssets.nkrResources) +
-                ", NICNT=" + std::to_string(kontaktAssets.nicntManifests));
+                std::to_string(kontaktAssets.ncwFiles) + " (" +
+                std::to_string(megabytes(kontaktAssets.ncwBytes)) + " MiB), NKI=" +
+                std::to_string(kontaktAssets.nkiInstruments) + ", NKM=" +
+                std::to_string(kontaktAssets.nkmMultis) + ", NKB=" +
+                std::to_string(kontaktAssets.nkbBanks) + ", NKP=" +
+                std::to_string(kontaktAssets.nkpPresets) + ", NKX=" +
+                std::to_string(kontaktAssets.nkxMonoliths) + " (" +
+                std::to_string(megabytes(kontaktAssets.nkxBytes)) + " MiB), NKC=" +
+                std::to_string(kontaktAssets.nkcCaches) + ", NKR=" +
+                std::to_string(kontaktAssets.nkrResources) + ", NICNT=" +
+                std::to_string(kontaktAssets.nicntManifests));
+            const auto reportExamples = [this](
+                const char* label, const std::vector<std::string>& examples) {
+                if (examples.empty())
+                    return;
+                std::string detail;
+                for (const auto& name : examples) {
+                    if (!detail.empty())
+                        detail += ", ";
+                    detail += name;
+                }
+                report(std::string(label) + ": " + detail);
+            };
+            reportExamples("Kontakt NCW files", kontaktAssets.ncwExamples);
+            reportExamples("Kontakt NKI instruments", kontaktAssets.nkiExamples);
+            reportExamples("Kontakt NKX monoliths", kontaktAssets.nkxExamples);
 
             std::string failure;
             if (kontaktAssets.ncwFiles > 0) {
@@ -468,8 +491,9 @@ public:
                        kontaktAssets.nkxMonoliths > 0) {
                 failure = "The selected folder contains Kontakt instrument/container files (NKI=" +
                     std::to_string(kontaktAssets.nkiInstruments) +
+                    ", NKM=" + std::to_string(kontaktAssets.nkmMultis) +
                     ", NKX=" + std::to_string(kontaktAssets.nkxMonoliths) +
-                    "), but no supported external audio samples or SFZ mapping. NKI/NKX are not standalone WAV audio files; their internal sample-zone mapping is not yet imported by ASFI.";
+                    "), but no supported external audio samples or SFZ mapping. NKI/NKM contain instrument mapping and NKX contains monolithic library data; their internal zones and embedded audio are not yet imported by ASFI. ASFI does not bypass Kontakt library copy protection. Measurement requires accessible external audio plus SFZ mapping, or an authorized unprotected export from Kontakt.";
             } else if (discoveredAudioFiles > 0) {
                 failure = "Found " + std::to_string(discoveredAudioFiles) +
                     " supported audio files and parsed " +
