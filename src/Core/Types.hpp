@@ -78,8 +78,13 @@ struct PartialAmplitudeEnvelope {
         lower = 0;
         amount = 0.0f;
         if (!std::isfinite(elapsedSeconds) ||
-            elapsedSeconds <= kTimesSeconds[0])
+            elapsedSeconds < kTimesSeconds[0]) {
+            // The first measured knot begins at 20 ms. Leave the initial
+            // attack untouched rather than applying a future envelope value
+            // before the first supported measurement point.
+            lower = kKnotCount;
             return;
+        }
         const float position = std::log2(
             elapsedSeconds / kTimesSeconds[0]);
         if (!std::isfinite(position) ||
@@ -93,7 +98,7 @@ struct PartialAmplitudeEnvelope {
     }
 
     float evaluateAt(size_t lower, float amount) const noexcept {
-        if (!measured || validKnots < 5)
+        if (!measured || validKnots < 5 || lower >= kKnotCount)
             return 1.0f;
         const size_t count = std::min(
             static_cast<size_t>(validKnots), kKnotCount);
