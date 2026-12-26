@@ -16,6 +16,7 @@
 #include "MeasurementEngine/ParallelAnalysis.hpp"
 #include "MeasurementEngine/WavLoader.hpp"
 #include "MeasurementEngine/SfzParser.hpp"
+#include "MeasurementEngine/VelocityPitchDiagnostics.hpp"
 #include "VoiceManager/VoiceManager.hpp"
 #include "SynthesisEngine/Voice.hpp"
 #include "MIDI/MidiHandler.hpp"
@@ -62,6 +63,54 @@ int main() {
     assert(std::abs(sfzPitchAdjustmentRatio(-1200.0f) - 0.5f) < 1.0e-7f);
     assert(sfzPitchAdjustmentRatio(std::numeric_limits<float>::quiet_NaN()) ==
            1.0f);
+
+    // Measurement logs must distinguish a real source-sample pitch mismatch
+    // from a discontinuity introduced by SFZ tune/transpose metadata.
+    {
+        InstrumentProfile pitchDiagnosticProfile;
+        pitchDiagnosticProfile.numKeys = kNumKeys;
+        pitchDiagnosticProfile.lowestMidiNote = kMidiNoteMin;
+        pitchDiagnosticProfile.hasMicProfiles = true;
+        constexpr int testNote = 22;
+        const float expected = midiNoteToHz(testNote);
+        auto& takeSet = pitchDiagnosticProfile.micKeyVelocityTakes[
+            static_cast<size_t>(MicSlot::Player)]
+            [static_cast<size_t>(testNote - kMidiNoteMin)];
+
+        const auto addTake = [&](int velocityMin, int velocityMax,
+                                 float sourceCents, float tuneCents,
+                                 const char* filename) {
+            VelocityTakeProfile take;
+            take.midiVelocityMin = velocityMin;
+            take.midiVelocityMax = velocityMax;
+            take.velocityRangeKnown = true;
+            take.hasExplicitVelocityMapping = true;
+            take.fundamentalHz = expected * centsToRatio(
+                sourceCents + tuneCents);
+            take.takeId = std::string(filename) +
+                (std::abs(tuneCents) > 1.0e-6f
+                    ? "#tuneCents=" + std::to_string(tuneCents) : "");
+            take.samplePath = filename;
+            take.partials = {{1.0f, 1.0f, 0.0f, 0.01f, 0.0f, 1.0f}};
+            take.measured = true;
+            takeSet.takes.push_back(std::move(take));
+        };
+
+        addTake(1, 65, -116.18f, 81.0f, "soft-layer.wav");
+        addTake(66, 99, -112.29f, 0.0f, "medium-layer.wav");
+        addTake(100, 127, -108.39f, 0.0f, "hard-layer.wav");
+
+        const auto warnings =
+            VelocityPitchDiagnostics::collect(pitchDiagnosticProfile);
+        assert(warnings.size() == 4);
+        assert(warnings[0].find("MIDI 22 / Player") != std::string::npos);
+        assert(warnings[0].find("mapped spread=77.1 cents") != std::string::npos);
+        assert(warnings[0].find("raw-source spread=7.8 cents") !=
+               std::string::npos);
+        assert(warnings[0].find("SFZ tune/transpose is the dominant cause") !=
+               std::string::npos);
+        assert(warnings[1].find("SFZ=+81.0 cents") != std::string::npos);
+    }
 
     // WASAPI capability menus must distinguish shared and exclusive formats
     // instead of presenting the same global sample-rate list to every device.
