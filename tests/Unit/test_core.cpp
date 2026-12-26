@@ -623,8 +623,111 @@ int main() {
     assert(layeredRegions[5].micPositionName == "Room");
     assert(std::abs(layeredRegions[5].micDistanceMeters - 1.25f) < 1e-6f);
     assert(std::abs(layeredRegions[5].explicitMicDelayMs - 1.25f) < 1e-5f);
+
+    // SFZ note opcodes accept musical pitch names as well as MIDI integers.
+    // This matches real libraries that spell the 88-key range A0 through C8.
+    const auto noteNameSfzPath = sfzDir / "piano-note-names.sfz";
+    {
+        std::ofstream out(noteNameSfzPath);
+        assert(out.good());
+        out << "<region> sample=A0.wav key=a0\n"
+               "<region> sample=A-sharp0.wav pitch_keycenter=a#0\n"
+               "<region> sample=D-flat4.wav key=db4\n"
+               // Ivy Piano in 162 has C4 Take regions without pitch_keycenter;
+               // their key is defined only by lokey/hikey.
+               "<region> sample=C4.wav lokey=c4 hikey=c4\n"
+               "<region> sample=C8.wav lokey=c8 hikey=c8\n";
+    }
+    const auto noteNameRegions =
+        SfzParser::parse(noteNameSfzPath.string(), sfzDir.string());
+    assert(noteNameRegions.size() == 5);
+    assert(noteNameRegions[0].midiNote == 21);  // A0
+    assert(noteNameRegions[1].midiNote == 22);  // A#0
+    assert(noteNameRegions[2].midiNote == 61);  // Db4 / C#4
+    assert(noteNameRegions[3].midiNote == 60);  // C4 from lokey/hikey only
+    assert(noteNameRegions[4].midiNote == 108); // C8
+    static constexpr const char* sharpNoteNames[12] = {
+        "C", "C#", "D", "D#", "E", "F",
+        "F#", "G", "G#", "A", "A#", "B"
+    };
+    for (int expectedMidi = 21; expectedMidi <= 108; ++expectedMidi) {
+        const std::string pitchName =
+            std::string(sharpNoteNames[expectedMidi % 12]) +
+            std::to_string(expectedMidi / 12 - 1);
+        int parsedMidi = -1;
+        assert(SfzParser::parseMidiNoteValue(pitchName, parsedMidi));
+        assert(parsedMidi == expectedMidi);
+    }
+
+    // Ivy Audio - Piano in 162 stores its two SFZ files in the instrument
+    // folder and the actual FLAC files one directory below in "Piano in 162
+    // Samples". Selecting the sample folder must still discover both SFZs.
+    const auto ivyInstrumentRoot = sfzDir / "Ivy Audio - Piano in 162 sfz";
+    const auto ivySampleRoot = ivyInstrumentRoot / "Piano in 162 Samples";
+    const auto ivyAmbientDir = ivySampleRoot / "Ambient" / "PedalOffAmbient";
+    const auto ivyCloseDir = ivySampleRoot / "Close" / "PedalOffClose";
+    std::filesystem::create_directories(ivyAmbientDir);
+    std::filesystem::create_directories(ivyCloseDir);
+    const auto ivyAmbientSample =
+        ivyAmbientDir / "01-PedalOffPianissimo1Ambient.flac";
+    const auto ivyCloseSample =
+        ivyCloseDir / "01-PedalOffPianissimo1Close.flac";
+    for (const auto& samplePath : {ivyAmbientSample, ivyCloseSample}) {
+        std::ofstream out(samplePath, std::ios::binary);
+        out.write("fixture", 7);
+        assert(out.good());
+    }
+    const auto ivyAmbientSfz = ivyInstrumentRoot / "IvyAudio-PianoIn162-Ambient.sfz";
+    const auto ivyCloseSfz = ivyInstrumentRoot / "IvyAudio-PianoIn162-Close.sfz";
+    {
+        std::ofstream out(ivyAmbientSfz);
+        assert(out.good());
+        out << "<region> sample=Piano in 162 Samples\\Ambient\\PedalOffAmbient\\01-PedalOffPianissimo1Ambient.flac\n"
+               "lokey=a0 hikey=a0 pitch_keycenter=a0 hivel=33\n";
+    }
+    {
+        std::ofstream out(ivyCloseSfz);
+        assert(out.good());
+        out << "<region> sample=Piano in 162 Samples\\Close\\PedalOffClose\\01-PedalOffPianissimo1Close.flac\n"
+               "lokey=a0 hikey=a0 pitch_keycenter=a0 hivel=33\n";
+    }
+    assert(SfzParser::findSfzFiles(ivySampleRoot.string()).empty());
+    const auto discoveredIvySfz =
+        SfzParser::findSfzFilesForSampleDirectory(ivySampleRoot.string());
+    assert(discoveredIvySfz.size() == 2);
+    for (const auto& ivySfz : discoveredIvySfz) {
+        const auto regions = SfzParser::parse(ivySfz);
+        assert(regions.size() == 1);
+        assert(regions.front().midiNote == 21);
+        assert(std::filesystem::is_regular_file(regions.front().path));
+        assert(std::filesystem::weakly_canonical(regions.front().path).string()
+               .find(std::filesystem::weakly_canonical(ivySampleRoot).string()) == 0);
+    }
+
+    // Filename fallback for this bank uses a one-based 01-88 key index.
+    // PedalOff / PedalOn in a note filename are pedal-state labels, not
+    // standalone pedal-event recordings.
+    for (int keyIndex = 1; keyIndex <= 88; ++keyIndex) {
+        const std::string keyLabel = keyIndex < 10
+            ? "0" + std::to_string(keyIndex) : std::to_string(keyIndex);
+        const std::string filename = keyLabel +
+            "-PedalOffPianissimo1Ambient.flac";
+        const auto fallback = KontaktMapper::parseSamplePath(
+            (ivyAmbientDir / filename).string());
+        assert(fallback.valid);
+        assert(fallback.midiNote == 20 + keyIndex);
+        assert(fallback.articulation == KontaktArticulation::Unknown);
+        assert(fallback.mic == KontaktMicPosition::Ambient);
+    }
+    const auto pedalOnClose = KontaktMapper::parseSamplePath(
+        (ivyCloseDir / "88-PedalOnPianissimo1Close.flac").string());
+    assert(pedalOnClose.valid);
+    assert(pedalOnClose.midiNote == 108);
+    assert(pedalOnClose.articulation == KontaktArticulation::Unknown);
+    assert(pedalOnClose.mic == KontaktMicPosition::Close);
+
     const auto discoveredSfz = SfzParser::findSfzFiles(wavTestDir.string());
-    assert(discoveredSfz.size() == 2);
+    assert(discoveredSfz.size() == 5);
 
     // Filename-mapped Take layers preserve the note token ahead of velocity,
     // RR and microphone numbers in the same filename.
