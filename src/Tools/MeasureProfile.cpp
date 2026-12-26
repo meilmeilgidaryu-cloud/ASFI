@@ -50,6 +50,111 @@ struct AudioRenderMetrics {
     }
 };
 
+void reportVelocityLayerPitchSpread(
+    const sfs::InstrumentProfile& profile) {
+    constexpr double kWarningSpreadCents = 25.0;
+    struct TakePitch {
+        int velocityMin = 1;
+        int velocityMax = 127;
+        double cents = 0.0;
+        std::string source;
+        std::string microphone;
+    };
+
+    size_t notesWithLargeSpread = 0;
+    double maximumSpreadCents = 0.0;
+    for (int keyIndex = 0; keyIndex < profile.numKeys; ++keyIndex) {
+        const int midiNote = profile.lowestMidiNote + keyIndex;
+        const double expectedHz = sfs::midiNoteToHz(midiNote);
+        std::vector<TakePitch> pitches;
+
+        if (profile.hasMicProfiles) {
+            for (size_t micIndex = 0; micIndex < sfs::kMaxMicSlots; ++micIndex) {
+                const auto& takeSet = profile.micKeyVelocityTakes[micIndex]
+                    [static_cast<size_t>(keyIndex)];
+                for (const auto& take : takeSet.takes) {
+                    if (!take.measured || take.partials.empty() ||
+                        !std::isfinite(take.fundamentalHz) ||
+                        take.fundamentalHz <= 0.0f)
+                        continue;
+                    const double cents = 1200.0 * std::log2(
+                        static_cast<double>(take.fundamentalHz) / expectedHz);
+                    if (!std::isfinite(cents))
+                        continue;
+                    const size_t separator =
+                        take.samplePath.find_last_of("/\\");
+                    const std::string source = separator == std::string::npos
+                        ? take.samplePath
+                        : take.samplePath.substr(separator + 1);
+                    pitches.push_back({
+                        std::clamp(take.midiVelocityMin, 1, 127),
+                        std::clamp(take.midiVelocityMax,
+                                   std::clamp(take.midiVelocityMin, 1, 127), 127),
+                        cents,
+                        source.empty() ? take.takeId : source,
+                        take.micName.empty()
+                            ? std::to_string(micIndex) : take.micName
+                    });
+                }
+            }
+        } else {
+            const auto& takeSet =
+                profile.keyVelocityTakes[static_cast<size_t>(keyIndex)];
+            for (const auto& take : takeSet.takes) {
+                if (!take.measured || take.partials.empty() ||
+                    !std::isfinite(take.fundamentalHz) ||
+                    take.fundamentalHz <= 0.0f)
+                    continue;
+                const double cents = 1200.0 * std::log2(
+                    static_cast<double>(take.fundamentalHz) / expectedHz);
+                if (!std::isfinite(cents))
+                    continue;
+                const size_t separator = take.samplePath.find_last_of("/\\");
+                const std::string source = separator == std::string::npos
+                    ? take.samplePath
+                    : take.samplePath.substr(separator + 1);
+                pitches.push_back({
+                    std::clamp(take.midiVelocityMin, 1, 127),
+                    std::clamp(take.midiVelocityMax,
+                               std::clamp(take.midiVelocityMin, 1, 127), 127),
+                    cents,
+                    source.empty() ? take.takeId : source,
+                    take.micName
+                });
+            }
+        }
+
+        if (pitches.size() < 2)
+            continue;
+        const auto [minimum, maximum] = std::minmax_element(
+            pitches.begin(), pitches.end(),
+            [](const TakePitch& left, const TakePitch& right) {
+                return left.cents < right.cents;
+            });
+        const double spread = maximum->cents - minimum->cents;
+        maximumSpreadCents = std::max(maximumSpreadCents, spread);
+        if (spread <= kWarningSpreadCents)
+            continue;
+
+        ++notesWithLargeSpread;
+        std::cout << "[ASFI] VELOCITY PITCH SPREAD: MIDI " << midiNote
+                  << " | spread=" << spread << " cents"
+                  << " | mic=" << minimum->microphone << "\n";
+        for (const auto& pitch : pitches) {
+            std::cout << "[ASFI]   TAKE PITCH: velocity="
+                      << pitch.velocityMin << "-" << pitch.velocityMax
+                      << " | " << pitch.cents << " cents"
+                      << " | mic=" << pitch.microphone
+                      << " | source=" << pitch.source << "\n";
+        }
+    }
+
+    std::cout << "[ASFI] VELOCITY PITCH CONSISTENCY: notes-over-"
+              << kWarningSpreadCents << "c=" << notesWithLargeSpread
+              << " | maximum-layer-spread=" << maximumSpreadCents
+              << " cents | source-tuning-preserved=yes\n";
+}
+
 bool appendRenderedFrames(
     sfs::VoiceManager& synth,
     size_t frames,
@@ -305,6 +410,12 @@ int wmain(int argc, wchar_t** argv) {
         profile.manufacturer = "Versilian Studios LLC / VCSL";
         profile.model = "Grand Piano, Kawai";
         profile.isValidated = profile.overallConfidence > 0.0f;
+
+        // Report velocity-dependent pitch dispersion with the source filename
+        // and MIDI range. This is diagnostic only: keep measured source tuning
+        // untouched, because the profile may intentionally model an acoustic
+        // instrument whose tuning is not equal-tempered.
+        reportVelocityLayerPitchSpread(profile);
 
         struct ProfileMetrics {
             size_t tonalKeys = 0;
