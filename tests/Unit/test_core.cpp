@@ -245,7 +245,7 @@ static void runSelectiveSympatheticCouplingTests() {
     const std::vector<float> unisonTargetFrequencies{
         880.0f * 0.999f, 880.0f, 880.0f * 1.001f
     };
-    const std::vector<float> unisonTargetDecay{12.0f, 12.0f, 12.0f};
+    const std::vector<float> unisonTargetDecay{120.0f, 120.0f, 120.0f};
     const std::vector<int> unisonTargetMidi{81, 81, 81};
     const std::vector<int> unisonTargetIndices{0, 1, 2};
     const std::vector<float> unisonTargetGains{
@@ -284,6 +284,13 @@ static void runSelectiveSympatheticCouplingTests() {
             1.0e-4f);
     }
     assert(unisonBank.energyForMidiNote(81) > 3.0e-8f);
+    assert(unisonBank.activeResonatingStrings() == 3);
+
+    // Once the measured tail falls below the silence threshold, inactive
+    // open-string resonators leave the per-sample processing list.
+    for (size_t frame = 0; frame < 12000; ++frame)
+        (void)unisonBank.process();
+    assert(unisonBank.activeResonatingStrings() == 0);
 }
 
 int main() {
