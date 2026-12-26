@@ -361,9 +361,36 @@ public:
                 selectedSfzFile);
         }
         emitProgress_(0.06f, "Scanning sample filenames",
-                      "Discovering WAV / AIFF / FLAC files and reading note, velocity, RR and mic hints",
+                      "Discovering supported audio files and reading note, velocity, RR and mic hints",
                       0, 0, 0);
-        auto named = KontaktMapper::scanLibrary(directory);
+        auto discoveryLastReport = std::chrono::steady_clock::now();
+        auto filenameParseLastReport = std::chrono::steady_clock::now();
+        auto named = KontaktMapper::scanLibrary(
+            directory,
+            [this, &discoveryLastReport](
+                size_t discovered, const std::string& path) {
+                if (cancellationRequested())
+                    throw std::runtime_error("Measurement cancelled");
+                if (!progressDue_(discoveryLastReport, discovered, 0))
+                    return;
+                emitProgress_(
+                    0.06f, "Discovering audio files",
+                    "Discovered " + std::to_string(discovered) +
+                        " supported audio files | " + sampleFileName_(path),
+                    discovered, 0, 0);
+            },
+            [this, &filenameParseLastReport](
+                size_t completed, size_t total, const std::string& path) {
+                if (cancellationRequested())
+                    throw std::runtime_error("Measurement cancelled");
+                if (!progressDue_(filenameParseLastReport, completed, total))
+                    return;
+                emitProgress_(
+                    stageProgress_(0.06f, 0.02f, completed, total),
+                    "Reading filename metadata",
+                    sampleFileName_(path),
+                    completed, total, 0);
+            });
         emitProgress_(0.08f, "Sample filename scan complete",
                       std::to_string(named.size()) +
                           " filename-derived sample records found",
