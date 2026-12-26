@@ -189,6 +189,9 @@ public:
         }
         residualBank_.applyBandEnergy(safeBandEnergy, sampleRate_);
         residualBank_.reset();
+        prepareResidualEnvelope_(key.residual);
+        if (!pendingKeyOnTrigger_)
+            triggerResidualEnvelope_();
 
         // Keep tone filter on current brightness
         setBrightness(brightness_);
@@ -226,6 +229,7 @@ public:
         waveguide_.reset();
         waveguideEnabled_ = false;
         mech_.reset();
+        resetResidualEnvelope_();
         toneFilter_.reset();
         residualFilter_.reset();
         residualBank_.reset();
@@ -345,6 +349,56 @@ private:
         releaseCoeff_ = std::exp(-sampleInterval_ / std::max(release, 0.01f));
     }
 
+    void prepareResidualEnvelope_(const NoiseStatistics& stats) noexcept {
+        const float energy = std::isfinite(stats.energy)
+            ? clamp(stats.energy, 0.0f, 0.35f) : 0.0f;
+        residualAmplitude_ = energy * velocity_ * 0.12f;
+
+        const float attackMs = std::isfinite(stats.attackMs)
+            ? clamp(stats.attackMs, 0.1f, 100.0f) : 5.0f;
+        const float attackSeconds = attackMs * 0.001f;
+        constexpr float kLogTen = 2.302585092994046f;
+        residualAttackCoefficient_ = clamp(
+            -std::expm1(-kLogTen /
+                (attackSeconds * std::max(sampleRate_, 1.0f))),
+            0.0f, 1.0f);
+
+        const float decayRate = std::isfinite(stats.decayRate) &&
+                stats.decayRate > 0.1f
+            ? clamp(stats.decayRate, 5.0f, 120.0f) : 20.0f;
+        residualDecayCoefficient_ = decayFactor(
+            decayRate, std::max(sampleRate_, 1.0f));
+        resetResidualEnvelope_();
+    }
+
+    void triggerResidualEnvelope_() noexcept {
+        residualAttack_ = 0.0f;
+        residualDecay_ = 1.0f;
+        residualEnvelopeActive_ = residualAmplitude_ > 1.0e-8f;
+    }
+
+    void resetResidualEnvelope_() noexcept {
+        residualAttack_ = 0.0f;
+        residualDecay_ = 1.0f;
+        residualEnvelopeActive_ = false;
+    }
+
+    float nextResidualEnvelope_() noexcept {
+        if (!residualEnvelopeActive_)
+            return 0.0f;
+
+        residualAttack_ +=
+            (1.0f - residualAttack_) * residualAttackCoefficient_;
+        residualDecay_ *= residualDecayCoefficient_;
+        const float value =
+            residualAmplitude_ * residualAttack_ * residualDecay_;
+        if (!std::isfinite(value) || residualDecay_ < 1.0e-5f) {
+            resetResidualEnvelope_();
+            return 0.0f;
+        }
+        return value;
+    }
+
     float renderOne_() noexcept {
         if (!isActive()) return 0.0f;
 
@@ -360,11 +414,12 @@ private:
             // unmeasured/default voice keeps its procedural 0% start.
             gain_ = key_ && key_->hasMeasuredAttackTiming ? 0.1f : 0.0f;
             mech_.triggerKeyOn(velocity_);
+            triggerResidualEnvelope_();
             pendingKeyOnTrigger_ = false;
         }
 
-        const float residualScale = (key_ && key_->residual.energy > 0.0f)
-            ? key_->residual.energy * velocity_ * 0.12f : 0.0f;
+        const bool residualWasActive = residualEnvelopeActive_;
+        const float residualScale = nextResidualEnvelope_();
 
         // Modulate each partial by the measured residual time envelope.
         // The profile stores only the delta from the already-applied global
@@ -409,6 +464,11 @@ private:
                 ? residualBank_.processCascade(residual)
                 : residualFilter_.process(residual);
             sample += residual;
+        } else if (residualWasActive) {
+            // Do not let the residual filter's state ring after the measured
+            // percussive envelope has reached its noise floor.
+            residualBank_.reset();
+            residualFilter_.reset();
         }
         sample += mech_.process() * mechanicalNoiseGain_;
         sample = toneFilter_.process(sample);
@@ -468,6 +528,12 @@ private:
     float masterGain_ = 1.0f;
     float gain_ = 0.0f;
     float age_ = 0.0f;
+    float residualAmplitude_ = 0.0f;
+    float residualAttack_ = 0.0f;
+    float residualDecay_ = 1.0f;
+    float residualAttackCoefficient_ = 1.0f;
+    float residualDecayCoefficient_ = 0.99f;
+    bool residualEnvelopeActive_ = false;
     size_t onsetDelayFramesRemaining_ = 0;
     bool pendingKeyOnTrigger_ = false;
     float releaseVel_ = 0.5f;
