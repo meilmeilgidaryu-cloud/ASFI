@@ -27,6 +27,18 @@ constexpr int kMidiNoteMin = 21;
 constexpr int kMidiNoteMax = 108;
 constexpr size_t kMaxMicSlots = 4; // Close, Player, Room, Ambient
 
+// Detailed progress snapshot emitted by the sample measurement worker.
+// All counters are stage-local; overallProgress remains normalized to 0..1.
+struct MeasurementProgressInfo {
+    float overallProgress = 0.0f;
+    std::string stage;
+    std::string detail;
+    size_t completed = 0;
+    size_t total = 0;
+    size_t activeWorkers = 0;
+    int keysCompleted = 0;
+};
+
 struct VelocityLayer {
     float velocityMin = 0.0f;
     float velocityMax = 1.0f;
