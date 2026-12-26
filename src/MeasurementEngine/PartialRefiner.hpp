@@ -84,15 +84,57 @@ public:
     }
 
     // Estimate each partial's phase from the original attack waveform.
-    // A short, tapered single-frequency projection is cheap enough for offline
-    // measurement and avoids exciting every resonator at phase zero.
+    // This legacy analysis helper reports phase at the measured onset sample.
     static void estimatePhases(std::vector<RefinedPartial>& partials,
                                const float* samples, size_t numSamples,
                                float sampleRate,
                                float onsetDelayMs) noexcept {
-        if (!samples || numSamples < 256 ||
-            !std::isfinite(sampleRate) || sampleRate < 8000.0f)
+        for (auto& partial : partials) {
+            float phase = 0.0f;
+            if (estimatePhaseAtFrequency_(
+                    samples, numSamples, sampleRate, partial.frequency,
+                    onsetDelayMs, phase))
+                partial.phase = phase;
+        }
+    }
+
+    // Estimate phase at the exact frequency that the renderer will use after
+    // measured and inharmonic model frequencies have been blended. ResonatorSoA
+    // advances each lane before emitting its first sample, so pre-rotate the
+    // state by -one sample to make that first output align to the source onset.
+    static void estimateEnginePhases(std::vector<Partial>& partials,
+                                     const float* samples, size_t numSamples,
+                                     float sampleRate, float expectedF0,
+                                     float onsetDelayMs) noexcept {
+        if (!std::isfinite(expectedF0) || expectedF0 <= 0.0f)
             return;
+        for (auto& partial : partials) {
+            if (!std::isfinite(partial.frequencyRatio) ||
+                partial.frequencyRatio <= 0.0f)
+                continue;
+            const float renderFrequency = expectedF0 * partial.frequencyRatio;
+            float measuredPhase = 0.0f;
+            if (!estimatePhaseAtFrequency_(
+                    samples, numSamples, sampleRate, renderFrequency,
+                    onsetDelayMs, measuredPhase))
+                continue;
+            const float oneSampleAdvance =
+                2.0f * kPi * renderFrequency / sampleRate;
+            partial.phase = std::remainder(
+                measuredPhase - oneSampleAdvance, 2.0f * kPi);
+        }
+    }
+
+private:
+    static bool estimatePhaseAtFrequency_(
+        const float* samples, size_t numSamples, float sampleRate,
+        float frequency, float onsetDelayMs, float& phaseRadians) noexcept {
+        if (!samples || numSamples < 256 ||
+            !std::isfinite(sampleRate) || sampleRate < 8000.0f ||
+            !std::isfinite(frequency) || frequency < 10.0f ||
+            frequency >= sampleRate * 0.49f ||
+            !std::isfinite(onsetDelayMs))
+            return false;
 
         const size_t onset = std::min(
             numSamples - 1,
@@ -102,53 +144,46 @@ public:
         const size_t windowSize = std::min(numSamples - onset,
                                            std::max<size_t>(256, wanted));
         if (windowSize < 256)
-            return;
+            return false;
 
+        const double omega = 2.0 * static_cast<double>(kPi) *
+            static_cast<double>(frequency) / static_cast<double>(sampleRate);
+        const double stepReal = std::cos(omega);
+        const double stepImag = std::sin(omega);
         const double denominator =
             static_cast<double>(std::max<size_t>(1, windowSize - 1));
-        for (auto& partial : partials) {
-            if (!std::isfinite(partial.frequency) ||
-                partial.frequency < 10.0f ||
-                partial.frequency >= sampleRate * 0.49f)
-                continue;
+        double oscillatorReal = 1.0;
+        double oscillatorImag = 0.0;
+        double projectionReal = 0.0;
+        double projectionImag = 0.0;
 
-            const double omega = 2.0 * 3.14159265358979323846 *
-                static_cast<double>(partial.frequency) / sampleRate;
-            const double stepReal = std::cos(omega);
-            const double stepImag = std::sin(omega);
-            double oscillatorReal = 1.0;
-            double oscillatorImag = 0.0;
-            double projectionReal = 0.0;
-            double projectionImag = 0.0;
+        for (size_t frame = 0; frame < windowSize; ++frame) {
+            const float input = samples[onset + frame];
+            if (!std::isfinite(input))
+                return false;
+            // A gentle linear taper emphasizes the initial timbre while
+            // retaining enough low-frequency cycles for stable phase.
+            const double taper = 1.0 -
+                0.45 * static_cast<double>(frame) / denominator;
+            const double value = static_cast<double>(input) * taper;
+            projectionReal += value * oscillatorReal;
+            projectionImag -= value * oscillatorImag;
 
-            for (size_t frame = 0; frame < windowSize; ++frame) {
-                const float input = samples[onset + frame];
-                if (!std::isfinite(input)) {
-                    projectionReal = 0.0;
-                    projectionImag = 0.0;
-                    break;
-                }
-                // A gentle linear taper emphasizes the initial timbre while
-                // retaining enough low-frequency cycles for stable phase.
-                const double taper = 1.0 -
-                    0.45 * static_cast<double>(frame) / denominator;
-                const double value = static_cast<double>(input) * taper;
-                projectionReal += value * oscillatorReal;
-                projectionImag -= value * oscillatorImag;
-
-                const double nextReal =
-                    oscillatorReal * stepReal - oscillatorImag * stepImag;
-                oscillatorImag =
-                    oscillatorReal * stepImag + oscillatorImag * stepReal;
-                oscillatorReal = nextReal;
-            }
-
-            if (std::abs(projectionReal) + std::abs(projectionImag) > 1.0e-12)
-                partial.phase = static_cast<float>(
-                    std::atan2(projectionImag, projectionReal));
+            const double nextReal =
+                oscillatorReal * stepReal - oscillatorImag * stepImag;
+            oscillatorImag =
+                oscillatorReal * stepImag + oscillatorImag * stepReal;
+            oscillatorReal = nextReal;
         }
+
+        if (std::abs(projectionReal) + std::abs(projectionImag) <= 1.0e-12)
+            return false;
+        phaseRadians = static_cast<float>(
+            std::atan2(projectionImag, projectionReal));
+        return std::isfinite(phaseRadians);
     }
 
+public:
     // Convert refined partials into the engine's Partial format
     // applying measured inharmonicity later
     static std::vector<Partial> toEnginePartials(
