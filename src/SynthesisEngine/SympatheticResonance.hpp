@@ -77,8 +77,8 @@ private:
         // Measured piano partial decay rates are accepted only in the range
         // supported by the analysis pipeline. Invalid/undamped fits use a
         // conservative fallback rather than a near-infinite ringing tail.
-        return std::isfinite(value) && value >= 0.35f && value <= 45.0f
-            ? std::clamp(value, 0.35f, 45.0f) : kFallbackDecayRate;
+        return std::isfinite(value) && value >= 0.05f && value <= 120.0f
+            ? std::clamp(value, 0.05f, 120.0f) : kFallbackDecayRate;
     }
 
     void updateOpenStrings_(
