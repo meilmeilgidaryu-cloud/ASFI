@@ -37,24 +37,33 @@ public:
         hammerEnergy_ = safeEnergy_(ns.energy);
         hammerAttackMs_ = safeAttack_(ns.attackMs);
         hammerDecay_ = safeDecay_(ns.decayRate, 40.0f);
-        hammerBandEnergy_ = safeBands_(ns.bandEnergy);
-        configureFilter_(hammerFilter_, hammerBandEnergy_);
+        const auto bands = safeBands_(ns.bandEnergy);
+        const bool bandsChanged = bands != hammerBandEnergy_;
+        hammerBandEnergy_ = bands;
+        if (bandsChanged)
+            configureFilter_(hammerFilter_, hammerBandEnergy_);
     }
 
     void setKeyOffStats(const NoiseStatistics& ns) noexcept {
         keyOffEnergy_ = safeEnergy_(ns.energy);
         keyOffAttackMs_ = safeAttack_(ns.attackMs);
         keyOffDecayRate_ = safeDecay_(ns.decayRate, 25.0f);
-        keyOffBandEnergy_ = safeBands_(ns.bandEnergy);
-        configureFilter_(keyOffFilter_, keyOffBandEnergy_);
+        const auto bands = safeBands_(ns.bandEnergy);
+        const bool bandsChanged = bands != keyOffBandEnergy_;
+        keyOffBandEnergy_ = bands;
+        if (bandsChanged)
+            configureFilter_(keyOffFilter_, keyOffBandEnergy_);
     }
 
     void setPedalStats(const NoiseStatistics& ns) noexcept {
         pedalEnergy_ = safeEnergy_(ns.energy);
         pedalAttackMs_ = safeAttack_(ns.attackMs);
         pedalDecayRate_ = safeDecay_(ns.decayRate, 15.0f);
-        pedalBandEnergy_ = safeBands_(ns.bandEnergy);
-        configureFilter_(pedalFilter_, pedalBandEnergy_);
+        const auto bands = safeBands_(ns.bandEnergy);
+        const bool bandsChanged = bands != pedalBandEnergy_;
+        pedalBandEnergy_ = bands;
+        if (bandsChanged)
+            configureFilter_(pedalFilter_, pedalBandEnergy_);
     }
 
     // The hammer burst uses its own measured energy; key-off gain must never
