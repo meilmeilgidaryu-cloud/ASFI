@@ -348,20 +348,23 @@ private:
         const float residualScale = (key_ && key_->residual.energy > 0.0f)
             ? key_->residual.energy * velocity_ * 0.12f : 0.0f;
 
+        // Keep the measured string/body partial bank dry. Residual band
+        // energies describe the broadband hammer/noise component, not the
+        // sustained tonal spectrum; applying those peaking filters to the
+        // complete voice imprints the attack's strongest bands (often around
+        // 1.6–3.2 kHz) onto every note and creates a nasal, electronic ring.
         float sample = soa_.process();
         sample += modal_.process() * (0.20f * resonanceScale_);
         if (waveguideEnabled_)
             sample += waveguide_.process() * (0.25f * resonanceScale_);
-        if (residualScale > 0.0f)
-            sample += noise_.process() * residualScale;
-        sample += mech_.process() * mechanicalNoiseGain_;
-
-        if (useParallelResidual_) {
-            const float shaped = residualBank_.processCascade(sample);
-            sample = sample * 0.7f + shaped * 0.3f;
-        } else {
-            sample = residualFilter_.process(sample);
+        if (residualScale > 0.0f) {
+            float residual = noise_.process() * residualScale;
+            residual = useParallelResidual_
+                ? residualBank_.processCascade(residual)
+                : residualFilter_.process(residual);
+            sample += residual;
         }
+        sample += mech_.process() * mechanicalNoiseGain_;
         sample = toneFilter_.process(sample);
         sample = dcBlock_.process(sample);
 
