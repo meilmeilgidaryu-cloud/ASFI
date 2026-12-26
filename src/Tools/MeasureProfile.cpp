@@ -68,6 +68,63 @@ int wmain(int argc, wchar_t** argv) {
         profile.model = "Grand Piano, Kawai";
         profile.isValidated = profile.overallConfidence > 0.0f;
 
+        struct ProfileMetrics {
+            size_t tonalKeys = 0;
+            size_t velocityKeys = 0;
+            size_t velocityTakes = 0;
+            size_t eventTakes = 0;
+            std::string tonalKeyList;
+            std::string velocityTakeList;
+        };
+        const auto collectMetrics = [](const sfs::InstrumentProfile& measured) {
+            ProfileMetrics metrics;
+            metrics.eventTakes = measured.sampleEventTakes.size();
+            for (int keyIndex = 0; keyIndex < measured.numKeys; ++keyIndex) {
+                const int midiNote = measured.lowestMidiNote + keyIndex;
+                const auto& tonal = measured.keys[static_cast<size_t>(keyIndex)];
+                if (!tonal.partials.empty()) {
+                    ++metrics.tonalKeys;
+                    if (!metrics.tonalKeyList.empty())
+                        metrics.tonalKeyList += ",";
+                    metrics.tonalKeyList += std::to_string(midiNote);
+                }
+
+                const auto& takes =
+                    measured.keyVelocityTakes[static_cast<size_t>(keyIndex)].takes;
+                if (!takes.empty()) {
+                    ++metrics.velocityKeys;
+                    metrics.velocityTakes += takes.size();
+                    if (!metrics.velocityTakeList.empty())
+                        metrics.velocityTakeList += " ";
+                    metrics.velocityTakeList += std::to_string(midiNote) + ":" +
+                                                std::to_string(takes.size());
+                }
+            }
+            return metrics;
+        };
+
+        const ProfileMetrics memoryMetrics = collectMetrics(profile);
+        std::cout << "[ASFI] IN-MEMORY PROFILE: tonal-keys="
+                  << memoryMetrics.tonalKeys
+                  << " velocity-keys=" << memoryMetrics.velocityKeys
+                  << " velocity-takes=" << memoryMetrics.velocityTakes
+                  << " event-takes=" << memoryMetrics.eventTakes << "\n"
+                  << "[ASFI] TONAL KEY MIDI: " << memoryMetrics.tonalKeyList << "\n"
+                  << "[ASFI] VELOCITY TAKE DISTRIBUTION: "
+                  << memoryMetrics.velocityTakeList << "\n";
+
+        if (memoryMetrics.tonalKeys < 30 ||
+            memoryMetrics.velocityKeys < 30 ||
+            memoryMetrics.velocityTakes < 100) {
+            std::cerr << "[ASFI] ERROR: Kawai Grand coverage is incomplete. "
+                      << "Required >=30 tonal keys, >=30 velocity-mapped keys, "
+                         "and >=100 measured velocity Takes; got "
+                      << memoryMetrics.tonalKeys << "/"
+                      << memoryMetrics.velocityKeys << "/"
+                      << memoryMetrics.velocityTakes << ".\n";
+            return 5;
+        }
+
         if (!sfs::saveInstrumentProfile(profile, outputPath)) {
             std::cerr << "[ASFI] ERROR: could not save profile: "
                       << outputPath << "\n";
@@ -83,25 +140,29 @@ int wmain(int argc, wchar_t** argv) {
             return 4;
         }
 
-        size_t measuredKeys = 0;
-        size_t measuredVelocityTakes = 0;
-        for (int key = 0; key < verify.numKeys; ++key) {
-            const auto& takes = verify.keyVelocityTakes[static_cast<size_t>(key)].takes;
-            if (!takes.empty()) {
-                ++measuredKeys;
-                measuredVelocityTakes += takes.size();
-            }
-        }
+        const ProfileMetrics savedMetrics = collectMetrics(verify);
+        std::cout << "[ASFI] ROUND-TRIP PROFILE: tonal-keys="
+                  << savedMetrics.tonalKeys
+                  << " velocity-keys=" << savedMetrics.velocityKeys
+                  << " velocity-takes=" << savedMetrics.velocityTakes
+                  << " event-takes=" << savedMetrics.eventTakes << "\n"
+                  << "[ASFI] ROUND-TRIP TONAL KEY MIDI: "
+                  << savedMetrics.tonalKeyList << "\n"
+                  << "[ASFI] ROUND-TRIP VELOCITY TAKE DISTRIBUTION: "
+                  << savedMetrics.velocityTakeList << "\n";
 
-        if (measuredKeys == 0 || measuredVelocityTakes == 0 ||
-            verify.overallConfidence <= 0.0f) {
-            std::cerr << "[ASFI] ERROR: measured preset contains no usable key/velocity data.\n";
-            return 5;
+        if (savedMetrics.tonalKeys != memoryMetrics.tonalKeys ||
+            savedMetrics.velocityKeys != memoryMetrics.velocityKeys ||
+            savedMetrics.velocityTakes != memoryMetrics.velocityTakes ||
+            savedMetrics.eventTakes != memoryMetrics.eventTakes) {
+            std::cerr << "[ASFI] ERROR: preset serialization changed measured coverage.\n";
+            return 6;
         }
 
         std::cout << "[ASFI] PRESET READY: " << outputPath << "\n"
-                  << "[ASFI] keys=" << measuredKeys
-                  << " velocity-takes=" << measuredVelocityTakes
+                  << "[ASFI] tonal-keys=" << savedMetrics.tonalKeys
+                  << " velocity-keys=" << savedMetrics.velocityKeys
+                  << " velocity-takes=" << savedMetrics.velocityTakes
                   << " confidence=" << verify.overallConfidence
                   << " microphones=" << verify.microphones.size()
                   << " event-takes=" << verify.sampleEventTakes.size()
