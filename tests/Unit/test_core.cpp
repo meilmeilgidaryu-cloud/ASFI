@@ -1789,6 +1789,35 @@ int main() {
     assert(hardVelocityKey.partials[1].decayRate >
            hardVelocityKey.partials[0].decayRate * 5.0f);
 
+    // The playback path must not multiply velocity on top of the sample's
+    // already measured RMS layer. A pianissimo Take remains audible, while
+    // forte is louder but stays within a plausible acoustic dynamic range.
+    const auto renderVelocityRms = [&](float velocity) {
+        velocityManager.allNotesOff();
+        NoteOnEvent note;
+        note.midiNote = 60;
+        note.velocity = velocity;
+        velocityManager.noteOn(note);
+        double energy = 0.0;
+        size_t frames = 0;
+        for (size_t block = 0; block < 32; ++block) {
+            velocityManager.processBlock(left.data(), right.data(), 128);
+            for (size_t frame = 0; frame < 128; ++frame) {
+                energy += 0.5 *
+                    (static_cast<double>(left[frame]) * left[frame] +
+                     static_cast<double>(right[frame]) * right[frame]);
+                ++frames;
+            }
+        }
+        velocityManager.allNotesOff();
+        return std::sqrt(energy / static_cast<double>(frames));
+    };
+    const double softRenderRms = renderVelocityRms(32.0f / 127.0f);
+    const double hardRenderRms = renderVelocityRms(112.0f / 127.0f);
+    assert(softRenderRms > 1.0e-5);
+    assert(hardRenderRms > softRenderRms * 1.25);
+    assert(hardRenderRms < softRenderRms * 12.0);
+
     // MIDI notes between sparse recorded anchors transpose the nearest
     // instrument-specific profile rather than falling back to the generic
     // default piano frequency and spectrum.
