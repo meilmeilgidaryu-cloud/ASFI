@@ -467,6 +467,18 @@ struct ResonatorSoA {
         im[index] += impulse * std::sin(phase);
     }
 
+    // Initialize a lane so its first step-before-mix output lands exactly at
+    // the requested source phase. frequencyHz must be the actual render
+    // frequency after detune and pitch bend.
+    void exciteAtOutputPhase(size_t index, float impulse,
+                             float phaseRadians, float frequencyHz) noexcept {
+        if (index >= count || !std::isfinite(frequencyHz))
+            return;
+        const float phaseAdvance =
+            kTwoPi * frequencyHz / std::max(sampleRate_, 1.0f);
+        excite(index, impulse, phaseRadians - phaseAdvance);
+    }
+
     // Process one sample: advance all resonators, return weighted sum of re
     float process() noexcept {
         stepAll_();
