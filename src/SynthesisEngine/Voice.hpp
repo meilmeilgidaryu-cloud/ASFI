@@ -84,7 +84,7 @@ public:
             20.0f, std::max(20.0f, sampleRate_ * 0.40f));
 
         // --- SIMD SoA resonator bank ---
-        const size_t n = std::min(key.partials.size(), ResonatorSoA::kMax);
+        const size_t n = std::min(key.partials.size(), kMaxPartialsPerVoice);
         soa_.count = 0;
         soa_.reset();
 
