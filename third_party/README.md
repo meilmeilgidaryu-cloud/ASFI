@@ -10,6 +10,18 @@
 
 The decoder is built in one translation unit, `src/MeasurementEngine/FlacDecoder.cpp`, and streams decoded PCM in bounded frame blocks.
 
+## NCW decoder
+
+- Upstream research and reference implementation: https://github.com/monomadic/ncw
+- Decoder source: `src/MeasurementEngine/NcwDecoder.cpp`
+- Purpose: transiently decode Kontakt NCW audio during measurement analysis.
+- License: MIT; attribution and full license are retained in
+  `NCW-DECODER-NOTICE.md` and `NCW-MIT-LICENSE.txt`.
+
+The C++ decoder validates file and block bounds, decodes the supported mono /
+stereo block encodings, and passes decoded samples directly to the measurement
+pipeline. It does not create WAV files, a PCM cache, or sample-playback assets.
+
 ## Steinberg VST3 SDK
 
 - Upstream: https://github.com/steinbergmedia/vst3sdk

@@ -7,7 +7,7 @@
 
 A professional virtual instrument that:
 
-- Measures existing sample libraries (WAV, AIFF/AIF, selected AIFC PCM/float, FLAC + SFZ/Kontakt mapping).
+- Measures existing sample libraries (WAV, AIFF/AIF, selected AIFC PCM/float, FLAC, Kontakt NCW + SFZ/Kontakt filename mapping).
 - Extracts mathematical instrument models (no PCM retained)
 - Synthesizes sound in real-time using pure algorithmic DSP only
 - Never plays back samples, wavetables, grains, or recorded audio
@@ -159,3 +159,48 @@ See `docs/` for architecture, design, and the current development roadmap.
 ## License
 
 See LICENSE file.
+
+## Acoustic Analysis Precision and Performance
+
+The measurement path now performs a weighted log-domain fit of multi-stage
+amplitude decay, estimates tuning and stiff-string inharmonicity jointly from
+the measured lower partials, and measures the decay rate of each partial from
+its own time-frequency ridge. CQT peaks are further refined against the
+original transient measurement buffer with a bounded continuous-frequency
+search. HPSS median filtering reuses scratch storage instead of allocating a
+temporary vector for each spectrogram cell.
+
+The synthesis path consumes the measured per-partial damping and combines
+per-key body modes with non-duplicate instrument-wide modes. The modal merge
+uses fixed-capacity storage and does not allocate a temporary container on the
+Note On path. Measurement audio is used transiently; the instrument remains
+algorithmic and does not retain or replay PCM samples.
+
+These improvements increase numerical consistency and reduce avoidable memory
+overhead, but they do not establish universal 100% physical reconstruction.
+Complete characterization still depends on accessible source material covering
+every required key, MIDI velocity, take/round-robin, articulation, microphone,
+pedal state, and release/mechanical event. Unsupported or unavailable source
+data must remain explicitly unmeasured rather than being fabricated.
+
+SFZ region pitch offsets are also retained during measurement: `tune` (cents)
+and `transpose` (semitones) are converted into the measured key/Take pitch and
+body-mode frequencies. The source waveform's raw measured pitch remains the
+basis for the analysis; the SFZ playback offset is applied only after analysis,
+so a mapping correction is not mistaken for a physical measurement.
+
+### Anti-whistle synthesis safeguards
+
+The partial tracker now rejects isolated peaks outside the expected
+stiff-string harmonic envelope before they can become independent oscillators.
+Body resonances are retained only when the measured tail is demonstrably
+decaying; invalid, rising, near-undamped, or high-frequency candidates are
+discarded. The runtime modal bank has fixed capacity, bounded frequency/Q/
+decay/gain ranges, and a normalized total modal gain. Modal excitation is
+kept as a subtle body contribution instead of a bank of loud independent
+sinusoidal tones.
+
+A synthetic preset-render regression checks finite output, bounded peak level,
+and rejection of injected ultrasonic and non-decaying modes. This prevents
+known classes of electronic whistles; it does not replace listening tests with
+real instruments and all supported sample-rate / velocity / pedal conditions.

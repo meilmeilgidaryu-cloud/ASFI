@@ -117,6 +117,8 @@ jobs:
         Copy-Item -LiteralPath third_party/README.md -Destination (Join-Path $stage "third_party")
         Copy-Item -LiteralPath third_party/dr_flac.h -Destination (Join-Path $licenses "dr_flac.h")
         Copy-Item -LiteralPath third_party/STEINBERG-VST3-SDK-LICENSE.txt -Destination $licenses
+        Copy-Item -LiteralPath third_party/NCW-MIT-LICENSE.txt -Destination $licenses
+        Copy-Item -LiteralPath third_party/NCW-DECODER-NOTICE.md -Destination $licenses
         Copy-Item -LiteralPath third_party/VCSL-KAWAI-NOTICE.txt -Destination $licenses
         $factoryPreset = Join-Path $env:GITHUB_WORKSPACE "FactoryPresets/VCSL Kawai Grand.sfsp"
         if (-not (Test-Path -LiteralPath $factoryPreset -PathType Leaf)) {

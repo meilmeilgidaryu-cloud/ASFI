@@ -216,13 +216,13 @@ public:
             float strength = 0.0f;
         };
         std::vector<ResonanceCandidate> resonanceCandidates;
-        const float upperResonanceHz = std::min(8000.0f, sampleRate * 0.40f);
+        const float upperResonanceHz = std::min(5000.0f, sampleRate * 0.35f);
         if (maximumMagnitude > 1.0e-7f && frequencies.size() > 4) {
             for (size_t bin = 2; bin + 2 < frequencies.size(); ++bin) {
                 const float frequency = frequencies[bin];
                 const float magnitude = averageMagnitude[bin];
                 if (frequency < 50.0f || frequency > upperResonanceHz ||
-                    magnitude < maximumMagnitude * 0.035f ||
+                    magnitude < maximumMagnitude * 0.05f ||
                     magnitude <= averageMagnitude[bin - 1] ||
                     magnitude <= averageMagnitude[bin + 1])
                     continue;
@@ -238,22 +238,32 @@ public:
 
                 const float bandwidth = std::max(
                     1.0f, frequencies[bin + 1] - frequencies[bin - 1]);
-                const float q = clamp(frequency / bandwidth, 1.0f, 120.0f);
+                const float q = clamp(frequency / bandwidth, 1.0f, 30.0f);
                 const float early = std::max(earlyMagnitude[bin], 1.0e-8f);
                 const float late = std::max(lateMagnitude[bin], 1.0e-8f);
                 const float tailSeconds = static_cast<float>(
                     std::max<size_t>(1, spectrogram.size() - lateStart) *
                     std::max<size_t>(1, cqt.frameHop())) / sampleRate;
-                const float decayRate = tailSeconds > 1.0e-5f
-                    ? clamp(-std::log(late / early) / tailSeconds, 0.0f, 120.0f)
-                    : 0.0f;
+                // A mode is only retained when the late recording segment is
+                // measurably quieter than the early segment. An invalid or
+                // rising tail used to be clamped to zero and then converted
+                // into a 20-second pure-tone resonator in ModalBank.
+                if (tailSeconds <= 1.0e-5f || late >= early * 0.97f ||
+                    early < maximumMagnitude * 0.015f)
+                    continue;
+                const float decayRate =
+                    -std::log(late / early) / tailSeconds;
+                if (!std::isfinite(decayRate) ||
+                    decayRate < 0.35f || decayRate > 45.0f)
+                    continue;
 
                 ResonanceCandidate candidate;
                 candidate.mode.frequency = frequency;
-                candidate.mode.gain = clamp(magnitude / maximumMagnitude, 0.0f, 1.0f);
+                candidate.mode.gain = clamp(
+                    magnitude / maximumMagnitude * 0.30f, 0.0f, 0.20f);
                 candidate.mode.q = q;
                 candidate.mode.decay = decayRate;
-                candidate.strength = candidate.mode.gain;
+                candidate.strength = magnitude / maximumMagnitude;
                 resonanceCandidates.push_back(candidate);
             }
         }
@@ -261,7 +271,7 @@ public:
             [](const auto& left, const auto& right) {
                 return left.strength > right.strength;
             });
-        constexpr size_t kMaximumMeasuredBodyModes = 12;
+        constexpr size_t kMaximumMeasuredBodyModes = 6;
         if (resonanceCandidates.size() > kMaximumMeasuredBodyModes)
             resonanceCandidates.resize(kMaximumMeasuredBodyModes);
         result.bodyModes.reserve(resonanceCandidates.size());
@@ -329,34 +339,98 @@ public:
 
         // 5. Refine partials
         auto refined = PartialRefiner::refine(rawPeaks, expectedF0, sampleRate, 40);
+        PartialRefiner::refineFrequenciesFromWaveform(
+            refined, samples, numSamples, sampleRate,
+            result.onsetDelayMs, result.attackTime);
 
-        // 6. Inharmonicity from refined peaks
+        // Measure damping independently for each partial using its CQT ridge.
+        // This replaces the old harmonic-index-only decay heuristic.
+        const size_t partialFrameHop = std::max<size_t>(1, cqt.frameHop());
+        const float framesPerSecond =
+            sampleRate / static_cast<float>(partialFrameHop);
+        const size_t requestedDecayStart = static_cast<size_t>(std::llround(
+            (result.onsetDelayMs * 0.001f + result.attackTime) *
+            framesPerSecond));
+        const size_t decayStart = spectrogram.size() > 8
+            ? std::min(requestedDecayStart, spectrogram.size() / 3) : 0;
+        for (auto& partial : refined) {
+            const auto binIt = std::lower_bound(
+                frequencies.begin(), frequencies.end(), partial.frequency);
+            size_t centerBin = static_cast<size_t>(
+                std::distance(frequencies.begin(), binIt));
+            if (centerBin >= frequencies.size())
+                centerBin = frequencies.size() - 1;
+            if (centerBin > 0 &&
+                std::abs(frequencies[centerBin - 1] - partial.frequency) <
+                std::abs(frequencies[centerBin] - partial.frequency))
+                --centerBin;
+
+            std::vector<float> partialEnvelope;
+            partialEnvelope.reserve(spectrogram.size() - decayStart);
+            for (size_t frame = decayStart; frame < spectrogram.size(); ++frame) {
+                const auto& magnitudes = spectrogram[frame];
+                const size_t firstBin = centerBin > 0 ? centerBin - 1 : centerBin;
+                const size_t lastBin = std::min(
+                    centerBin + 1, magnitudes.size() - 1);
+                double localEnergy = 0.0;
+                size_t localCount = 0;
+                for (size_t bin = firstBin; bin <= lastBin; ++bin) {
+                    const double magnitude = magnitudes[bin];
+                    if (std::isfinite(magnitude) && magnitude > 0.0) {
+                        localEnergy += magnitude * magnitude;
+                        ++localCount;
+                    }
+                }
+                partialEnvelope.push_back(localCount > 0
+                    ? static_cast<float>(std::sqrt(localEnergy / localCount))
+                    : 0.0f);
+            }
+            partial.decayRate = DecayFitter::estimateRate(
+                partialEnvelope, 0, partialEnvelope.size(),
+                framesPerSecond);
+        }
+
+        // Fit measured partials jointly to estimate the actual tuning and
+        // stiff-string inharmonicity coefficient.
         std::vector<std::pair<float, float>> peaksForInh;
-        for (const auto& r : refined)
-            peaksForInh.emplace_back(r.frequency, r.amplitude);
+        for (const auto& partial : refined)
+            peaksForInh.emplace_back(partial.frequency, partial.amplitude);
 
-        auto inh = InharmonicityEstimator::estimate(peaksForInh, expectedF0);
+        const auto inh = InharmonicityEstimator::estimate(
+            peaksForInh, expectedF0);
         result.inharmonicityB = inh.B;
+        const float measuredF0 = std::isfinite(inh.f0) && inh.f0 > 0.0f
+            ? inh.f0 : expectedF0;
+        result.fundamentalHz = measuredF0;
 
-        // 7. Convert to engine Partials (blend measured + model).
-        // Estimate phase at each final render frequency, not at the raw peak
-        // frequency used before the inharmonic model blend.
-        result.partials = PartialRefiner::toEnginePartials(refined, expectedF0, inh.B);
+        // Convert using the fitted fundamental and estimate phase at the exact
+        // render frequency after the inharmonic model has been applied.
+        result.partials = PartialRefiner::toEnginePartials(
+            refined, measuredF0, inh.B);
         PartialRefiner::estimateEnginePhases(
             result.partials, samples, numSamples, sampleRate,
-            expectedF0, result.onsetDelayMs);
+            measuredF0, result.onsetDelayMs);
 
-        // Confidence
-        float sepQuality = (hEnergy + pEnergy > 1e-8f) ? hEnergy / (hEnergy + pEnergy) : 0.5f;
+        const float separationRatio = hEnergy + pEnergy > 1.0e-8f
+            ? hEnergy / (hEnergy + pEnergy) : 0.5f;
+        const float partialSupport = clamp(
+            static_cast<float>(result.partials.size()) / 16.0f,
+            0.0f, 1.0f);
+        float measuredPartialConfidence = 0.0f;
+        for (const auto& partial : refined)
+            measuredPartialConfidence += clamp(partial.confidence, 0.0f, 1.0f);
+        if (!refined.empty())
+            measuredPartialConfidence /= static_cast<float>(refined.size());
         result.confidence = clamp(
-            inh.confidence * 0.45f +
-            (result.partials.size() >= 12 ? 0.30f : result.partials.size() * 0.02f) +
-            sepQuality * 0.25f,
-            0.1f, 0.98f);
+            0.45f * inh.confidence +
+            0.30f * partialSupport +
+            0.15f * measuredPartialConfidence +
+            0.10f * separationRatio,
+            0.0f, 0.99f);
 
         // Residual from percussive
         result.residual.energy = clamp(pEnergy / (hEnergy + pEnergy + 1e-8f) * 0.45f, 0.01f, 0.35f);
-        result.residual.spectralTilt = -3.0f - 2.5f * sepQuality;
+        result.residual.spectralTilt = -3.0f - 2.5f * separationRatio;
 
         if (!hpss.percussive.empty()) {
             size_t nBins = hpss.percussive[0].size();

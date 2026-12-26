@@ -123,27 +123,73 @@ bool renderAndValidateKawaiProfile(
     synth.setMasterGain(0.7f);
     synth.setStereoWidth(0.7f);
 
+    // Keep measured source tuning instead of silently forcing equal temperament.
+    // Deviations beyond 150 cents suggest a wrong root or failed pitch analysis.
+    constexpr float kPitchWarningCents = 25.0f;
+    constexpr float kMaximumPitchDeviationCents = 150.0f;
     size_t playableNotes = 0;
     size_t velocityVariantNotes = 0;
+    std::vector<std::string> uncoveredNoteDiagnostics;
+    std::vector<std::string> sourcePitchWarnings;
     for (int midiNote = sfs::kMidiNoteMin;
          midiNote <= sfs::kMidiNoteMax; ++midiNote) {
         const auto soft = synth.blendedKey(midiNote, 32);
         const auto hard = synth.blendedKey(midiNote, 112);
-        if (soft.partials.empty() || hard.partials.empty() ||
-            !std::isfinite(soft.fundamentalHz) ||
-            !std::isfinite(hard.fundamentalHz) ||
-            soft.fundamentalHz <= 0.0f || hard.fundamentalHz <= 0.0f)
-            continue;
-
         const float expected = sfs::midiNoteToHz(midiNote);
-        if (std::abs(soft.fundamentalHz / expected - 1.0f) > 0.05f ||
-            std::abs(hard.fundamentalHz / expected - 1.0f) > 0.05f)
+        const float softFundamental = soft.fundamentalHz;
+        const float hardFundamental = hard.fundamentalHz;
+        const auto centsError = [expected](float value) {
+            return std::isfinite(value) && value > 0.0f
+                ? 1200.0f * std::log2(value / expected)
+                : std::numeric_limits<float>::quiet_NaN();
+        };
+        const float softPitchCents = centsError(softFundamental);
+        const float hardPitchCents = centsError(hardFundamental);
+        std::string failureReason;
+        if (soft.partials.empty() || hard.partials.empty() ||
+            !std::isfinite(softFundamental) ||
+            !std::isfinite(hardFundamental) ||
+            softFundamental <= 0.0f || hardFundamental <= 0.0f) {
+            failureReason = "missing/non-finite partial profile";
+        } else if (!std::isfinite(softPitchCents) ||
+                   !std::isfinite(hardPitchCents) ||
+                   std::abs(softPitchCents) > kMaximumPitchDeviationCents ||
+                   std::abs(hardPitchCents) > kMaximumPitchDeviationCents) {
+            failureReason =
+                "fundamental deviation exceeds +/-150 cents (possible wrong root)";
+        }
+
+        if (!failureReason.empty()) {
+            uncoveredNoteDiagnostics.push_back(
+                "MIDI " + std::to_string(midiNote) + " " + failureReason +
+                " | expected=" + std::to_string(expected) +
+                " Hz soft=" + std::to_string(softFundamental) +
+                " Hz (" + std::to_string(softPitchCents) +
+                " cents) hard=" + std::to_string(hardFundamental) +
+                " Hz (" + std::to_string(hardPitchCents) +
+                " cents) | partials=" +
+                std::to_string(soft.partials.size()) + "/" +
+                std::to_string(hard.partials.size()));
             continue;
+        }
+
+        if (std::abs(softPitchCents) > kPitchWarningCents ||
+            std::abs(hardPitchCents) > kPitchWarningCents) {
+            sourcePitchWarnings.push_back(
+                "MIDI " + std::to_string(midiNote) +
+                " | expected=" + std::to_string(expected) +
+                " Hz soft=" + std::to_string(softFundamental) +
+                " Hz (" + std::to_string(softPitchCents) +
+                " cents) hard=" + std::to_string(hardFundamental) +
+                " Hz (" + std::to_string(hardPitchCents) +
+                " cents) | measured source tuning retained");
+        }
 
         bool validPartials = true;
         bool velocityDiffers =
             soft.partials.size() != hard.partials.size() ||
             std::abs(soft.attackTime - hard.attackTime) > 1.0e-4f;
+        size_t invalidPartialIndex = 0;
         const size_t common = std::min(
             soft.partials.size(), hard.partials.size());
         for (size_t index = 0; index < common; ++index) {
@@ -154,14 +200,20 @@ bool renderAndValidateKawaiProfile(
                 !std::isfinite(b.frequencyRatio) ||
                 !std::isfinite(b.amplitude)) {
                 validPartials = false;
+                invalidPartialIndex = index;
                 break;
             }
             if (std::abs(a.frequencyRatio - b.frequencyRatio) > 1.0e-4f ||
                 std::abs(a.amplitude - b.amplitude) > 1.0e-4f)
                 velocityDiffers = true;
         }
-        if (!validPartials)
+        if (!validPartials) {
+            uncoveredNoteDiagnostics.push_back(
+                "MIDI " + std::to_string(midiNote) +
+                " contains non-finite partial data at index " +
+                std::to_string(invalidPartialIndex));
             continue;
+        }
         ++playableNotes;
         if (velocityDiffers)
             ++velocityVariantNotes;
@@ -169,7 +221,19 @@ bool renderAndValidateKawaiProfile(
 
     std::cout << "[ASFI] SYNTHESIS COVERAGE: playable-notes="
               << playableNotes << "/" << sfs::kNumKeys
-              << " velocity-variant-notes=" << velocityVariantNotes << "\n";
+              << " velocity-variant-notes=" << velocityVariantNotes
+              << " source-pitch-warning-notes=" << sourcePitchWarnings.size()
+              << "\n";
+    if (!sourcePitchWarnings.empty()) {
+        for (const auto& warning : sourcePitchWarnings)
+            std::cout << "[ASFI] SOURCE PITCH WARNING: "
+                      << warning << "\n";
+    }
+    if (!uncoveredNoteDiagnostics.empty()) {
+        for (const auto& diagnostic : uncoveredNoteDiagnostics)
+            std::cout << "[ASFI] SYNTHESIS COVERAGE GAP: "
+                      << diagnostic << "\n";
+    }
     if (playableNotes != sfs::kNumKeys || velocityVariantNotes < 20) {
         std::cerr << "[ASFI] ERROR: synthesis coverage/velocity routing failed.\n";
         return false;

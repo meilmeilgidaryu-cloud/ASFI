@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -108,6 +110,20 @@ public:
             const char* end = begin + text.size();
             const auto parsed = std::from_chars(begin, end, value);
             return parsed.ec == std::errc{} && parsed.ptr == end;
+        };
+
+        const auto parseFiniteFloat = [](const std::string& text,
+                                         float& value) noexcept {
+            if (text.empty())
+                return false;
+            const char* begin = text.c_str();
+            char* end = nullptr;
+            const float parsed = std::strtof(begin, &end);
+            if (end == begin || end != begin + text.size() ||
+                !std::isfinite(parsed))
+                return false;
+            value = parsed;
+            return true;
         };
 
         const auto lower = [](std::string value) {
@@ -225,6 +241,18 @@ public:
                 const bool hasVelocityHigh = parseInteger(get("hivel"), parsed);
                 if (hasVelocityHigh)
                     velocityHigh = std::clamp(parsed, 0, 127);
+                float tuneCents = 0.0f;
+                float transposeSemitones = 0.0f;
+                const bool hasTune = parseFiniteFloat(get("tune"), tuneCents) &&
+                    std::abs(tuneCents) <= 2400.0f;
+                const bool hasTranspose =
+                    parseFiniteFloat(get("transpose"), transposeSemitones) &&
+                    std::abs(transposeSemitones) <= 96.0f;
+                if (hasTune)
+                    ref.pitchTuneCents += tuneCents;
+                if (hasTranspose)
+                    ref.pitchTuneCents += transposeSemitones * 100.0f;
+
                 ref.velocityMin = velocityLow / 127.0f;
                 ref.velocityMax = velocityHigh / 127.0f;
                 ref.velocityRangeKnown = hasVelocityLow || hasVelocityHigh;
@@ -246,6 +274,9 @@ public:
                     std::to_string(ref.roundRobin) + "#vel" +
                     std::to_string(ref.midiVelocityMin) + "-" +
                     std::to_string(ref.midiVelocityMax);
+                if (std::abs(ref.pitchTuneCents) > 1.0e-6f)
+                    ref.takeId += "#tuneCents=" +
+                        std::to_string(ref.pitchTuneCents);
 
                 ref.micName = get("mic_name");
                 ref.micType = get("mic_type");

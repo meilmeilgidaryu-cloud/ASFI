@@ -22,6 +22,7 @@
 #include "Audio/WasapiDevice.hpp"
 #include "VST3/PluginProcessor.hpp"
 #include <algorithm>
+#include <bit>
 #include <iostream>
 #include <cmath>
 #include <cassert>
@@ -34,6 +35,143 @@
 
 int main() {
     using namespace sfs;
+
+    // SFZ tune is in cents and transpose is converted from semitones.
+    assert(std::abs(sfzPitchAdjustmentRatio(81.0f) -
+                    std::exp2(81.0f / 1200.0f)) < 1.0e-7f);
+    assert(std::abs(sfzPitchAdjustmentRatio(-1200.0f) - 0.5f) < 1.0e-7f);
+    assert(sfzPitchAdjustmentRatio(std::numeric_limits<float>::quiet_NaN()) ==
+           1.0f);
+
+    // HPSS complementary masks reconstruct the original magnitude field.
+    {
+        std::vector<std::vector<float>> magnitudes(24,
+            std::vector<float>(32, 0.0f));
+        for (size_t frame = 0; frame < magnitudes.size(); ++frame) {
+            for (size_t bin = 0; bin < magnitudes[frame].size(); ++bin) {
+                const float harmonic = 0.2f + 0.01f * static_cast<float>(bin);
+                const float transient = (frame == 8 && bin > 10 && bin < 17)
+                    ? 0.8f : 0.0f;
+                magnitudes[frame][bin] = harmonic + transient;
+            }
+        }
+        const auto separated = HPSS::separate(magnitudes, 7, 7);
+        assert(separated.harmonic.size() == magnitudes.size());
+        assert(separated.percussive.size() == magnitudes.size());
+        for (size_t frame = 0; frame < magnitudes.size(); ++frame) {
+            for (size_t bin = 0; bin < magnitudes[frame].size(); ++bin) {
+                const float reconstructed =
+                    separated.harmonic[frame][bin] +
+                    separated.percussive[frame][bin];
+                assert(std::abs(reconstructed - magnitudes[frame][bin]) < 1e-5f);
+            }
+        }
+    }
+
+    // Recover a synthetic three-stage decay and its true stage boundaries.
+    {
+        constexpr float envelopeRate = 1000.0f;
+        std::vector<float> envelope(2500);
+        for (size_t i = 0; i < envelope.size(); ++i) {
+            const float time = static_cast<float>(i) / envelopeRate;
+            const float exponent = time <= 0.15f
+                ? 4.0f * time
+                : (time <= 1.0f
+                    ? 4.0f * 0.15f + 2.0f * (time - 0.15f)
+                    : 4.0f * 0.15f + 2.0f * 0.85f +
+                      0.5f * (time - 1.0f));
+            envelope[i] = std::exp(-exponent);
+        }
+        const auto fitted = DecayFitter::fit(envelope, envelopeRate, 3, 0.025f);
+        assert(fitted.numStages == 3);
+        assert(std::abs(fitted.stages[0].rate - 4.0f) < 0.20f);
+        assert(std::abs(fitted.stages[1].rate - 2.0f) < 0.20f);
+        assert(std::abs(fitted.stages[2].rate - 0.5f) < 0.20f);
+        assert(std::abs(fitted.stages[1].timeSeconds - 0.175f) < 0.002f);
+        assert(std::abs(fitted.stages[2].timeSeconds - 1.025f) < 0.002f);
+    }
+
+    // Recover actual tuning and stiff-string inharmonicity from synthetic
+    // partial frequencies, rejecting an unrelated low-level resonance.
+    {
+        constexpr float expectedF0 = 440.0f;
+        constexpr float actualF0 = 441.2f;
+        constexpr double actualB = 0.00035;
+        std::vector<std::pair<float, float>> partials;
+        for (int harmonic = 1; harmonic <= 8; ++harmonic) {
+            const double n = static_cast<double>(harmonic);
+            const float frequency = static_cast<float>(
+                n * actualF0 * std::sqrt(1.0 + actualB * n * n));
+            partials.emplace_back(frequency,
+                1.0f / static_cast<float>(harmonic));
+        }
+        partials.emplace_back(1733.0f, 0.002f);
+        const auto estimate =
+            InharmonicityEstimator::estimate(partials, expectedF0);
+        assert(estimate.numPartialsUsed >= 7);
+        assert(std::abs(estimate.f0 - actualF0) < 0.25f);
+        assert(std::abs(estimate.B - static_cast<float>(actualB)) < 2.0e-5f);
+        assert(estimate.confidence > 0.75f);
+    }
+
+    // CQT time spacing follows the capped window; low-note frames no longer
+    // skip multiple whole analysis windows.
+    {
+        CQT transform;
+        CQT::Params params;
+        params.minFreq = 27.5f;
+        params.maxFreq = 1200.0f;
+        params.binsPerOctave = 36;
+        params.sampleRate = 48000.0f;
+        params.hopFactor = 0.25f;
+        transform.prepare(params);
+        std::vector<float> tone(48000);
+        for (size_t i = 0; i < tone.size(); ++i)
+            tone[i] = 0.5f * std::sin(
+                kTwoPi * 440.0f * static_cast<float>(i) / 48000.0f);
+        const auto spectrum = transform.process(tone.data(), tone.size());
+        assert(!spectrum.empty());
+        assert(transform.frameHop() == 2048);
+        assert(spectrum.size() >= 20);
+    }
+
+    // Sub-bin waveform fitting refines a CQT estimate to the actual sinusoid.
+    {
+        constexpr float sampleRate = 48000.0f;
+        constexpr float trueFrequency = 441.27f;
+        std::vector<float> signal(48000);
+        for (size_t i = 0; i < signal.size(); ++i) {
+            const double phase = 2.0 * static_cast<double>(kPi) *
+                trueFrequency * static_cast<double>(i) / sampleRate;
+            signal[i] = 0.7f * static_cast<float>(std::sin(phase));
+        }
+        PartialRefiner::RefinedPartial partial;
+        partial.frequency = 439.0f;
+        partial.amplitude = 1.0f;
+        partial.confidence = 0.95f;
+        std::vector<PartialRefiner::RefinedPartial> partials{partial};
+        PartialRefiner::refineFrequenciesFromWaveform(
+            partials, signal.data(), signal.size(), sampleRate, 0.0f, 0.01f);
+        assert(std::abs(partials.front().frequency - trueFrequency) < 0.15f);
+    }
+
+    // Key-specific body modes must be retained alongside non-duplicate
+    // global modes, with no temporary vector allocation in the Note On path.
+    {
+        ModalBank bank;
+        bank.prepare(48000.0f);
+        const std::vector<ModalResonatorParams> globalModes{
+            {440.0f, 0.15f, 12.0f, 1.5f},
+            {880.0f, 0.10f, 18.0f, 2.0f}
+        };
+        const std::vector<ModalResonatorParams> keyModes{
+            {440.6f, 0.20f, 16.0f, 1.0f},
+            {660.0f, 0.12f, 14.0f, 2.5f}
+        };
+        bank.setModes(globalModes, keyModes);
+        assert(bank.numModes() == 3);
+        bank.reset();
+    }
 
     // Preset browser always protects the built-in default while allowing
     // any saved measured preset (including factory-derived tones) to be removed.
@@ -242,6 +380,294 @@ int main() {
     assert(filenameParseCallbacks == 1);
     assert(lastFilenameParseCompleted == 1);
     assert(lastFilenameParseTotal == 1);
+
+    // Build compact NCW fixtures in memory. The decoder must consume the NCW
+    // block stream directly; no decoded WAV or persistent PCM artifact exists.
+    const auto ncwFixtureDir = wavTestDir / "ncw-fixtures";
+    std::filesystem::create_directories(ncwFixtureDir);
+    auto writeNcwFixture = [&](const std::filesystem::path& path,
+                               uint16_t channels, uint16_t bitsPerSample,
+                               bool floatSamples, bool midSide,
+                               bool deltaEncoded, int16_t blockBitsOverride,
+                               const std::vector<std::vector<int32_t>>& source) {
+        assert(channels >= 1 && channels <= 2);
+        assert(source.size() == channels);
+        assert(bitsPerSample == 16 || bitsPerSample == 24 ||
+               bitsPerSample == 32);
+        const size_t frameCount = source.front().size();
+        assert(frameCount > 0 && frameCount <= 512);
+        for (const auto& channel : source)
+            assert(channel.size() == frameCount);
+        assert(!deltaEncoded || (bitsPerSample == 16 && !floatSamples));
+
+        const unsigned int encodedWidth = blockBitsOverride != 0
+            ? static_cast<unsigned int>(std::abs(
+                static_cast<int>(blockBitsOverride)))
+            : deltaEncoded ? 16u : static_cast<unsigned int>(bitsPerSample);
+        const size_t payloadBytes = 64u * encodedWidth;
+        const uint32_t dataSize = static_cast<uint32_t>(
+            channels * (16u + payloadBytes));
+        std::vector<uint8_t> bytes(128, 0);
+        const uint8_t fileMagic[8] = {
+            0x01, 0xA8, 0x9E, 0xD6, 0x31, 0x01, 0x00, 0x00
+        };
+        std::memcpy(bytes.data(), fileMagic, sizeof(fileMagic));
+        auto putU16 = [&](size_t offset, uint16_t value) {
+            bytes[offset] = static_cast<uint8_t>(value & 0xffu);
+            bytes[offset + 1] = static_cast<uint8_t>(value >> 8);
+        };
+        auto putU32 = [&](size_t offset, uint32_t value) {
+            for (unsigned int byte = 0; byte < 4; ++byte)
+                bytes[offset + byte] =
+                    static_cast<uint8_t>((value >> (byte * 8)) & 0xffu);
+        };
+        auto appendU16 = [&](uint16_t value) {
+            bytes.push_back(static_cast<uint8_t>(value & 0xffu));
+            bytes.push_back(static_cast<uint8_t>(value >> 8));
+        };
+        auto appendU32 = [&](uint32_t value) {
+            for (unsigned int byte = 0; byte < 4; ++byte)
+                bytes.push_back(static_cast<uint8_t>(
+                    (value >> (byte * 8)) & 0xffu));
+        };
+        putU16(8, channels);
+        putU16(10, bitsPerSample);
+        putU32(12, 44100);
+        putU32(16, static_cast<uint32_t>(frameCount));
+        putU32(20, 120);
+        putU32(24, 128);
+        putU32(28, dataSize);
+        putU32(120, 0);
+        putU32(124, dataSize);
+
+        for (uint16_t channelIndex = 0; channelIndex < channels;
+             ++channelIndex) {
+            std::array<int32_t, 512> padded{};
+            for (size_t frame = 0; frame < 512; ++frame) {
+                padded[frame] = source[channelIndex][
+                    std::min(frame, frameCount - 1)];
+            }
+
+            const uint8_t blockMagic[4] = {0x16, 0x0C, 0x9A, 0x3E};
+            bytes.insert(bytes.end(), std::begin(blockMagic),
+                         std::end(blockMagic));
+            const int32_t base = deltaEncoded ? padded[0] : 0;
+            appendU32(static_cast<uint32_t>(base));
+            const int16_t blockBits = blockBitsOverride != 0
+                ? blockBitsOverride
+                : static_cast<int16_t>(deltaEncoded
+                    ? encodedWidth : -static_cast<int>(encodedWidth));
+            appendU16(static_cast<uint16_t>(blockBits));
+            const uint16_t flags = static_cast<uint16_t>(
+                (floatSamples ? 0x0002u : 0u) |
+                (midSide ? 0x0001u : 0u));
+            appendU16(flags);
+            appendU32(0);
+
+            std::vector<uint8_t> packedPayload(payloadBytes, 0);
+            size_t bitCursor = 0;
+            for (size_t frame = 0; frame < 512; ++frame) {
+                int32_t encoded = padded[frame];
+                if (deltaEncoded) {
+                    encoded = frame + 1 < 512
+                        ? padded[frame + 1] - padded[frame] : 0;
+                }
+                const uint32_t raw = static_cast<uint32_t>(encoded);
+                for (unsigned int bit = 0; bit < encodedWidth; ++bit) {
+                    if ((raw & (uint32_t{1} << bit)) != 0) {
+                        packedPayload[bitCursor / 8] |=
+                            static_cast<uint8_t>(uint8_t{1} <<
+                                                 (bitCursor % 8));
+                    }
+                    ++bitCursor;
+                }
+            }
+            bytes.insert(bytes.end(), packedPayload.begin(),
+                         packedPayload.end());
+        }
+
+        std::ofstream out(path, std::ios::binary);
+        assert(out.good());
+        out.write(reinterpret_cast<const char*>(bytes.data()),
+                  static_cast<std::streamsize>(bytes.size()));
+        assert(out.good());
+    };
+
+    const auto directNcwPath = ncwFixtureDir / "C4_v80_RR1.ncw";
+    writeNcwFixture(directNcwPath, 2, 16, false, false, false, 0,
+        {{16384, -16384, 8192, -8192},
+         {-16384, 16384, -8192, 8192}});
+    const WavData directNcw = WavLoader::load(directNcwPath.string());
+    assert(directNcw.valid);
+    assert(directNcw.sampleRate == 44100);
+    assert(directNcw.numChannels == 2);
+    assert(directNcw.bitsPerSample == 16);
+    assert(directNcw.numFrames == 4);
+    assert(std::abs(directNcw.leftSamples[0] - 0.5f) < 1e-6f);
+    assert(std::abs(directNcw.rightSamples[0] + 0.5f) < 1e-6f);
+    assert(std::abs(directNcw.samples[0]) < 1e-7f);
+
+    const auto midSideNcwPath = ncwFixtureDir / "C5_v80_RR1.ncw";
+    writeNcwFixture(midSideNcwPath, 2, 16, false, true, false, 0,
+        {{0, 16384, -16384, 8192},
+         {0, 8192, 4096, -4096}});
+    const WavData midSideNcw = WavLoader::load(midSideNcwPath.string());
+    assert(midSideNcw.valid);
+    assert(std::abs(midSideNcw.leftSamples[1] - 0.75f) < 1e-6f);
+    assert(std::abs(midSideNcw.rightSamples[1] - 0.25f) < 1e-6f);
+    assert(std::abs(midSideNcw.leftSamples[2] + 0.375f) < 1e-6f);
+    assert(std::abs(midSideNcw.rightSamples[2] + 0.625f) < 1e-6f);
+
+    const auto floatNcwPath = ncwFixtureDir / "A4_v64.ncw";
+    writeNcwFixture(floatNcwPath, 1, 32, true, false, false, 0,
+        {{std::bit_cast<int32_t>(0.5f),
+          std::bit_cast<int32_t>(-0.25f),
+          std::bit_cast<int32_t>(1.25f),
+          std::bit_cast<int32_t>(0.0f)}});
+    const WavData floatNcw = WavLoader::load(floatNcwPath.string());
+    assert(floatNcw.valid);
+    assert(floatNcw.bitsPerSample == 32);
+    assert(floatNcw.numChannels == 1);
+    assert(std::abs(floatNcw.samples[0] - 0.5f) < 1e-6f);
+    assert(std::abs(floatNcw.samples[1] + 0.25f) < 1e-6f);
+    assert(std::abs(floatNcw.samples[2] - 1.25f) < 1e-6f);
+
+    const auto deltaNcwPath = ncwFixtureDir / "C6_v96.ncw";
+    writeNcwFixture(deltaNcwPath, 1, 16, false, false, true, 0,
+        {{1000, 1200, 1600, 1000}});
+    const WavData deltaNcw = WavLoader::load(deltaNcwPath.string());
+    assert(deltaNcw.valid);
+    assert(std::abs(deltaNcw.samples[0] - 1000.0f / 32768.0f) < 1e-6f);
+    assert(std::abs(deltaNcw.samples[1] - 1200.0f / 32768.0f) < 1e-6f);
+    assert(std::abs(deltaNcw.samples[2] - 1600.0f / 32768.0f) < 1e-6f);
+
+    const auto oneBitNcwPath = ncwFixtureDir / "C7_v32.ncw";
+    writeNcwFixture(oneBitNcwPath, 1, 16, false, false, false, -1,
+        {{0, -1, 0, -1}});
+    const WavData oneBitNcw = WavLoader::load(oneBitNcwPath.string());
+    assert(oneBitNcw.valid);
+    assert(std::abs(oneBitNcw.samples[0]) < 1e-7f);
+    assert(std::abs(oneBitNcw.samples[1] + 1.0f / 32768.0f) < 1e-7f);
+
+    const auto discoveredNcw = WavLoader::findAudioFiles(ncwFixtureDir.string());
+    assert(discoveredNcw.size() == 5);
+    const auto parsedNcwTake =
+        KontaktMapper::parseSamplePath(directNcwPath.string());
+    assert(parsedNcwTake.valid);
+    assert(parsedNcwTake.midiNote == 60);
+    assert(parsedNcwTake.hasVelocityHint);
+    const auto mappedNcwTakes = KontaktMapper::scanLibrary(ncwFixtureDir.string());
+    assert(mappedNcwTakes.size() == 5);
+
+    const auto corruptNcwPath = ncwFixtureDir / "corrupt.ncw";
+    {
+        std::ofstream out(corruptNcwPath, std::ios::binary);
+        out.write("not-an-ncw-file", 15);
+        assert(out.good());
+    }
+    const WavData corruptNcw = WavLoader::load(corruptNcwPath.string());
+    assert(!corruptNcw.valid);
+    assert(corruptNcw.error.find("Truncated NCW") != std::string::npos);
+
+    // Kontakt asset inventory identifies instrument presets and monoliths
+    // without attempting to unpack or decrypt their private contents.
+    auto writeEmptyAsset = [&](const char* name) {
+        std::ofstream out(ncwFixtureDir / name, std::ios::binary);
+        assert(out.good());
+        out.write("ASFI", 4);
+        assert(out.good());
+    };
+    writeEmptyAsset("The Maverick.nki");
+    auto writeU16At = [](std::vector<uint8_t>& bytes, size_t offset, uint16_t value) {
+        bytes.at(offset) = static_cast<uint8_t>(value & 0xFFu);
+        bytes.at(offset + 1) = static_cast<uint8_t>((value >> 8) & 0xFFu);
+    };
+    auto writeU32At = [](std::vector<uint8_t>& bytes, size_t offset, uint32_t value) {
+        for (size_t byte = 0; byte < 4; ++byte)
+            bytes.at(offset + byte) = static_cast<uint8_t>((value >> (byte * 8)) & 0xFFu);
+    };
+    auto writeU64At = [](std::vector<uint8_t>& bytes, size_t offset, uint64_t value) {
+        for (size_t byte = 0; byte < 8; ++byte)
+            bytes.at(offset + byte) = static_cast<uint8_t>((value >> (byte * 8)) & 0xFFu);
+    };
+    {
+        std::vector<uint8_t> nkiHeader(222, 0);
+        writeU32At(nkiHeader, 0, 0x7FA89012u);
+        writeU32At(nkiHeader, 4, 0);
+        writeU16At(nkiHeader, 8, 272);
+        writeU32At(nkiHeader, 10, 0xEA37631Au);
+        writeU16At(nkiHeader, 14, 1);
+        writeU16At(nkiHeader, 32, 88);
+        writeU16At(nkiHeader, 34, 3);
+        writeU16At(nkiHeader, 36, 1);
+        writeU32At(nkiHeader, 38, 123456u);
+        writeU32At(nkiHeader, 42, 1u);
+        std::ofstream out(ncwFixtureDir / "The Maverick.nki", std::ios::binary | std::ios::trunc);
+        assert(out.good());
+        out.write(reinterpret_cast<const char*>(nkiHeader.data()),
+                  static_cast<std::streamsize>(nkiHeader.size()));
+        assert(out.good());
+    }
+    writeEmptyAsset("The Maverick.nkm");
+    writeEmptyAsset("The Maverick.nkb");
+    writeEmptyAsset("The Maverick.nkp");
+    writeEmptyAsset("MAVERICK_001.nkx");
+    writeEmptyAsset("The Maverick.nkc");
+    writeEmptyAsset("The Maverick.nkr");
+    writeEmptyAsset("The Maverick.nicnt");
+    const KontaktAssetInventory kontaktAssets =
+        KontaktMapper::inspectKontaktAssets(ncwFixtureDir.string());
+    assert(kontaktAssets.ncwFiles == 6);
+    assert(kontaktAssets.nkiInstruments == 1);
+    assert(kontaktAssets.nkmMultis == 1);
+    assert(kontaktAssets.nkbBanks == 1);
+    assert(kontaktAssets.nkpPresets == 1);
+    assert(kontaktAssets.nkxMonoliths == 1);
+    assert(kontaktAssets.nkcCaches == 1);
+    assert(kontaktAssets.nkrResources == 1);
+    assert(kontaktAssets.nicntManifests == 1);
+    assert(kontaktAssets.nkxBytes == 4);
+    assert(kontaktAssets.nkiExamples.size() == 1);
+    assert(kontaktAssets.nkiHeaderInfo.size() == 1);
+    const auto& nkiHeaderInfo = kontaktAssets.nkiHeaderInfo.front();
+    assert(nkiHeaderInfo.validHeader);
+    assert(nkiHeaderInfo.format == KontaktPresetFormat::NKSv42);
+    assert(nkiHeaderInfo.patchType == 1);
+    assert(nkiHeaderInfo.numberOfZones == 88);
+    assert(nkiHeaderInfo.numberOfGroups == 3);
+    assert(nkiHeaderInfo.numberOfInstruments == 1);
+    assert(nkiHeaderInfo.embeddedAudioBytes == 123456u);
+    assert(nkiHeaderInfo.monolithFlagKnown && nkiHeaderInfo.isMonolith);
+    assert(kontaktAssets.nkxExamples.size() == 1);
+    assert(kontaktAssets.nkxExamples.front() == "MAVERICK_001.nkx");
+
+    // NISound is identified from its bounded outer item header only. The
+    // parser deliberately does not traverse an EncryptionItem or payload.
+    const auto nisFixturePath = ncwFixtureDir / "NISound-header.nki";
+    {
+        std::vector<uint8_t> nisHeader(72, 0);
+        writeU64At(nisHeader, 0, 72);
+        writeU32At(nisHeader, 8, 1);
+        std::memcpy(nisHeader.data() + 12, "hsin", 4);
+        // ItemData: 20-byte header + 4-byte RepositoryRoot payload.
+        writeU64At(nisHeader, 40, 24);
+        std::memcpy(nisHeader.data() + 48, "DSIN", 4);
+        writeU32At(nisHeader, 52, 0x76u);
+        writeU32At(nisHeader, 56, 1);
+        writeU32At(nisHeader, 60, 1);
+        // Child-list header follows the complete ItemData block.
+        writeU32At(nisHeader, 64, 1);
+        writeU32At(nisHeader, 68, 0);
+        std::ofstream out(nisFixturePath, std::ios::binary);
+        assert(out.good());
+        out.write(reinterpret_cast<const char*>(nisHeader.data()),
+                  static_cast<std::streamsize>(nisHeader.size()));
+        assert(out.good());
+    }
+    const auto nisHeaderInfo =
+        KontaktMapper::inspectKontaktNkiHeader(nisFixturePath);
+    assert(nisHeaderInfo.validHeader);
+    assert(nisHeaderInfo.format == KontaktPresetFormat::NISound);
 
     // AIFF uses big-endian chunk metadata, signed PCM samples, and an 80-bit
     // extended sample-rate field. Decode a known 44.1 kHz mono fixture.
@@ -573,7 +999,7 @@ int main() {
     // The discovered fixtures include WAV, RF64, RIFX, AIFF, AIFC, FLAC,
     // WAVE_FORMAT_EXTENSIBLE, and a deliberately truncated WAV.
     const auto discoveredAudio = WavLoader::findAudioFiles(wavTestDir.string());
-    assert(discoveredAudio.size() == 10);
+    assert(discoveredAudio.size() == 16);
 
     // SFZ path normalization works on both Windows and POSIX and malformed
     // integer opcodes are ignored rather than throwing out of measurement.
@@ -586,6 +1012,7 @@ int main() {
                "<region>\n"
                "sample=\"C4 close.wav\"\n"
                "key=60\n"
+               "tune=81\n"
                "lovel=20\n"
                "hivel=120\n"
                "<region>\n"
@@ -595,6 +1022,7 @@ int main() {
     const auto parsedRegions = SfzParser::parse(sfzPath.string(), sfzDir.string());
     assert(parsedRegions.size() == 1);
     assert(parsedRegions[0].midiNote == 60);
+    assert(std::abs(parsedRegions[0].pitchTuneCents - 81.0f) < 1.0e-6f);
     assert(parsedRegions[0].hasExplicitVelocityMapping);
     assert(!parsedRegions[0].hasVelocityHint);
     assert(std::abs(parsedRegions[0].velocityMin - 20.0f / 127.0f) < 1e-6f);
@@ -612,8 +1040,8 @@ int main() {
         assert(out.good());
         out << "<control> default_path=\"alternate samples\"\n"
                "<global> lovel=12 hivel=96\n"
-               "<group> group=17 seq_length=3\n"
-               "<region> sample=\"Grand Piano/Sample C4.wav\" key=60 seq_position=2 "
+               "<group> group=17 seq_length=3 transpose=1\n"
+               "<region> sample=\"Grand Piano/Sample C4.wav\" key=60 seq_position=2 tune=81 "
                "mic_type=\"Neumann KM184\" mic_position=\"Close ORTF\" "
                "mic_orientation=cardioid "
                "mic_distance_mm=250 micdelay=0.35ms "
@@ -649,6 +1077,7 @@ int main() {
     assert(!layeredRegions[0].hasVelocityHint);
     assert(layeredRegions[0].midiVelocityMin == 12);
     assert(layeredRegions[0].midiVelocityMax == 96);
+    assert(std::abs(layeredRegions[0].pitchTuneCents - 181.0f) < 1.0e-6f);
     assert(layeredRegions[0].micType == "Neumann KM184");
     assert(layeredRegions[0].micPositionName == "Close ORTF");
     assert(layeredRegions[0].mic == KontaktMicPosition::Close);
@@ -665,8 +1094,14 @@ int main() {
     assert(layeredRegions[1].midiNote == 62);
     assert(layeredRegions[1].groupId == 17);
     assert(layeredRegions[1].roundRobin == 3);
+    // Region-level tune=81 on region 0 must not leak into the next region;
+    // only the enclosing group's transpose=1 semitone is inherited.
+    assert(std::abs(layeredRegions[1].pitchTuneCents - 100.0f) < 1.0e-6f);
     assert(layeredRegions[2].midiNote == 65);
     assert(layeredRegions[2].groupId == 18);
+    // Starting a new group clears the prior group's transpose as well.
+    assert(std::abs(layeredRegions[2].pitchTuneCents) < 1.0e-6f);
+    assert(std::abs(layeredRegions[6].pitchTuneCents) < 1.0e-6f);
     assert(layeredRegions[2].articulation == KontaktArticulation::KeyRelease);
     assert(std::abs(layeredRegions[2].velocityMin - 30.0f / 127.0f) < 1e-6f);
     assert(std::abs(layeredRegions[2].velocityMax - 80.0f / 127.0f) < 1e-6f);
@@ -1077,6 +1512,44 @@ int main() {
         });
     assert(resonancePeak != resonanceAnalysis.bodyModes.end());
     assert(std::abs(resonancePeak->frequency - 1500.0f) < 120.0f);
+    assert(resonancePeak->decay >= 0.35f);
+    assert(resonancePeak->decay <= 45.0f);
+    for (const auto& partial : resonanceAnalysis.partials) {
+        const float frequency =
+            resonanceAnalysis.fundamentalHz * partial.frequencyRatio;
+        // The independent 1500 Hz body resonance is not injected as a third
+        // harmonic into the sustained string bank.
+        assert(std::abs(frequency - 1500.0f) > 80.0f);
+    }
+
+    // ModalBank refuses non-decaying, high-Q, and ultrasonic candidates.
+    {
+        ModalBank safeModes;
+        safeModes.prepare(48000.0f);
+        const std::vector<ModalResonatorParams> invalidModes{
+            {1500.0f, 0.9f, 180.0f, 0.0f},
+            {7200.0f, 0.8f, 18.0f, 1.0f},
+            {2200.0f, 0.7f, 14.0f,
+             std::numeric_limits<float>::quiet_NaN()}
+        };
+        safeModes.setModes(invalidModes);
+        assert(safeModes.numModes() == 0);
+        const std::vector<ModalResonatorParams> validModes{
+            {1500.0f, 0.20f, 12.0f, 2.0f},
+            {1500.8f, 0.20f, 12.0f, 2.0f},
+            {2200.0f, 0.20f, 18.0f, 3.0f}
+        };
+        safeModes.setModes(validModes);
+        assert(safeModes.numModes() == 2);
+        safeModes.excite(0.08f);
+        float maximumModeSample = 0.0f;
+        for (int i = 0; i < 48000; ++i) {
+            const float sample = safeModes.process();
+            assert(std::isfinite(sample));
+            maximumModeSample = std::max(maximumModeSample, std::abs(sample));
+        }
+        assert(maximumModeSample < 0.015f);
+    }
 
     // Leading sample silence and the measured attack must not be folded into
     // the decay fit. The broadband decay envelope starts at the 90% attack
@@ -2773,6 +3246,61 @@ int main() {
     }
     assert(highRightEnergy > highLeftEnergy * 4.0f);
 
+    // A full algorithmic preset render must not emit near-Nyquist spikes,
+    // unstable resonator values, or high-frequency ringing from invalid modes.
+    {
+        KeyProfile presetKey;
+        presetKey.fundamentalHz = 261.6256f;
+        presetKey.hasMeasuredAttackTiming = true;
+        presetKey.hasMeasuredVelocityTake = true;
+        presetKey.attackTime = 0.012f;
+        presetKey.releaseTime = 0.35f;
+        presetKey.decay.numStages = 2;
+        presetKey.decay.stages[0] = {0.012f, 0.8f};
+        presetKey.decay.stages[1] = {0.20f, 1.6f};
+        presetKey.partials = {
+            {1.0f, 0.40f, 0.1f, 1.2f, 0.0f, 1.0f},
+            {2.0002f, 0.23f, 0.3f, 1.8f, 0.0f, 0.9f},
+            {3.0010f, 0.12f, 0.6f, 2.4f, 0.0f, 0.8f},
+            {4.0005f, 0.07f, 0.9f, 3.0f, 0.0f, 0.8f},
+            {28.0f, 0.95f, 0.0f, 0.0f, 0.0f, 0.01f}, // invalid ultrasonic spur
+            {std::numeric_limits<float>::quiet_NaN(),
+             0.8f, 0.0f, 0.1f, 0.0f, 0.0f}
+        };
+        presetKey.bodyModes = {
+            {1600.0f, 0.20f, 18.0f, 2.0f},
+            {4100.0f, 0.95f, 110.0f, 0.0f},
+            {9000.0f, 0.85f, 40.0f, 0.1f}
+        };
+        Voice safePresetVoice;
+        safePresetVoice.prepare(48000.0f);
+        NoteOnEvent presetNote;
+        presetNote.midiNote = 60;
+        presetNote.velocity = 0.85f;
+        safePresetVoice.noteOn(presetNote, presetKey, {});
+        std::array<float, 8192> presetLeft{}, presetRight{};
+        safePresetVoice.processBlock(
+            presetLeft.data(), presetRight.data(), presetLeft.size());
+        float peak = 0.0f;
+        double totalEnergy = 0.0;
+        for (size_t i = 0; i < presetLeft.size(); ++i) {
+            assert(std::isfinite(presetLeft[i]));
+            assert(std::isfinite(presetRight[i]));
+            peak = std::max(peak,
+                std::max(std::abs(presetLeft[i]), std::abs(presetRight[i])));
+            totalEnergy += static_cast<double>(presetLeft[i]) * presetLeft[i] +
+                           static_cast<double>(presetRight[i]) * presetRight[i];
+        }
+        assert(peak < 0.95f);
+        assert(totalEnergy > 1.0e-5);
+        // Bound average stereo power rather than raw accumulated energy:
+        // the latter changes with render length and rejected this valid,
+        // non-clipping four-partial preset solely because it rendered 8192 frames.
+        const double meanStereoEnergy =
+            totalEnergy / static_cast<double>(presetLeft.size());
+        assert(meanStereoEnergy < 0.08);
+    }
+
     // Full 384-slot allocation/voice-start/render stress path. Repeated notes
     // exercise fixed per-voice storage without requiring external sample data.
     manager.setMaxVoices(kMaxPolyphony);
@@ -2808,14 +3336,19 @@ int main() {
 
     // Host-independent VST engine adapter: variable and oversized host blocks,
     // mono downmix, parameter updates, note dispatch and serialized state.
+    reportTestStage("starting: cold VST engine construction");
     auto coldPluginEngineStorage = std::make_unique<PluginProcessor>();
+    reportTestStage("completed: cold VST engine construction");
     auto& coldPluginEngine = *coldPluginEngineStorage;
     coldPluginEngine.setParameter(PluginProcessor::kMasterVolume, 0.55f);
+    reportTestStage("completed: cold VST parameter update");
     coldPluginEngine.reset(); // Safe before setupProcessing.
+    reportTestStage("completed: cold VST reset");
     std::array<float, 33> coldOutput;
     coldOutput.fill(1.0f);
     float* coldOutputs[] = {coldOutput.data()};
     coldPluginEngine.process(coldOutputs, 1, static_cast<int>(coldOutput.size()));
+    reportTestStage("completed: cold VST unprepared process");
     for (float sample : coldOutput) assert(sample == 0.0f);
     assert(!coldPluginEngine.isPrepared());
 

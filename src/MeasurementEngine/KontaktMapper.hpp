@@ -15,6 +15,11 @@
 #include <filesystem>
 #include <unordered_map>
 #include <functional>
+#include <cstdint>
+#include <limits>
+#include <fstream>
+#include <cstring>
+#include <array>
 
 namespace sfs {
 
@@ -46,11 +51,56 @@ enum class KontaktMicPosition {
     Unknown
 };
 
+enum class KontaktPresetFormat : uint8_t {
+    Unknown,
+    NKSv1,
+    NKSv2,
+    NKSv42,
+    NISound
+};
+
+struct KontaktPresetHeaderInfo {
+    std::string fileName;
+    KontaktPresetFormat format = KontaktPresetFormat::Unknown;
+    bool validHeader = false;
+    bool monolithFlagKnown = false;
+    bool isMonolith = false;
+    uint16_t headerVersion = 0;
+    uint16_t patchType = 0xFFFF;
+    uint16_t numberOfZones = 0;
+    uint16_t numberOfGroups = 0;
+    uint16_t numberOfInstruments = 0;
+    uint32_t embeddedAudioBytes = 0;
+    uint32_t compressedPresetBytes = 0;
+    std::string error;
+};
+
+struct KontaktAssetInventory {
+    size_t ncwFiles = 0;
+    size_t nkiInstruments = 0;
+    size_t nkmMultis = 0;
+    size_t nkbBanks = 0;
+    size_t nkpPresets = 0;
+    size_t nkxMonoliths = 0;
+    size_t nkcCaches = 0;
+    size_t nkrResources = 0;
+    size_t nicntManifests = 0;
+    std::uintmax_t ncwBytes = 0;
+    std::uintmax_t nkxBytes = 0;
+    std::vector<std::string> ncwExamples;
+    std::vector<std::string> nkiExamples;
+    std::vector<std::string> nkxExamples;
+    std::vector<KontaktPresetHeaderInfo> nkiHeaderInfo;
+};
+
 struct KontaktSampleRef {
     std::string path;
     int midiNote = -1;
     float velocityMin = 0.0f;
     float velocityMax = 1.0f;
+    // SFZ region tuning offset; applies to this sample after its physical
+    // frequency/inharmonicity has been measured.
+    float pitchTuneCents = 0.0f;
     int roundRobin = 0;
     int groupId = 0;
     int midiVelocityMin = 1;
@@ -77,6 +127,268 @@ struct KontaktSampleRef {
 
 class KontaktMapper {
 public:
+    // Read only the small, public outer header of a Kontakt preset.
+    // No preset payload is decompressed, no NKX data is opened, and no
+    // license/encryption field is modified or used to gain access.
+    static KontaktPresetHeaderInfo inspectKontaktNkiHeader(
+        const std::filesystem::path& path) {
+        KontaktPresetHeaderInfo info;
+        const auto name8 = path.filename().u8string();
+        info.fileName.assign(
+            reinterpret_cast<const char*>(name8.data()), name8.size());
+
+        std::error_code sizeError;
+        const std::uintmax_t fileSize = std::filesystem::file_size(path, sizeError);
+        if (sizeError || fileSize < 40) {
+            info.error = sizeError ? "Cannot read preset file size"
+                                   : "Preset header is truncated";
+            return info;
+        }
+
+        std::array<uint8_t, 222> bytes{};
+        std::ifstream input(path, std::ios::binary);
+        if (!input) {
+            info.error = "Cannot open preset file";
+            return info;
+        }
+        const size_t bytesToRead = static_cast<size_t>(
+            std::min<std::uintmax_t>(fileSize, bytes.size()));
+        input.read(reinterpret_cast<char*>(bytes.data()),
+                   static_cast<std::streamsize>(bytesToRead));
+        const auto bytesRead = input.gcount();
+        if (bytesRead < 40) {
+            info.error = "Preset header is truncated";
+            return info;
+        }
+
+        const auto readU16 = [](const uint8_t* p) -> uint16_t {
+            return static_cast<uint16_t>(p[0]) |
+                   static_cast<uint16_t>(p[1] << 8);
+        };
+        const auto readU32 = [](const uint8_t* p) -> uint32_t {
+            return static_cast<uint32_t>(p[0]) |
+                   (static_cast<uint32_t>(p[1]) << 8) |
+                   (static_cast<uint32_t>(p[2]) << 16) |
+                   (static_cast<uint32_t>(p[3]) << 24);
+        };
+        const auto readU64 = [](const uint8_t* p) -> uint64_t {
+            return static_cast<uint64_t>(p[0]) |
+                   (static_cast<uint64_t>(p[1]) << 8) |
+                   (static_cast<uint64_t>(p[2]) << 16) |
+                   (static_cast<uint64_t>(p[3]) << 24) |
+                   (static_cast<uint64_t>(p[4]) << 32) |
+                   (static_cast<uint64_t>(p[5]) << 40) |
+                   (static_cast<uint64_t>(p[6]) << 48) |
+                   (static_cast<uint64_t>(p[7]) << 56);
+        };
+
+        // NISound starts with an "hsin" item header, followed by a bounded
+        // item-data header. Confirm only the outer structure and stop there.
+        if (bytesRead >= 64 && readU32(bytes.data() + 8) == 1 &&
+            std::memcmp(bytes.data() + 12, "hsin", 4) == 0) {
+            const uint64_t rootLength = readU64(bytes.data());
+            const uint64_t itemDataLength = readU64(bytes.data() + 40);
+            const uint32_t itemDataVersion = readU32(bytes.data() + 56);
+            const uint32_t itemId = readU32(bytes.data() + 52);
+            const uint32_t itemPayloadVersion = readU32(bytes.data() + 60);
+            const bool rootBoundsValid =
+                rootLength <= fileSize && rootLength >= 72 &&
+                itemDataLength >= 24 && itemDataLength <= rootLength - 48 &&
+                40u + itemDataLength <= rootLength - 8;
+            const bool rootItemValid =
+                std::memcmp(bytes.data() + 48, "DSIN", 4) == 0 &&
+                itemId == 0x76u && itemDataVersion == 1 &&
+                itemPayloadVersion == 1;
+            if (rootBoundsValid && rootItemValid) {
+                // The child-list header follows the complete ItemData block.
+                // Validate it when it fits inside this fixed-size prefix, but
+                // do not read child objects or traverse nested preset payloads.
+                const uint64_t childListOffset = 40u + itemDataLength;
+                if (childListOffset <= bytesRead &&
+                    bytesRead - static_cast<std::streamsize>(childListOffset) >= 8) {
+                    const size_t offset = static_cast<size_t>(childListOffset);
+                    if (readU32(bytes.data() + offset) != 1 ||
+                        readU32(bytes.data() + offset + 4) > 100000u) {
+                        info.error = "NISound child-list header is malformed";
+                        return info;
+                    }
+                }
+                info.format = KontaktPresetFormat::NISound;
+                info.validHeader = true;
+                return info;
+            }
+            info.error = "NISound item header is malformed or truncated";
+            return info;
+        }
+
+        const uint32_t magic = readU32(bytes.data());
+        const bool knownNksMagic =
+            magic == 0xB36EE55Eu || magic == 0x7FA89012u ||
+            magic == 0x10874353u || magic == 0xA4D6E55Au ||
+            magic == 0xAB85EF01u || magic == 0x74B5A69Bu;
+        if (!knownNksMagic) {
+            info.error = "Unrecognized Kontakt NKI/NKS header";
+            return info;
+        }
+
+        if (bytesRead < 10) {
+            info.error = "NKS header is truncated";
+            return info;
+        }
+
+        info.compressedPresetBytes = readU32(bytes.data() + 4);
+        info.headerVersion = readU16(bytes.data() + 8);
+        if (info.headerVersion <= 255) {
+            if (fileSize < 36) {
+                info.error = "Kontakt NKS v1 header is truncated";
+                return info;
+            }
+            info.format = KontaktPresetFormat::NKSv1;
+            info.validHeader = true;
+            return info;
+        }
+
+        const bool version42 = info.headerVersion >= 272;
+        const size_t expectedHeaderSize = version42 ? 222u : 170u;
+        if (fileSize < expectedHeaderSize ||
+            bytesRead < static_cast<std::streamsize>(expectedHeaderSize)) {
+            info.error = "Kontakt NKS preset header is truncated";
+            return info;
+        }
+
+        const uint32_t innerMagic = readU32(bytes.data() + 10);
+        const uint32_t expectedInnerMagic =
+            version42 ? 0xEA37631Au : 0x3E012A72u;
+        if (innerMagic != expectedInnerMagic) {
+            info.error = "Kontakt NKS header signature does not match its version";
+            return info;
+        }
+        if (info.compressedPresetBytes != 0 &&
+            info.compressedPresetBytes > fileSize - expectedHeaderSize) {
+            info.error = "Declared preset payload length exceeds file bounds";
+            return info;
+        }
+
+        const uint32_t monolithValue = readU32(bytes.data() + 42);
+        if (monolithValue > 1) {
+            info.error = "Kontakt NKS monolith flag has an unsupported value";
+            return info;
+        }
+
+        info.format = version42 ? KontaktPresetFormat::NKSv42
+                                : KontaktPresetFormat::NKSv2;
+        info.patchType = readU16(bytes.data() + 14);
+        info.numberOfZones = readU16(bytes.data() + 32);
+        info.numberOfGroups = readU16(bytes.data() + 34);
+        info.numberOfInstruments = readU16(bytes.data() + 36);
+        info.embeddedAudioBytes = readU32(bytes.data() + 38);
+        info.isMonolith = monolithValue == 1;
+        info.monolithFlagKnown = true;
+        info.validHeader = true;
+        return info;
+    }
+
+    static const char* kontaktPresetFormatName(
+        KontaktPresetFormat format) noexcept {
+        switch (format) {
+            case KontaktPresetFormat::NKSv1: return "NKS v1";
+            case KontaktPresetFormat::NKSv2: return "NKS v2";
+            case KontaktPresetFormat::NKSv42: return "NKS v4.2+";
+            case KontaktPresetFormat::NISound: return "NISound";
+            default: return "unknown";
+        }
+    }
+
+    static const char* kontaktPatchTypeName(uint16_t patchType) noexcept {
+        switch (patchType) {
+            case 0: return "NKM";
+            case 1: return "NKI";
+            case 2: return "NKB";
+            case 3: return "NKP";
+            case 4: return "NKG";
+            case 5: return "NKZ";
+            default: return "unknown";
+        }
+    }
+
+    // Summarize Kontakt-specific containers when ordinary sample discovery
+    // returns no playable regions. NKI/NKX are metadata/container files, not
+    // standalone audio streams; NCW is the actual compressed audio format.
+    static KontaktAssetInventory inspectKontaktAssets(
+        const std::string& rootDir) {
+        KontaktAssetInventory inventory;
+        std::error_code error;
+        const std::u8string rootUtf8(
+            reinterpret_cast<const char8_t*>(rootDir.data()), rootDir.size());
+        const auto root = std::filesystem::path(rootUtf8);
+        std::filesystem::recursive_directory_iterator it(
+            root, std::filesystem::directory_options::skip_permission_denied,
+            error);
+        const std::filesystem::recursive_directory_iterator end;
+        const auto rememberExample = [](std::vector<std::string>& examples,
+                                        const std::filesystem::path& path) {
+            constexpr size_t kMaxExamples = 8;
+            if (examples.size() >= kMaxExamples)
+                return;
+            const auto name8 = path.filename().u8string();
+            examples.emplace_back(
+                reinterpret_cast<const char*>(name8.data()), name8.size());
+        };
+        const auto addFileBytes = [](std::uintmax_t& total,
+                                     const std::filesystem::path& path) {
+            std::error_code sizeError;
+            const std::uintmax_t bytes =
+                std::filesystem::file_size(path, sizeError);
+            if (!sizeError && bytes <=
+                    std::numeric_limits<std::uintmax_t>::max() - total)
+                total += bytes;
+        };
+        while (!error && it != end) {
+            std::error_code entryError;
+            if (it->is_regular_file(entryError) && !entryError) {
+                auto extension8 = it->path().extension().u8string();
+                std::string extension(
+                    reinterpret_cast<const char*>(extension8.data()),
+                    extension8.size());
+                std::transform(extension.begin(), extension.end(),
+                    extension.begin(), [](unsigned char ch) {
+                        return static_cast<char>(std::tolower(ch));
+                    });
+                if (extension == ".ncw") {
+                    ++inventory.ncwFiles;
+                    addFileBytes(inventory.ncwBytes, it->path());
+                    rememberExample(inventory.ncwExamples, it->path());
+                } else if (extension == ".nki") {
+                    ++inventory.nkiInstruments;
+                    rememberExample(inventory.nkiExamples, it->path());
+                    if (inventory.nkiHeaderInfo.size() < 8)
+                        inventory.nkiHeaderInfo.push_back(
+                            inspectKontaktNkiHeader(it->path()));
+                } else if (extension == ".nkm") {
+                    ++inventory.nkmMultis;
+                } else if (extension == ".nkb") {
+                    ++inventory.nkbBanks;
+                } else if (extension == ".nkp") {
+                    ++inventory.nkpPresets;
+                } else if (extension == ".nkx") {
+                    ++inventory.nkxMonoliths;
+                    addFileBytes(inventory.nkxBytes, it->path());
+                    rememberExample(inventory.nkxExamples, it->path());
+                } else if (extension == ".nkc") {
+                    ++inventory.nkcCaches;
+                } else if (extension == ".nkr") {
+                    ++inventory.nkrResources;
+                } else if (extension == ".nicnt") {
+                    ++inventory.nicntManifests;
+                }
+            }
+            it.increment(error);
+            if (error)
+                error.clear();
+        }
+        return inventory;
+    }
+
     // Parse one sample path without scanning a directory. This is also
     // useful to importers that already have a manifest of audio files.
     static KontaktSampleRef parseSamplePath(const std::string& path) {

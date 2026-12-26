@@ -21,7 +21,12 @@ public:
     PluginProcessor() {
         // The host provides the real sample rate/block size in setupProcessing.
         // Do not allocate voice state or create worker threads in the constructor.
-        profile_ = createDefaultPianoProfile();
+        // Build the large profile in heap storage. Returning it by value
+        // materializes a large InstrumentProfile temporary in this constructor
+        // on some Debug/MSVC configurations.
+        auto profileStorage = createDefaultPianoProfileStorage();
+        if (profileStorage)
+            profile_ = std::move(*profileStorage);
     }
 
     void prepare(double sampleRate, int maxBlockSize) {

@@ -24,7 +24,7 @@ cmake --build --preset windows-msvc-release --config Release
 - The standalone includes a native Win32 window, WinMM MIDI input, and an
   event-driven WASAPI shared-mode output backend. Physical device behavior must
   still be tested on the target Windows system.
-- The measurement engine decodes PCM/float WAV, WAVE_FORMAT_EXTENSIBLE, AIFF/AIF,
+- The measurement engine decodes Kontakt NCW (mono/stereo PCM and 32-bit float), PCM/float WAV, WAVE_FORMAT_EXTENSIBLE, AIFF/AIF,
   common AIFC PCM/float encodings, and FLAC. FLAC decoding uses the pinned
   `dr_flac.h` implementation; see `third_party/README.md` for provenance and licensing.
 - SFZ/Kontakt mappings resolve relative sample paths against the selected library.

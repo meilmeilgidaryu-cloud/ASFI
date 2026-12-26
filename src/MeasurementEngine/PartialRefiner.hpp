@@ -17,6 +17,7 @@ public:
         float amplitude = 0.0f;
         float phase = 0.0f;
         float confidence = 0.0f;
+        float decayRate = 0.0f; // measured per-partial exponential rate (1/s)
         int   harmonicHint = 0;
     };
 
@@ -51,12 +52,26 @@ public:
             rp.harmonicHint = static_cast<int>(std::round(freq / expectedF0));
             if (rp.harmonicHint < 1) rp.harmonicHint = 1;
 
-            // Confidence: closer to integer harmonic → higher
-            float ideal = rp.harmonicHint * expectedF0;
-            float centsOff = 1200.0f * std::log2(std::max(freq, 1.0f) / ideal);
-            rp.confidence = clamp(1.0f - std::abs(centsOff) / 50.0f, 0.1f, 1.0f);
-            rp.confidence *= clamp(amp * 8.0f, 0.2f, 1.0f);
+            // A genuine piano-string partial follows a stiff-string
+            // harmonic series. The allowed deviation grows quadratically
+            // with harmonic number, accommodating inharmonicity while
+            // rejecting independent body/noise peaks near low harmonics.
+            const float ideal = rp.harmonicHint * expectedF0;
+            if (!std::isfinite(ideal) || ideal <= 0.0f)
+                continue;
+            const float centsOff = 1200.0f *
+                std::log2(std::max(freq, 1.0f) / ideal);
+            const float maxDeviationCents =
+                45.0f + 1.5f * static_cast<float>(
+                    rp.harmonicHint * rp.harmonicHint);
+            if (!std::isfinite(centsOff) ||
+                std::abs(centsOff) > maxDeviationCents)
+                continue;
 
+            rp.confidence = clamp(
+                1.0f - std::abs(centsOff) / maxDeviationCents,
+                0.05f, 1.0f);
+            rp.confidence *= clamp(amp * 8.0f, 0.2f, 1.0f);
             refined.push_back(rp);
         }
 
@@ -81,6 +96,96 @@ public:
         }
 
         return refined;
+    }
+
+    // Refine CQT peak locations with a continuous-frequency waveform fit.
+    // A narrow bounded search around each CQT peak provides sub-bin pitch
+    // estimates while reusing one Hann window for the entire partial set.
+    static void refineFrequenciesFromWaveform(
+        std::vector<RefinedPartial>& partials,
+        const float* samples, size_t numSamples,
+        float sampleRate, float onsetDelayMs, float attackTime) {
+        if (partials.empty() || !samples || numSamples < 2048 ||
+            !std::isfinite(sampleRate) || sampleRate < 8000.0f ||
+            !std::isfinite(onsetDelayMs) || !std::isfinite(attackTime))
+            return;
+
+        const double startSeconds =
+            std::max(0.0, static_cast<double>(onsetDelayMs) * 0.001) +
+            std::max(0.0, static_cast<double>(attackTime)) * 0.65 + 0.015;
+        const size_t start = std::min(
+            numSamples - 1,
+            static_cast<size_t>(startSeconds * sampleRate));
+        const size_t remaining = numSamples - start;
+        const size_t windowSize = std::min<size_t>(32768, remaining);
+        if (windowSize < static_cast<size_t>(sampleRate * 0.08f) ||
+            windowSize < 2048)
+            return;
+
+        std::vector<float> window(windowSize);
+        const double denominator = static_cast<double>(windowSize - 1);
+        for (size_t i = 0; i < windowSize; ++i) {
+            const double phase = 2.0 * static_cast<double>(kPi) *
+                static_cast<double>(i) / denominator;
+            window[i] = static_cast<float>(0.5 * (1.0 - std::cos(phase)));
+        }
+
+        constexpr double kGoldenRatioConjugate = 0.6180339887498948482;
+        for (auto& partial : partials) {
+            const double initialFrequency = partial.frequency;
+            if (!std::isfinite(initialFrequency) ||
+                initialFrequency < 20.0 ||
+                initialFrequency >= sampleRate * 0.45f ||
+                partial.confidence < 0.10f)
+                continue;
+
+            // CQT's 36 bins/octave plus log-parabolic interpolation normally
+            // leaves less than 1% error. Keep the fit bounded to avoid jumping
+            // to an adjacent partial or a distant noise resonance.
+            double lower = std::max(20.0, initialFrequency * 0.985);
+            double upper = std::min(
+                static_cast<double>(sampleRate) * 0.45,
+                initialFrequency * 1.015);
+            if (upper - lower < 0.05)
+                continue;
+
+            double x1 = upper -
+                kGoldenRatioConjugate * (upper - lower);
+            double x2 = lower +
+                kGoldenRatioConjugate * (upper - lower);
+            double y1 = projectionEnergy_(
+                samples, start, window, sampleRate, x1);
+            double y2 = projectionEnergy_(
+                samples, start, window, sampleRate, x2);
+
+            for (int iteration = 0; iteration < 10; ++iteration) {
+                if (y1 < y2) {
+                    lower = x1;
+                    x1 = x2;
+                    y1 = y2;
+                    x2 = lower +
+                        kGoldenRatioConjugate * (upper - lower);
+                    y2 = projectionEnergy_(
+                        samples, start, window, sampleRate, x2);
+                } else {
+                    upper = x2;
+                    x2 = x1;
+                    y2 = y1;
+                    x1 = upper -
+                        kGoldenRatioConjugate * (upper - lower);
+                    y1 = projectionEnergy_(
+                        samples, start, window, sampleRate, x1);
+                }
+            }
+
+            const double refinedFrequency = 0.5 * (lower + upper);
+            const double edgeTolerance =
+                (initialFrequency * 0.015) * 0.02;
+            if (refinedFrequency <= initialFrequency * 0.985 + edgeTolerance ||
+                refinedFrequency >= initialFrequency * 1.015 - edgeTolerance)
+                continue;
+            partial.frequency = static_cast<float>(refinedFrequency);
+        }
     }
 
     // Estimate each partial's phase from the original attack waveform.
@@ -125,6 +230,42 @@ public:
     }
 
 private:
+    static double projectionEnergy_(
+        const float* samples, size_t start,
+        const std::vector<float>& window,
+        float sampleRate, double frequency) noexcept {
+        const double omega = 2.0 * static_cast<double>(kPi) *
+            frequency / static_cast<double>(sampleRate);
+        const double stepReal = std::cos(omega);
+        const double stepImag = std::sin(omega);
+        double oscillatorReal = 1.0;
+        double oscillatorImag = 0.0;
+        double projectionReal = 0.0;
+        double projectionImag = 0.0;
+
+        for (size_t i = 0; i < window.size(); ++i) {
+            const double value = static_cast<double>(samples[start + i]) *
+                                 static_cast<double>(window[i]);
+            projectionReal += value * oscillatorReal;
+            projectionImag -= value * oscillatorImag;
+            const double nextReal =
+                oscillatorReal * stepReal - oscillatorImag * stepImag;
+            oscillatorImag =
+                oscillatorReal * stepImag + oscillatorImag * stepReal;
+            oscillatorReal = nextReal;
+            if ((i & 1023u) == 1023u) {
+                const double magnitude = std::hypot(
+                    oscillatorReal, oscillatorImag);
+                if (magnitude > 1.0e-12) {
+                    oscillatorReal /= magnitude;
+                    oscillatorImag /= magnitude;
+                }
+            }
+        }
+        return projectionReal * projectionReal +
+               projectionImag * projectionImag;
+    }
+
     static bool estimatePhaseAtFrequency_(
         const float* samples, size_t numSamples, float sampleRate,
         float frequency, float onsetDelayMs, float& phaseRadians) noexcept {
@@ -195,14 +336,28 @@ public:
         for (const auto& r : refined) {
             Partial p;
             // Prefer model frequency if we have a good harmonic number
-            float modelFreq = inharmonicPartialFreq(expectedF0, inharmonicityB, r.harmonicHint);
-            // Blend measured vs model based on confidence
-            float measuredRatio = r.frequency / expectedF0;
-            float modelRatio = modelFreq / expectedF0;
-            p.frequencyRatio = lerp(measuredRatio, modelRatio, 0.35f * r.confidence);
+            const int harmonicNumber = std::max(
+                1, r.harmonicHint > 0
+                    ? r.harmonicHint
+                    : static_cast<int>(std::lround(r.frequency /
+                                                   std::max(expectedF0, 1.0f))));
+            const float modelFreq = inharmonicPartialFreq(
+                expectedF0, std::max(0.0f, inharmonicityB),
+                harmonicNumber);
+            const float measuredRatio = r.frequency / expectedF0;
+            const float modelRatio = modelFreq / expectedF0;
+            if (!std::isfinite(measuredRatio) || measuredRatio < 0.5f ||
+                measuredRatio > 48.0f || !std::isfinite(modelRatio) ||
+                modelRatio <= 0.0f)
+                continue;
+            p.frequencyRatio = lerp(
+                measuredRatio, modelRatio,
+                0.35f * clamp(r.confidence, 0.0f, 1.0f));
             p.amplitude = r.amplitude;
             p.phase = r.phase;
-            p.decayRate = 0.6f + 0.2f * static_cast<float>(r.harmonicHint);
+            p.decayRate = std::isfinite(r.decayRate) && r.decayRate > 0.0f
+                ? clamp(r.decayRate, 0.05f, 120.0f)
+                : (0.6f + 0.2f * static_cast<float>(r.harmonicHint));
             p.confidence = r.confidence;
             out.push_back(p);
         }
