@@ -98,7 +98,8 @@ target_include_directories(sfs_gui INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 option(SFS_BUILD_PROFILE_BUILDER "Build the Windows SFZ-to-profile measurement utility" ON)
 if(SFS_BUILD_PROFILE_BUILDER)
     add_executable(ASFI_ProfileBuilder src/Tools/MeasureProfile.cpp)
-    target_link_libraries(ASFI_ProfileBuilder PRIVATE sfs_measurement sfs_core)
+    target_link_libraries(ASFI_ProfileBuilder PRIVATE
+        sfs_measurement sfs_voice sfs_synthesis sfs_dsp sfs_core)
     target_include_directories(ASFI_ProfileBuilder PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
