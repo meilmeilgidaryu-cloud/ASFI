@@ -19,6 +19,64 @@ namespace sfs {
 // inheritance to each <region>, rather than assuming one opcode per line.
 class SfzParser {
 public:
+    // SFZ note opcodes accept either an integer MIDI note or a musical pitch
+    // token such as A0, A#0, Db4, or C8. MIDI note 21 is A0 and 108 is C8.
+    static bool parseMidiNoteValue(const std::string& text,
+                                   int& midiNote) noexcept {
+        size_t begin = 0;
+        size_t end = text.size();
+        while (begin < end &&
+               std::isspace(static_cast<unsigned char>(text[begin])))
+            ++begin;
+        while (end > begin &&
+               std::isspace(static_cast<unsigned char>(text[end - 1])))
+            --end;
+        if (begin == end)
+            return false;
+
+        const char* first = text.data() + begin;
+        const char* last = text.data() + end;
+        int numeric = -1;
+        const auto integer = std::from_chars(first, last, numeric);
+        if (integer.ec == std::errc{} && integer.ptr == last &&
+            numeric >= 0 && numeric <= 127) {
+            midiNote = numeric;
+            return true;
+        }
+
+        const char letter = static_cast<char>(
+            std::tolower(static_cast<unsigned char>(*first++)));
+        int semitone = 0;
+        switch (letter) {
+            case 'c': semitone = 0; break;
+            case 'd': semitone = 2; break;
+            case 'e': semitone = 4; break;
+            case 'f': semitone = 5; break;
+            case 'g': semitone = 7; break;
+            case 'a': semitone = 9; break;
+            case 'b': semitone = 11; break;
+            default: return false;
+        }
+
+        if (first < last && (*first == '#' || *first == 'b')) {
+            semitone += *first == '#' ? 1 : -1;
+            ++first;
+        }
+        if (first == last)
+            return false;
+
+        int octave = 0;
+        const auto parsedOctave = std::from_chars(first, last, octave);
+        if (parsedOctave.ec != std::errc{} || parsedOctave.ptr != last)
+            return false;
+
+        const int value = (octave + 1) * 12 + semitone;
+        if (value < 0 || value > 127)
+            return false;
+        midiNote = value;
+        return true;
+    }
+
     static std::vector<KontaktSampleRef> parse(const std::string& sfzPath,
                                                const std::string& baseDir = "") {
         std::vector<KontaktSampleRef> result;
@@ -141,19 +199,16 @@ public:
                 ref.valid = true;
 
                 int parsed = -1;
-                if (parseInteger(get("key"), parsed) && parsed >= 0 && parsed <= 127) {
+                if (parseMidiNoteValue(get("key"), parsed)) {
                     ref.midiNote = parsed;
-                } else if (parseInteger(get("pitch_keycenter"), parsed) &&
-                           parsed >= 0 && parsed <= 127) {
-                    ref.midiNote = parsed;
-                } else if (parseInteger(get("pitchkeycenter"), parsed) &&
-                           parsed >= 0 && parsed <= 127) {
+                } else if (parseMidiNoteValue(get("pitch_keycenter"), parsed) ||
+                           parseMidiNoteValue(get("pitchkeycenter"), parsed)) {
                     ref.midiNote = parsed;
                 } else {
                     int low = -1;
                     int high = -1;
-                    const bool haveLow = parseInteger(get("lokey"), low);
-                    const bool haveHigh = parseInteger(get("hikey"), high);
+                    const bool haveLow = parseMidiNoteValue(get("lokey"), low);
+                    const bool haveHigh = parseMidiNoteValue(get("hikey"), high);
                     if (haveLow && haveHigh && low <= high)
                         ref.midiNote = (low + high) / 2;
                     else if (haveLow)
@@ -515,6 +570,84 @@ public:
         }
         std::sort(files.begin(), files.end());
         return files;
+    }
+
+    // A user commonly selects the sample subfolder rather than the folder
+    // containing its SFZ definition. Search the selected folder and up to two
+    // ancestors, but accept only SFZs whose resolved sample files actually
+    // exist inside the selected sample root. This avoids importing unrelated
+    // sibling instruments when the parent contains several definitions.
+    static std::vector<std::string> findSfzFilesForSampleDirectory(
+        const std::string& sampleDirectory,
+        size_t maxAncestorLevels = 2) {
+        namespace fs = std::filesystem;
+        std::error_code error;
+        const fs::path selectedRootInput = fs::u8path(sampleDirectory);
+        fs::path selectedRoot = fs::weakly_canonical(selectedRootInput, error);
+        if (error) {
+            error.clear();
+            selectedRoot = fs::absolute(selectedRootInput, error)
+                               .lexically_normal();
+            if (error)
+                selectedRoot = selectedRootInput.lexically_normal();
+        }
+
+        const auto isWithinSelectedRoot = [&](const fs::path& candidate) {
+            const fs::path relative = candidate.lexically_relative(selectedRoot);
+            if (relative.empty())
+                return candidate == selectedRoot;
+            if (relative.is_absolute())
+                return false;
+            const auto first = relative.begin();
+            return first == relative.end() || *first != fs::path("..");
+        };
+
+        fs::path searchRoot = selectedRoot;
+        for (size_t depth = 0; depth <= maxAncestorLevels; ++depth) {
+            const auto searchRoot8 = searchRoot.u8string();
+            const std::string searchRootUtf8(
+                reinterpret_cast<const char*>(searchRoot8.data()),
+                searchRoot8.size());
+            const auto candidates = findSfzFiles(searchRootUtf8);
+            std::vector<std::string> matching;
+            for (const auto& sfzPath : candidates) {
+                const auto regions = parse(sfzPath);
+                bool hasExistingSampleInSelectedRoot = false;
+                for (const auto& region : regions) {
+                    if (!region.valid || region.path.empty())
+                        continue;
+                    std::error_code sampleError;
+                    fs::path samplePath = fs::weakly_canonical(
+                        fs::u8path(region.path), sampleError);
+                    if (sampleError) {
+                        sampleError.clear();
+                        samplePath = fs::u8path(region.path).lexically_normal();
+                    }
+                    if (!isWithinSelectedRoot(samplePath))
+                        continue;
+                    if (fs::is_regular_file(samplePath, sampleError) &&
+                        !sampleError) {
+                        hasExistingSampleInSelectedRoot = true;
+                        break;
+                    }
+                }
+                if (hasExistingSampleInSelectedRoot)
+                    matching.push_back(sfzPath);
+            }
+
+            if (!matching.empty()) {
+                std::sort(matching.begin(), matching.end());
+                matching.erase(std::unique(matching.begin(), matching.end()),
+                               matching.end());
+                return matching;
+            }
+
+            const fs::path parent = searchRoot.parent_path();
+            if (parent.empty() || parent == searchRoot)
+                break;
+            searchRoot = parent;
+        }
+        return {};
     }
 };
 
