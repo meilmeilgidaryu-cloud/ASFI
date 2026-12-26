@@ -607,9 +607,28 @@ public:
 
                 const float partialFrequency =
                     measuredF0 * partial.frequencyRatio;
+                // Re-estimate the local split around this exact partial. The
+                // global key split is a consensus from two probe harmonics;
+                // local fitting avoids imposing their small center-frequency
+                // bias on a differently weighted partial.
+                const auto localDetuning = UnisonDetuneEstimator::estimate(
+                    samples, numSamples, sampleRate, partialFrequency,
+                    result.numStrings, result.onsetDelayMs, result.attackTime);
+                if (!localDetuning.measured)
+                    continue;
+                float detuningMismatch = 0.0f;
+                for (size_t stringIndex = 0; stringIndex < 3; ++stringIndex) {
+                    detuningMismatch = std::max(
+                        detuningMismatch,
+                        std::abs(localDetuning.detuneCents[stringIndex] -
+                                 result.stringDetuneCents[stringIndex]));
+                }
+                if (detuningMismatch > 1.5f)
+                    continue;
+
                 const auto fit = UnisonPartialPhasorEstimator::estimate(
                     samples, numSamples, sampleRate, partialFrequency,
-                    result.numStrings, result.stringDetuneCents,
+                    result.numStrings, localDetuning.detuneCents,
                     result.onsetDelayMs, result.attackTime,
                     partial.decayRate);
                 if (!fit.measured)
