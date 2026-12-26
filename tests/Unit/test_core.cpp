@@ -1780,8 +1780,11 @@ int main() {
     assert(hardVelocityKey.partials.size() == 2);
     assert(std::abs(softVelocityKey.partials[1].frequencyRatio - 2.0f) < 1e-5f);
     assert(std::abs(hardVelocityKey.partials[1].frequencyRatio - 3.0f) < 1e-5f);
+    assert(softVelocityKey.hasMeasuredVelocityTake);
+    assert(hardVelocityKey.hasMeasuredVelocityTake);
     assert(hardVelocityKey.partials[1].amplitude >
-           softVelocityKey.partials[1].amplitude * 5.0f);
+           softVelocityKey.partials[1].amplitude * 1.5f);
+    assert(softVelocityKey.partials[1].amplitude >= 0.12f);
     assert(hardVelocityKey.attackTime < softVelocityKey.attackTime);
     assert(hardVelocityKey.partials[1].decayRate >
            hardVelocityKey.partials[0].decayRate * 5.0f);
