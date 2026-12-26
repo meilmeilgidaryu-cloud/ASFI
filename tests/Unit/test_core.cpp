@@ -1984,6 +1984,48 @@ int main() {
             0.11f * std::sin(phase + 0.12f);
     }
     assert(pcmFixture->valid());
+
+    // Empty velocity lookup buckets must still resolve to the nearest
+    // available source recording instead of dropping to the synthetic model.
+    auto incompleteVelocityProfile =
+        std::make_unique<InstrumentProfile>();
+    incompleteVelocityProfile->name = "PCM missing velocity bucket fixture";
+    incompleteVelocityProfile->numKeys = kNumKeys;
+    incompleteVelocityProfile->lowestMidiNote = kMidiNoteMin;
+    KeyProfile& incompleteBase = incompleteVelocityProfile->keys[
+        static_cast<size_t>(60 - kMidiNoteMin)];
+    incompleteBase.fundamentalHz = midiNoteToHz(60);
+    incompleteBase.partials = {
+        {1.0f, 1.0f, 0.0f, 0.01f, 0.0f, 1.0f}
+    };
+    VelocityTakeProfile incompleteSoft;
+    incompleteSoft.midiVelocityMin = 1;
+    incompleteSoft.midiVelocityMax = 63;
+    incompleteSoft.velocityRangeKnown = true;
+    incompleteSoft.hasExplicitVelocityMapping = true;
+    incompleteSoft.fundamentalHz = midiNoteToHz(60);
+    incompleteSoft.partials = incompleteBase.partials;
+    incompleteSoft.runtimePcmAudio = pcmFixture.get();
+    VelocityTakeProfile incompleteHard = incompleteSoft;
+    incompleteHard.midiVelocityMin = 64;
+    incompleteHard.midiVelocityMax = 127;
+    incompleteHard.partials[0].amplitude = 0.8f;
+    incompleteHard.runtimePcmAudio = pcmFixture.get();
+    auto& incompleteSet = incompleteVelocityProfile->keyVelocityTakes[
+        static_cast<size_t>(60 - kMidiNoteMin)];
+    incompleteSet.takes = {incompleteSoft, incompleteHard};
+    // Intentionally leave midiVelocityMap empty to exercise the recovery scan.
+    VoiceManager incompleteMapManager;
+    incompleteMapManager.prepare(48000.0f, 4);
+    incompleteMapManager.setProfile(incompleteVelocityProfile.get());
+    const auto incompleteSoftKey = incompleteMapManager.blendedKey(60, 32);
+    const auto incompleteHardKey = incompleteMapManager.blendedKey(60, 112);
+    assert(incompleteSoftKey.runtimePcmAudio == pcmFixture.get());
+    assert(incompleteHardKey.runtimePcmAudio == pcmFixture.get());
+    assert(incompleteSoftKey.partials[0].amplitude >
+           incompleteHardKey.partials[0].amplitude);
+    reportTestStage("completed: sparse velocity bucket source Take recovery");
+
     KeyProfile pcmKey;
     pcmKey.fundamentalHz = midiNoteToHz(60);
     pcmKey.releaseTime = 0.1f;
