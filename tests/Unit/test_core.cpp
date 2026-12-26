@@ -1094,8 +1094,14 @@ int main() {
     assert(layeredRegions[1].midiNote == 62);
     assert(layeredRegions[1].groupId == 17);
     assert(layeredRegions[1].roundRobin == 3);
+    // Region-level tune=81 on region 0 must not leak into the next region;
+    // only the enclosing group's transpose=1 semitone is inherited.
+    assert(std::abs(layeredRegions[1].pitchTuneCents - 100.0f) < 1.0e-6f);
     assert(layeredRegions[2].midiNote == 65);
     assert(layeredRegions[2].groupId == 18);
+    // Starting a new group clears the prior group's transpose as well.
+    assert(std::abs(layeredRegions[2].pitchTuneCents) < 1.0e-6f);
+    assert(std::abs(layeredRegions[6].pitchTuneCents) < 1.0e-6f);
     assert(layeredRegions[2].articulation == KontaktArticulation::KeyRelease);
     assert(std::abs(layeredRegions[2].velocityMin - 30.0f / 127.0f) < 1e-6f);
     assert(std::abs(layeredRegions[2].velocityMax - 80.0f / 127.0f) < 1e-6f);
