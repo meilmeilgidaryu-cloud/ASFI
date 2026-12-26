@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -83,6 +84,37 @@ bool isExtensibleFormat(const WAVEFORMATEX* format) noexcept {
            format->cbSize >= sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
 }
 
+bool isSupportedOutputFormat(const WAVEFORMATEX* format) noexcept {
+    if (!format || format->nSamplesPerSec == 0 ||
+        format->nChannels == 0 || format->nBlockAlign == 0)
+        return false;
+
+    const bool extensible = isExtensibleFormat(format);
+    const auto* extended = extensible
+        ? reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(format) : nullptr;
+    const bool floatFormat =
+        format->wFormatTag == WAVE_FORMAT_IEEE_FLOAT ||
+        (extended && IsEqualGUID(extended->SubFormat,
+                                 KSDATAFORMAT_SUBTYPE_IEEE_FLOAT));
+    const bool pcmFormat =
+        format->wFormatTag == WAVE_FORMAT_PCM ||
+        (extended && IsEqualGUID(extended->SubFormat,
+                                 KSDATAFORMAT_SUBTYPE_PCM));
+    const int bits = static_cast<int>(format->wBitsPerSample);
+    const bool supportedFloat = floatFormat && bits == 32;
+    const bool supportedPcm =
+        pcmFormat && (bits == 16 || bits == 24 || bits == 32);
+    const size_t expectedBlockAlign =
+        static_cast<size_t>(format->nChannels) * (bits / 8);
+    if ((!supportedFloat && !supportedPcm) ||
+        expectedBlockAlign != format->nBlockAlign)
+        return false;
+    if (extended && extended->Samples.wValidBitsPerSample != 0 &&
+        extended->Samples.wValidBitsPerSample > bits)
+        return false;
+    return true;
+}
+
 struct AudioThreadExitGuard {
     std::atomic<bool>& exited;
     ~AudioThreadExitGuard() noexcept {
@@ -144,8 +176,100 @@ std::vector<AudioDeviceInfo> WasapiDevice::enumerateDevices() {
                 }
                 info.name = std::move(name);
                 info.maxChannels = 2;
-                info.supportedSampleRates = {44100, 48000, 88200, 96000};
-                info.supportedBufferSizes = {64, 128, 256, 512, 1024, 2048};
+                info.supportedBufferSizes = {
+                    64, 128, 256, 512, 1024, 2048, 4096, 6912
+                };
+
+                // Probe the endpoint itself instead of advertising a global
+                // list of rates. The stream initializer requires an exact
+                // format match in both Shared and Exclusive modes, so mirror
+                // that exact S_OK check here before presenting a menu choice.
+                IAudioClient* formatProbe = nullptr;
+                WAVEFORMATEX* endpointFormat = nullptr;
+                if (SUCCEEDED(device->Activate(
+                        __uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+                        reinterpret_cast<void**>(&formatProbe))) &&
+                    formatProbe &&
+                    SUCCEEDED(formatProbe->GetMixFormat(&endpointFormat)) &&
+                    isSupportedOutputFormat(endpointFormat) &&
+                    endpointFormat->cbSize <= 1024) {
+                    const size_t formatBytes =
+                        sizeof(WAVEFORMATEX) + endpointFormat->cbSize;
+                    std::vector<BYTE> candidateStorage(formatBytes);
+                    std::memcpy(candidateStorage.data(), endpointFormat,
+                                formatBytes);
+                    auto* candidateFormat =
+                        reinterpret_cast<WAVEFORMATEX*>(candidateStorage.data());
+
+                    std::vector<int> candidateRates{
+                        32000, 44100, 48000, 88200, 96000, 176400, 192000
+                    };
+                    const int mixRate =
+                        static_cast<int>(endpointFormat->nSamplesPerSec);
+                    if (mixRate >= 8000 && mixRate <= 384000 &&
+                        std::find(candidateRates.begin(), candidateRates.end(),
+                                  mixRate) == candidateRates.end())
+                        candidateRates.push_back(mixRate);
+                    for (const int rate : candidateRates) {
+                        candidateFormat->nSamplesPerSec =
+                            static_cast<DWORD>(rate);
+                        const uint64_t bytesPerSecond =
+                            static_cast<uint64_t>(rate) *
+                            endpointFormat->nBlockAlign;
+                        if (bytesPerSecond >
+                            std::numeric_limits<DWORD>::max())
+                            continue;
+                        candidateFormat->nAvgBytesPerSec =
+                            static_cast<DWORD>(bytesPerSecond);
+
+                        WAVEFORMATEX* closestSharedFormat = nullptr;
+                        const HRESULT sharedResult =
+                            formatProbe->IsFormatSupported(
+                                AUDCLNT_SHAREMODE_SHARED,
+                                candidateFormat, &closestSharedFormat);
+                        if (closestSharedFormat)
+                            CoTaskMemFree(closestSharedFormat);
+                        if (sharedResult == S_OK)
+                            info.supportedSharedSampleRates.push_back(rate);
+
+                        const HRESULT exclusiveResult =
+                            formatProbe->IsFormatSupported(
+                                AUDCLNT_SHAREMODE_EXCLUSIVE,
+                                candidateFormat, nullptr);
+                        if (exclusiveResult == S_OK)
+                            info.supportedExclusiveSampleRates.push_back(rate);
+                    }
+
+                    // GetMixFormat is, by definition, a valid shared-mode
+                    // client format. Preserve unusual endpoint-native rates
+                    // that are not in the standard candidate list above.
+                    if (mixRate >= 8000 && mixRate <= 384000 &&
+                        std::find(info.supportedSharedSampleRates.begin(),
+                                  info.supportedSharedSampleRates.end(),
+                                  mixRate) ==
+                            info.supportedSharedSampleRates.end()) {
+                        info.supportedSharedSampleRates.push_back(mixRate);
+                    }
+                }
+                if (endpointFormat)
+                    CoTaskMemFree(endpointFormat);
+                if (formatProbe)
+                    formatProbe->Release();
+
+                info.supportedSampleRates = info.supportedSharedSampleRates;
+                for (const int rate : info.supportedExclusiveSampleRates) {
+                    if (std::find(info.supportedSampleRates.begin(),
+                                  info.supportedSampleRates.end(), rate) ==
+                        info.supportedSampleRates.end())
+                        info.supportedSampleRates.push_back(rate);
+                }
+                std::sort(info.supportedSharedSampleRates.begin(),
+                          info.supportedSharedSampleRates.end());
+                std::sort(info.supportedExclusiveSampleRates.begin(),
+                          info.supportedExclusiveSampleRates.end());
+                std::sort(info.supportedSampleRates.begin(),
+                          info.supportedSampleRates.end());
+
                 devices.push_back(std::move(info));
                 device->Release();
             }
@@ -175,6 +299,7 @@ std::vector<AudioDeviceInfo> WasapiDevice::enumerateDevices() {
     dummy.name = "Offline Render";
     dummy.isDefault = true;
     dummy.supportedSampleRates = {48000};
+    dummy.supportedSharedSampleRates = {48000};
     dummy.supportedBufferSizes = {256};
     devices.push_back(std::move(dummy));
 #endif

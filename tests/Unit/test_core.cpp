@@ -63,6 +63,22 @@ int main() {
     assert(sfzPitchAdjustmentRatio(std::numeric_limits<float>::quiet_NaN()) ==
            1.0f);
 
+    // WASAPI capability menus must distinguish shared and exclusive formats
+    // instead of presenting the same global sample-rate list to every device.
+    {
+        AudioDeviceInfo endpoint;
+        endpoint.supportedSharedSampleRates = {44100, 48000};
+        endpoint.supportedExclusiveSampleRates = {48000, 96000};
+        assert(endpoint.supportsSampleRate(44100, false));
+        assert(endpoint.supportsSampleRate(48000, false));
+        assert(!endpoint.supportsSampleRate(96000, false));
+        assert(!endpoint.supportsSampleRate(44100, true));
+        assert(endpoint.supportsSampleRate(48000, true));
+        assert(endpoint.supportsSampleRate(96000, true));
+        assert(endpoint.sampleRatesForMode(false).size() == 2);
+        assert(endpoint.sampleRatesForMode(true).size() == 2);
+    }
+
     // HPSS complementary masks reconstruct the original magnitude field.
     {
         std::vector<std::vector<float>> magnitudes(24,

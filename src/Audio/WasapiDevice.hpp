@@ -28,8 +28,25 @@ struct AudioDeviceInfo {
     std::string name;
     bool isDefault = false;
     int maxChannels = 2;
+    // Exact endpoint format support, probed separately for each WASAPI mode.
+    // The settings menu must not offer rates that the selected endpoint/mode
+    // will reject in WasapiDevice::startAudioStream().
     std::vector<int> supportedSampleRates;
+    std::vector<int> supportedSharedSampleRates;
+    std::vector<int> supportedExclusiveSampleRates;
     std::vector<int> supportedBufferSizes;
+
+    const std::vector<int>& sampleRatesForMode(
+        bool exclusiveMode) const noexcept {
+        return exclusiveMode
+            ? supportedExclusiveSampleRates
+            : supportedSharedSampleRates;
+    }
+
+    bool supportsSampleRate(int rate, bool exclusiveMode) const noexcept {
+        const auto& rates = sampleRatesForMode(exclusiveMode);
+        return std::find(rates.begin(), rates.end(), rate) != rates.end();
+    }
 };
 
 struct AudioSettings {

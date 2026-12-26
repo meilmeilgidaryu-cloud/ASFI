@@ -188,7 +188,8 @@ public:
         });
 
         // Populate the Standalone Settings page with real Windows endpoints.
-        auto adevs = audio_.enumerateDevices();
+        audioEndpointInfo_ = audio_.enumerateDevices();
+        const auto& adevs = audioEndpointInfo_;
         gui_.audioDeviceChoices.clear();
         gui_.audioDeviceChoices.push_back(
             {"default", "Windows Default Output", true});
@@ -202,12 +203,7 @@ public:
             {"shared", "WASAPI Shared", true},
             {"exclusive", "WASAPI Exclusive", false}
         };
-        gui_.audioSampleRateChoices = {
-            {"44100", "44.1 kHz", false},
-            {"48000", "48 kHz", true},
-            {"88200", "88.2 kHz", false},
-            {"96000", "96 kHz", false}
-        };
+        refreshAudioSampleRateChoices_();
         gui_.audioBufferSizeChoices = {
             {"64", "64 frames", false},
             {"128", "128 frames", false},
@@ -501,12 +497,92 @@ private:
         return std::to_string(sampleRate) + " Hz";
     }
 
+    const AudioDeviceInfo* audioEndpointInfoFor_(
+        const std::string& deviceId) const noexcept {
+        if (deviceId == "default") {
+            const auto found = std::find_if(
+                audioEndpointInfo_.begin(), audioEndpointInfo_.end(),
+                [](const AudioDeviceInfo& item) { return item.isDefault; });
+            return found == audioEndpointInfo_.end() ? nullptr : &*found;
+        }
+        const auto found = std::find_if(
+            audioEndpointInfo_.begin(), audioEndpointInfo_.end(),
+            [&deviceId](const AudioDeviceInfo& item) {
+                return item.id == deviceId;
+            });
+        return found == audioEndpointInfo_.end() ? nullptr : &*found;
+    }
+
+    const std::vector<int>& supportedSampleRates_(
+        const std::string& deviceId, bool exclusiveMode) const noexcept {
+        static const std::vector<int> noRates;
+        const auto* endpoint = audioEndpointInfoFor_(deviceId);
+        if (!endpoint)
+            return noRates;
+        return endpoint->sampleRatesForMode(exclusiveMode);
+    }
+
+    static int closestSupportedSampleRate_(
+        const std::vector<int>& supportedRates, int preferredRate) noexcept {
+        if (supportedRates.empty())
+            return preferredRate;
+        if (std::find(supportedRates.begin(), supportedRates.end(),
+                      preferredRate) != supportedRates.end())
+            return preferredRate;
+        if (std::find(supportedRates.begin(), supportedRates.end(), 48000) !=
+            supportedRates.end())
+            return 48000;
+        return *std::min_element(
+            supportedRates.begin(), supportedRates.end(),
+            [preferredRate](int left, int right) {
+                return std::abs(static_cast<long long>(left) - preferredRate) <
+                       std::abs(static_cast<long long>(right) - preferredRate);
+            });
+    }
+
+    void refreshAudioSampleRateChoices_() {
+        gui_.audioSampleRateChoices.clear();
+        const auto& rates = supportedSampleRates_(
+            audioSettings_.deviceId, audioSettings_.exclusiveMode);
+        for (const int rate : rates) {
+            gui_.audioSampleRateChoices.push_back({
+                std::to_string(rate), audioRateName_(rate),
+                rate == audioSettings_.sampleRate
+            });
+        }
+
+        // Preserve the displayed setting when no endpoint is currently
+        // discoverable (for example, a disconnected device). The menu then
+        // exposes only that retained value rather than claiming unsupported
+        // common rates are available.
+        const std::string currentRateId =
+            std::to_string(audioSettings_.sampleRate);
+        const bool currentRateListed = std::any_of(
+            gui_.audioSampleRateChoices.begin(),
+            gui_.audioSampleRateChoices.end(),
+            [&currentRateId](const GuiDeviceOption& option) {
+                return option.id == currentRateId;
+            });
+        if (!currentRateListed && audioSettings_.sampleRate >= 8000 &&
+            audioSettings_.sampleRate <= 384000) {
+            const std::string statusSuffix = audio_.isHardwareActive()
+                ? " (active)"
+                : " (unverified)";
+            gui_.audioSampleRateChoices.push_back({
+                currentRateId,
+                audioRateName_(audioSettings_.sampleRate) + statusSuffix,
+                true
+            });
+        }
+    }
+
     void updateAudioSettingsUi_() {
         gui_.selectedAudioDeviceId = audioSettings_.deviceId;
         gui_.selectedAudioDriverId =
             audioSettings_.exclusiveMode ? "exclusive" : "shared";
         gui_.selectedAudioSampleRateId =
             std::to_string(audioSettings_.sampleRate);
+        refreshAudioSampleRateChoices_();
         gui_.selectedAudioBufferSizeId =
             std::to_string(audioSettings_.bufferSize);
         gui_.audioDriverName = audioSettings_.exclusiveMode
@@ -520,11 +596,10 @@ private:
                 gui_.audioDeviceChoices, audioSettings_.deviceId,
                 "WASAPI output active");
             if (audioSettings_.deviceId == "default") {
-                const auto devices = audio_.enumerateDevices();
                 const auto activeDefault = std::find_if(
-                    devices.begin(), devices.end(),
+                    audioEndpointInfo_.begin(), audioEndpointInfo_.end(),
                     [](const AudioDeviceInfo& device) { return device.isDefault; });
-                if (activeDefault != devices.end())
+                if (activeDefault != audioEndpointInfo_.end())
                     activeName = activeDefault->name;
             }
             gui_.audioDeviceName = std::move(activeName);
@@ -549,6 +624,9 @@ private:
     void applyAudioSettings_(const AudioSettings& requested,
                              const std::string& changeDescription) {
         const AudioSettings previous = audioSettings_;
+        const bool endpointOrModeChanged =
+            requested.deviceId != previous.deviceId ||
+            requested.exclusiveMode != previous.exclusiveMode;
         if (requested.deviceId == previous.deviceId &&
             requested.sampleRate == previous.sampleRate &&
             requested.bufferSize == previous.bufferSize &&
@@ -571,6 +649,8 @@ private:
 
         if (applied) {
             audioSettings_ = requested;
+            if (endpointOrModeChanged)
+                audioEndpointInfo_ = audio_.enumerateDevices();
             updateAudioSettingsUi_();
             gui_.statusText = changeDescription + " applied";
             gui_.measurement().addLog(
@@ -590,6 +670,8 @@ private:
             restored = false;
         }
         audioSettings_ = previous;
+        if (endpointOrModeChanged)
+            audioEndpointInfo_ = audio_.enumerateDevices();
         updateAudioSettingsUi_();
 
         if (restored) {
@@ -612,6 +694,9 @@ private:
             return;
         AudioSettings requested = audioSettings_;
         requested.deviceId = deviceId;
+        requested.sampleRate = closestSupportedSampleRate_(
+            supportedSampleRates_(requested.deviceId, requested.exclusiveMode),
+            requested.sampleRate);
         applyAudioSettings_(requested, "Audio output device");
     }
 
@@ -620,6 +705,9 @@ private:
             return;
         AudioSettings requested = audioSettings_;
         requested.exclusiveMode = driverId == "exclusive";
+        requested.sampleRate = closestSupportedSampleRate_(
+            supportedSampleRates_(requested.deviceId, requested.exclusiveMode),
+            requested.sampleRate);
         applyAudioSettings_(requested,
             requested.exclusiveMode ? "WASAPI Exclusive" : "WASAPI Shared");
     }
@@ -628,6 +716,12 @@ private:
         try {
             const int sampleRate = std::stoi(sampleRateId);
             if (sampleRate < 8000 || sampleRate > 384000)
+                return;
+            const auto& supportedRates = supportedSampleRates_(
+                audioSettings_.deviceId, audioSettings_.exclusiveMode);
+            if (!supportedRates.empty() &&
+                std::find(supportedRates.begin(), supportedRates.end(),
+                          sampleRate) == supportedRates.end())
                 return;
             AudioSettings requested = audioSettings_;
             requested.sampleRate = sampleRate;
@@ -1459,6 +1553,7 @@ private:
 
     VoiceManager voiceManager_;
     AudioSettings audioSettings_{};
+    std::vector<AudioDeviceInfo> audioEndpointInfo_;
     AudioCallback audioCallback_;
     AudioFormatCallback audioFormatCallback_;
     MidiSpscQueue midiQueue_;   // WinMM callback thread -> audio thread
