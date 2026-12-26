@@ -140,9 +140,12 @@ public:
             Simd::clear(mainR, frames);
         }
 
-        // Atomic wait has no callback-side mutex or job-queue acquisition.
+        // Wait for all fixed workers, not just workers assigned non-empty
+        // ranges. No worker may still be observing this generation when the
+        // callback reuses the shared job snapshot for the next audio block.
+        const size_t completionTarget = workerThreads_.size();
         size_t completed = completedWorkers_.load(std::memory_order_acquire);
-        while (completed < activeWorkers) {
+        while (completed < completionTarget) {
             completedWorkers_.wait(completed, std::memory_order_acquire);
             completed = completedWorkers_.load(std::memory_order_acquire);
         }
@@ -240,9 +243,7 @@ private:
 
             if (stopping_.load(std::memory_order_acquire))
                 return;
-            if (workerIndex >= dispatchWorkerCount_)
-                continue;
-
+            if (workerIndex < dispatchWorkerCount_) {
             const size_t begin = (workerIndex + 1) * dispatchChunk_;
             const size_t end = std::min(
                 begin + dispatchChunk_, dispatchActiveCount_);
@@ -278,6 +279,11 @@ private:
                 Simd::clear(outR, dispatchFrames_);
             }
 
+            }
+
+            // Every worker acknowledges every generation, including inactive
+            // slots. This prevents a slow no-op worker from observing a later
+            // block's context after the callback has reused the job snapshot.
             // Use an acquire-release RMW chain so the callback's final acquire
             // observes writes from every worker, not just the final worker.
             completedWorkers_.fetch_add(1, std::memory_order_acq_rel);
