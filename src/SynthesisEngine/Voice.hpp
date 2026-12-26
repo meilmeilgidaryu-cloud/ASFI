@@ -257,7 +257,13 @@ private:
     void updateEnvelopeCoefficients_() noexcept {
         const float attack = key_ ? key_->attackTime : 0.005f;
         const float release = key_ ? key_->releaseTime : 0.1f;
-        attackCoeff_ = sampleInterval_ / std::max(attack, 0.0005f);
+        // AnalysisPipeline::attackTime is measured from acoustic onset to
+        // 90% of peak. Convert that measured rise time to the per-sample
+        // coefficient of this exponential envelope so both domains agree.
+        constexpr float kLogTen = 2.302585092994046f;
+        const float attackExponent =
+            -kLogTen * sampleInterval_ / std::max(attack, 0.0005f);
+        attackCoeff_ = clamp(-std::expm1(attackExponent), 0.0f, 1.0f);
         releaseCoeff_ = std::exp(-sampleInterval_ / std::max(release, 0.01f));
     }
 
