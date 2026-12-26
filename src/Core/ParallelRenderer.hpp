@@ -13,186 +13,317 @@
 #include <algorithm>
 #include <thread>
 #include <stdexcept>
+#include <type_traits>
+#include <memory>
 
 namespace sfs {
 
 // =============================================================================
-// SIMD × Multithread parallel audio renderer
+// Real-time SIMD × multithread audio renderer
 //
-// Strategy:
-//   1. Partition active voices into contiguous chunks (one chunk per worker)
-//   2. Each worker: Voice::processBlock (internal AVX2 partials) → private
-//      aligned L/R buffers
-//   3. Main thread: SIMD scaleAdd reduction of worker buffers
-//   4. Optional: parallel reduction tree when worker count is high
+// Offline measurement retains ThreadPool. Audio uses fixed workers,
+// preallocated buffers, and atomic generation handoff. No mutex, condition-
+// variable queue, std::function construction, or per-block allocation runs
+// on the audio callback.
 //
-// No shared mutable DSP state between workers (voices are exclusive).
+// The callback renders one partition itself while workers render the others.
 // =============================================================================
 
 struct ParallelRenderConfig {
-    size_t minVoicesForParallel = 12;   // below this, serial is faster
+    size_t minVoicesForParallel = 12;
     size_t maxWorkers = 0;              // 0 = hardware_concurrency - 1
     bool   usePrefetchMix = true;
-    bool   useParallelReduce = true;    // tree-reduce worker buffers
-    bool   useParallel = true;          // false keeps only the allocation-free serial path
+    bool   useParallelReduce = true;
+    bool   useParallel = true;
 };
 
 class ParallelVoiceRenderer {
 public:
     explicit ParallelVoiceRenderer(ParallelRenderConfig cfg = {})
         : cfg_(cfg) {
-        // Some realtime clients intentionally use only the serial renderer.
-        // Do not create idle worker threads for those instances.
         if (!cfg_.useParallel)
             return;
 
-        size_t n = cfg_.maxWorkers;
-        if (n == 0) {
-            n = std::thread::hardware_concurrency();
-            if (n == 0) n = 4;
-            if (n > 1) --n;
+        size_t count = cfg_.maxWorkers;
+        if (count == 0) {
+            count = std::thread::hardware_concurrency();
+            if (count == 0) count = 4;
+            if (count > 1) --count;
+            // The callback thread is also a renderer. Bound the default pool
+            // to avoid oversubscribing machines with large logical CPU counts.
+            count = std::min<size_t>(count, 4);
         }
-        n = std::max<size_t>(1, n);
-        pool_ = std::make_unique<ThreadPool>(n);
-        ensureWorkers(n);
+        count = std::max<size_t>(1, count);
+
+        ensureWorkers_(count);
+        workerThreads_.reserve(count);
+        try {
+            for (size_t worker = 0; worker < count; ++worker)
+                workerThreads_.emplace_back(
+                    [this, worker] { workerLoop_(worker); });
+        } catch (...) {
+            stopWorkers_();
+            throw;
+        }
     }
 
-    size_t workerCount() const noexcept { return workerL_.size(); }
+    ~ParallelVoiceRenderer() {
+        stopWorkers_();
+    }
 
-    // Render active voices into left/right (already cleared by caller).
-    // processVoiceBlock(voiceIndex, float* L, float* R, nFrames) must fill L/R.
+    ParallelVoiceRenderer(const ParallelVoiceRenderer&) = delete;
+    ParallelVoiceRenderer& operator=(const ParallelVoiceRenderer&) = delete;
+
+    size_t workerCount() const noexcept { return workerThreads_.size(); }
+
+    // Render active voices into left/right (already cleared by the caller).
+    // processVoiceBlock must fill both scratch buffers for one voice.
     template <typename ProcessFn>
     void render(const size_t* activeIdx, size_t nActive,
                 float* left, float* right, size_t nFrames,
                 ProcessFn&& processVoiceBlock) {
-        if (nActive == 0 || nFrames == 0) return;
+        if (!activeIdx || !left || !right || nActive == 0 || nFrames == 0)
+            return;
 
-        if (nActive < cfg_.minVoicesForParallel || workerL_.empty()) {
-            // Serial SIMD path
-            alignas(32) float tL[512];
-            alignas(32) float tR[512];
-            size_t n = std::min(nFrames, size_t(512));
-            for (size_t a = 0; a < nActive; ++a) {
-                processVoiceBlock(activeIdx[a], tL, tR, n);
-#if SFS_HAS_AVX2
-                if (cfg_.usePrefetchMix) {
-                    scaleAdd_prefetch(left, tL, 1.0f, n);
-                    scaleAdd_prefetch(right, tR, 1.0f, n);
-                } else
-#endif
-                {
-                    SimdWide::scaleAdd(left, tL, 1.0f, n);
-                    SimdWide::scaleAdd(right, tR, 1.0f, n);
-                }
-            }
+        const size_t frames = std::min(nFrames, size_t(512));
+        if (nActive < cfg_.minVoicesForParallel ||
+            nActive < 2 || workerThreads_.empty()) {
+            renderSerial_(activeIdx, nActive, left, right, frames,
+                          processVoiceBlock);
             return;
         }
 
-        const size_t nWorkers = workerL_.size();
-        const size_t chunk = (nActive + nWorkers - 1) / nWorkers;
-        const size_t n = std::min(nFrames, size_t(512));
+        // One chunk runs on the callback thread; the remaining non-empty
+        // chunks run on persistent workers.
+        const size_t participants = workerThreads_.size() + 1;
+        const size_t chunk = (nActive + participants - 1) / participants;
+        const size_t totalChunks = (nActive + chunk - 1) / chunk;
+        const size_t activeWorkers = std::min(
+            workerThreads_.size(), totalChunks > 0 ? totalChunks - 1 : 0);
+        if (activeWorkers == 0) {
+            renderSerial_(activeIdx, nActive, left, right, frames,
+                          processVoiceBlock);
+            return;
+        }
 
-        const size_t failedJobsBefore = pool_->failedJobs();
+        using Callable = std::remove_reference_t<ProcessFn>;
+        dispatchActiveIdx_ = activeIdx;
+        dispatchActiveCount_ = nActive;
+        dispatchFrames_ = frames;
+        dispatchChunk_ = chunk;
+        dispatchWorkerCount_ = activeWorkers;
+        dispatchFunction_ = &invokeProcess_<Callable>;
+        dispatchContext_ = const_cast<void*>(
+            static_cast<const void*>(std::addressof(processVoiceBlock)));
+        workerFailed_.store(false, std::memory_order_relaxed);
+        completedWorkers_.store(0, std::memory_order_relaxed);
+
+        // Release publishes the entire immutable job snapshot to the workers.
+        dispatchGeneration_.fetch_add(1, std::memory_order_release);
+        dispatchGeneration_.notify_all();
+
+        alignas(32) float mainL[512]{};
+        alignas(32) float mainR[512]{};
+        alignas(32) float voiceL[512];
+        alignas(32) float voiceR[512];
+        bool mainFailed = false;
+        const size_t mainEnd = std::min(chunk, nActive);
         try {
-            for (size_t w = 0; w < nWorkers; ++w) {
-                const size_t begin = w * chunk;
-                if (begin >= nActive) {
-                    // clear unused
-                    if (workerL_[w].size() < n) workerL_[w].resize(n);
-                    if (workerR_[w].size() < n) workerR_[w].resize(n);
-                    Simd::clear(workerL_[w].data(), n);
-                    Simd::clear(workerR_[w].data(), n);
-                    continue;
-                }
-                const size_t end = std::min(begin + chunk, nActive);
-
-                pool_->enqueue([this, w, begin, end, n, activeIdx, &processVoiceBlock]() {
-                    if (workerL_[w].size() < n) workerL_[w].resize(n);
-                    if (workerR_[w].size() < n) workerR_[w].resize(n);
-                    Simd::clear(workerL_[w].data(), n);
-                    Simd::clear(workerR_[w].data(), n);
-
-                    alignas(32) float localL[512];
-                    alignas(32) float localR[512];
-
-                    for (size_t a = begin; a < end; ++a) {
-                        processVoiceBlock(activeIdx[a], localL, localR, n);
-#if SFS_HAS_AVX2
-                        scaleAdd_prefetch(workerL_[w].data(), localL, 1.0f, n);
-                        scaleAdd_prefetch(workerR_[w].data(), localR, 1.0f, n);
-#else
-                        SimdWide::scaleAdd(workerL_[w].data(), localL, 1.0f, n);
-                        SimdWide::scaleAdd(workerR_[w].data(), localR, 1.0f, n);
-#endif
-                    }
-                    workerStats_[w].value.fetch_add(end - begin, std::memory_order_relaxed);
-                });
+            for (size_t index = 0; index < mainEnd; ++index) {
+                processVoiceBlock(activeIdx[index], voiceL, voiceR, frames);
+                SimdWide::scaleAdd(mainL, voiceL, 1.0f, frames);
+                SimdWide::scaleAdd(mainR, voiceR, 1.0f, frames);
             }
         } catch (...) {
-            // Some earlier jobs may already hold a reference to
-            // processVoiceBlock. Join them before this stack frame unwinds.
-            pool_->wait();
-            throw;
+            mainFailed = true;
+            Simd::clear(mainL, frames);
+            Simd::clear(mainR, frames);
         }
-        pool_->wait();
-        if (pool_->failedJobs() != failedJobsBefore)
+
+        // Atomic wait has no callback-side mutex or job-queue acquisition.
+        size_t completed = completedWorkers_.load(std::memory_order_acquire);
+        while (completed < activeWorkers) {
+            completedWorkers_.wait(completed, std::memory_order_acquire);
+            completed = completedWorkers_.load(std::memory_order_acquire);
+        }
+
+        if (mainFailed || workerFailed_.load(std::memory_order_acquire))
             throw std::runtime_error("Parallel voice-render worker failed");
 
-        // Reduce worker buffers → master
-        if (cfg_.useParallelReduce && nWorkers >= 4) {
-            parallelReduce(left, right, n, nWorkers);
+        SimdWide::scaleAdd(left, mainL, 1.0f, frames);
+        SimdWide::scaleAdd(right, mainR, 1.0f, frames);
+
+        if (cfg_.useParallelReduce && activeWorkers >= 4) {
+            parallelReduce_(left, right, frames, activeWorkers);
         } else {
-            for (size_t w = 0; w < nWorkers; ++w) {
-                if (w * chunk >= nActive) continue;
+            for (size_t worker = 0; worker < activeWorkers; ++worker) {
 #if SFS_HAS_AVX2
                 if (cfg_.usePrefetchMix) {
-                    scaleAdd_prefetch(left, workerL_[w].data(), 1.0f, n);
-                    scaleAdd_prefetch(right, workerR_[w].data(), 1.0f, n);
+                    scaleAdd_prefetch(left, workerL_[worker].data(), 1.0f, frames);
+                    scaleAdd_prefetch(right, workerR_[worker].data(), 1.0f, frames);
                 } else
 #endif
                 {
-                    SimdWide::scaleAdd(left, workerL_[w].data(), 1.0f, n);
-                    SimdWide::scaleAdd(right, workerR_[w].data(), 1.0f, n);
+                    SimdWide::scaleAdd(left, workerL_[worker].data(), 1.0f, frames);
+                    SimdWide::scaleAdd(right, workerR_[worker].data(), 1.0f, frames);
                 }
             }
         }
     }
 
 private:
-    void ensureWorkers(size_t n) {
-        workerL_.resize(n);
-        workerR_.resize(n);
-        workerStats_ = std::make_unique<PaddedAtomicU64[]>(n);
-        for (size_t i = 0; i < n; ++i) {
-            workerL_[i].resize(512);
-            workerR_[i].resize(512);
-            workerStats_[i].value.store(0, std::memory_order_relaxed);
+    using ProcessFunction = void (*)(void*, size_t, float*, float*, size_t);
+
+    template <typename Callable>
+    static void invokeProcess_(void* context, size_t voiceIndex,
+                               float* left, float* right,
+                               size_t frames) {
+        (*static_cast<Callable*>(context))(
+            voiceIndex, left, right, frames);
+    }
+
+    template <typename ProcessFn>
+    void renderSerial_(const size_t* activeIdx, size_t nActive,
+                       float* left, float* right, size_t frames,
+                       ProcessFn&& processVoiceBlock) {
+        alignas(32) float voiceL[512];
+        alignas(32) float voiceR[512];
+        for (size_t index = 0; index < nActive; ++index) {
+            processVoiceBlock(activeIdx[index], voiceL, voiceR, frames);
+#if SFS_HAS_AVX2
+            if (cfg_.usePrefetchMix) {
+                scaleAdd_prefetch(left, voiceL, 1.0f, frames);
+                scaleAdd_prefetch(right, voiceR, 1.0f, frames);
+            } else
+#endif
+            {
+                SimdWide::scaleAdd(left, voiceL, 1.0f, frames);
+                SimdWide::scaleAdd(right, voiceR, 1.0f, frames);
+            }
         }
     }
 
-    // Tree reduction: pair workers, SIMD add, then into master
-    void parallelReduce(float* left, float* right, size_t n, size_t nWorkers) {
-        // First level: pairwise add into even workers (serial on main — buffers small)
+    void ensureWorkers_(size_t count) {
+        workerL_.resize(count);
+        workerR_.resize(count);
+        workerStats_ = std::make_unique<PaddedAtomicU64[]>(count);
+        for (size_t worker = 0; worker < count; ++worker) {
+            workerL_[worker].resize(512);
+            workerR_[worker].resize(512);
+            workerStats_[worker].value.store(0, std::memory_order_relaxed);
+        }
+    }
+
+    void stopWorkers_() noexcept {
+        if (workerThreads_.empty())
+            return;
+        stopping_.store(true, std::memory_order_release);
+        dispatchGeneration_.fetch_add(1, std::memory_order_release);
+        dispatchGeneration_.notify_all();
+        for (auto& worker : workerThreads_)
+            if (worker.joinable())
+                worker.join();
+        workerThreads_.clear();
+    }
+
+    void workerLoop_(size_t workerIndex) noexcept {
+        uint64_t observedGeneration = 0;
+        for (;;) {
+            const uint64_t generation =
+                dispatchGeneration_.load(std::memory_order_acquire);
+            if (generation == observedGeneration) {
+                dispatchGeneration_.wait(
+                    observedGeneration, std::memory_order_acquire);
+                continue;
+            }
+            observedGeneration = generation;
+
+            if (stopping_.load(std::memory_order_acquire))
+                return;
+            if (workerIndex >= dispatchWorkerCount_)
+                continue;
+
+            const size_t begin = (workerIndex + 1) * dispatchChunk_;
+            const size_t end = std::min(
+                begin + dispatchChunk_, dispatchActiveCount_);
+            float* const outL = workerL_[workerIndex].data();
+            float* const outR = workerR_[workerIndex].data();
+            Simd::clear(outL, dispatchFrames_);
+            Simd::clear(outR, dispatchFrames_);
+
+            alignas(32) float voiceL[512];
+            alignas(32) float voiceR[512];
+            try {
+                for (size_t index = begin; index < end; ++index) {
+                    dispatchFunction_(
+                        dispatchContext_, dispatchActiveIdx_[index],
+                        voiceL, voiceR, dispatchFrames_);
+#if SFS_HAS_AVX2
+                    scaleAdd_prefetch(
+                        outL, voiceL, 1.0f, dispatchFrames_);
+                    scaleAdd_prefetch(
+                        outR, voiceR, 1.0f, dispatchFrames_);
+#else
+                    SimdWide::scaleAdd(
+                        outL, voiceL, 1.0f, dispatchFrames_);
+                    SimdWide::scaleAdd(
+                        outR, voiceR, 1.0f, dispatchFrames_);
+#endif
+                }
+                workerStats_[workerIndex].value.fetch_add(
+                    end - begin, std::memory_order_relaxed);
+            } catch (...) {
+                workerFailed_.store(true, std::memory_order_release);
+                Simd::clear(outL, dispatchFrames_);
+                Simd::clear(outR, dispatchFrames_);
+            }
+
+            // Use an acquire-release RMW chain so the callback's final acquire
+            // observes writes from every worker, not just the final worker.
+            completedWorkers_.fetch_add(1, std::memory_order_acq_rel);
+            completedWorkers_.notify_one();
+        }
+    }
+
+    void parallelReduce_(float* left, float* right,
+                         size_t frames, size_t workers) noexcept {
         size_t step = 1;
-        while (step < nWorkers) {
-            for (size_t w = 0; w + step < nWorkers; w += 2 * step) {
-                SimdWide::scaleAdd(workerL_[w].data(), workerL_[w + step].data(), 1.0f, n);
-                SimdWide::scaleAdd(workerR_[w].data(), workerR_[w + step].data(), 1.0f, n);
+        while (step < workers) {
+            for (size_t worker = 0; worker + step < workers;
+                 worker += 2 * step) {
+                SimdWide::scaleAdd(
+                    workerL_[worker].data(),
+                    workerL_[worker + step].data(), 1.0f, frames);
+                SimdWide::scaleAdd(
+                    workerR_[worker].data(),
+                    workerR_[worker + step].data(), 1.0f, frames);
             }
             step *= 2;
         }
-        SimdWide::scaleAdd(left, workerL_[0].data(), 1.0f, n);
-        SimdWide::scaleAdd(right, workerR_[0].data(), 1.0f, n);
+        SimdWide::scaleAdd(left, workerL_[0].data(), 1.0f, frames);
+        SimdWide::scaleAdd(right, workerR_[0].data(), 1.0f, frames);
     }
 
     ParallelRenderConfig cfg_;
-    std::unique_ptr<ThreadPool> pool_;
+    std::vector<std::thread> workerThreads_;
     std::vector<AlignedFloatBuffer> workerL_;
     std::vector<AlignedFloatBuffer> workerR_;
-    // Per-worker touch counters (debug/profile) — each on own cache line
     std::unique_ptr<PaddedAtomicU64[]> workerStats_;
-};
 
+    // One render call at a time is expected for each audio engine instance.
+    // Generation release/acquire publishes this callback-owned job snapshot.
+    std::atomic<uint64_t> dispatchGeneration_{0};
+    std::atomic<size_t> completedWorkers_{0};
+    std::atomic<bool> stopping_{false};
+    std::atomic<bool> workerFailed_{false};
+    const size_t* dispatchActiveIdx_ = nullptr;
+    size_t dispatchActiveCount_ = 0;
+    size_t dispatchFrames_ = 0;
+    size_t dispatchChunk_ = 0;
+    size_t dispatchWorkerCount_ = 0;
+    ProcessFunction dispatchFunction_ = nullptr;
+    void* dispatchContext_ = nullptr;
+};
 
 // Parallel for-loop helper for offline measurement (index space)
 inline void parallelFor(size_t begin, size_t end, ThreadPool& pool,
