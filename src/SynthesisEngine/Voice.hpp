@@ -55,8 +55,13 @@ public:
             ? clamp(key.onsetDelayMs, 0.0f, 250.0f) : 0.0f;
         onsetDelayFramesRemaining_ = static_cast<size_t>(std::ceil(
             onsetDelayMs * 0.001f * std::max(sampleRate_, 1.0f)));
-        pendingKeyOnTrigger_ = true;
         pendingKeyOnNoiseGain_ = key.keyOffNoiseGain * 2.0f;
+        pendingKeyOnTrigger_ = onsetDelayFramesRemaining_ > 0;
+        if (!pendingKeyOnTrigger_) {
+            // Preserve immediate key-on behavior for ordinary samples.
+            mech_.triggerKeyOn(velocity_, pendingKeyOnNoiseGain_);
+            pendingKeyOnNoiseGain_ = 0.0f;
+        }
         masterGain_ = masterGain;
         baseFundamentalHz_ = key.fundamentalHz * centsToRatio(ev.detuneCents);
 
@@ -131,7 +136,7 @@ public:
         if (state_ == VoiceState::Idle || state_ == VoiceState::Finished) return;
         // A key released before the measured acoustic onset must not produce a
         // late phantom note after its MIDI Note Off has already arrived.
-        if (onsetDelayFramesRemaining_ > 0) {
+        if (pendingKeyOnTrigger_) {
             forceOff();
             return;
         }
