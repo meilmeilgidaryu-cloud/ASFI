@@ -259,7 +259,14 @@ private:
             }
         }
 
-        return sample * gain_ * masterGain_ * velocity_;
+        // The measured multi-stage envelope captures the instrument's
+        // broad-band decay over the full recording. The resonator lanes add
+        // the per-partial damping; applying both layers avoids the static,
+        // indefinitely uniform harmonic spectrum of the first renderer.
+        const float measuredDecay = key_
+            ? clamp(key_->decay.evaluate(age_), 0.0f, 1.0f)
+            : 1.0f;
+        return sample * measuredDecay * gain_ * masterGain_ * velocity_;
     }
     ResonatorSoA soa_;          // SIMD SoA partial bank
     ModalBank modal_;
