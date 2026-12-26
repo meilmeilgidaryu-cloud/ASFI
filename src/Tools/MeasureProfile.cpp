@@ -1,4 +1,5 @@
 #include "MeasurementEngine/MeasurementEngine.hpp"
+#include "Audio/PcmSampleLoader.hpp"
 #include "Core/InstrumentProfile.hpp"
 #include "VoiceManager/VoiceManager.hpp"
 
@@ -113,6 +114,54 @@ std::string pathToUtf8(const std::filesystem::path& path) {
                        value.size());
 }
 
+bool makeSamplePathsPortable(sfs::InstrumentProfile& profile,
+                              const std::filesystem::path& sampleRoot) {
+    std::error_code error;
+    const auto root = std::filesystem::weakly_canonical(sampleRoot, error);
+    if (error || root.empty())
+        return false;
+
+    const auto convert = [&](std::string& storedPath) {
+        if (storedPath.empty())
+            return true;
+        auto source = std::filesystem::weakly_canonical(
+            std::filesystem::u8path(storedPath), error);
+        if (error) {
+            error.clear();
+            source = std::filesystem::u8path(storedPath).lexically_normal();
+        }
+        auto relative = source.lexically_relative(root);
+        if (relative.empty() || relative.is_absolute())
+            return false;
+        for (const auto& component : relative) {
+            if (component == "..")
+                return false;
+        }
+        storedPath = pathToUtf8(relative);
+        return !storedPath.empty();
+    };
+
+    for (auto& takeSet : profile.keyVelocityTakes) {
+        for (auto& take : takeSet.takes) {
+            if (!convert(take.samplePath))
+                return false;
+        }
+    }
+    for (auto& micTakes : profile.micKeyVelocityTakes) {
+        for (auto& takeSet : micTakes) {
+            for (auto& take : takeSet.takes) {
+                if (!convert(take.samplePath))
+                    return false;
+            }
+        }
+    }
+    for (auto& event : profile.sampleEventTakes) {
+        if (!convert(event.sourcePath))
+            return false;
+    }
+    return true;
+}
+
 bool renderAndValidateKawaiProfile(
     const sfs::InstrumentProfile& profile,
     const std::string& presetPath) {
@@ -125,10 +174,13 @@ bool renderAndValidateKawaiProfile(
 
     size_t playableNotes = 0;
     size_t velocityVariantNotes = 0;
+    size_t pcmPlayableNotes = 0;
     for (int midiNote = sfs::kMidiNoteMin;
          midiNote <= sfs::kMidiNoteMax; ++midiNote) {
         const auto soft = synth.blendedKey(midiNote, 32);
         const auto hard = synth.blendedKey(midiNote, 112);
+        if (soft.runtimePcmAudio && hard.runtimePcmAudio)
+            ++pcmPlayableNotes;
         if (soft.partials.empty() || hard.partials.empty() ||
             !std::isfinite(soft.fundamentalHz) ||
             !std::isfinite(hard.fundamentalHz) ||
@@ -169,9 +221,13 @@ bool renderAndValidateKawaiProfile(
 
     std::cout << "[ASFI] SYNTHESIS COVERAGE: playable-notes="
               << playableNotes << "/" << sfs::kNumKeys
-              << " velocity-variant-notes=" << velocityVariantNotes << "\n";
-    if (playableNotes != sfs::kNumKeys || velocityVariantNotes < 20) {
-        std::cerr << "[ASFI] ERROR: synthesis coverage/velocity routing failed.\n";
+              << " velocity-variant-notes=" << velocityVariantNotes
+              << " pcm-playable-notes=" << pcmPlayableNotes
+              << "/" << sfs::kNumKeys << "\n";
+    if (playableNotes != sfs::kNumKeys ||
+        velocityVariantNotes < 20 ||
+        pcmPlayableNotes != sfs::kNumKeys) {
+        std::cerr << "[ASFI] ERROR: synthesis coverage/velocity/PCM routing failed.\n";
         return false;
     }
 
@@ -310,6 +366,29 @@ int wmain(int argc, wchar_t** argv) {
         profile.model = "Grand Piano, Kawai";
         profile.isValidated = profile.overallConfidence > 0.0f;
 
+        const std::filesystem::path sampleRoot =
+            std::filesystem::u8path(sampleDirectory);
+        auto pcmReport = sfs::PcmSampleLoader::attach(
+            profile, {sampleRoot});
+        std::cout << "[ASFI] PCM SOURCE ASSETS: references="
+                  << pcmReport.takeReferences
+                  << " loaded-references=" << pcmReport.loadedTakeReferences
+                  << " unique-files=" << pcmReport.loadedFiles
+                  << " decoded-MiB=" << (pcmReport.decodedBytes / (1024 * 1024))
+                  << " missing=" << pcmReport.missingTakeReferences << "\n";
+        if (!pcmReport.hasSampleReferences() || !pcmReport.complete()) {
+            for (const auto& error : pcmReport.errors)
+                std::cerr << "[ASFI] PCM ERROR: " << error << "\n";
+            std::cerr << "[ASFI] ERROR: original PCM source assets could not "
+                         "all be loaded. Refusing to ship a synthetic-only Kawai preset.\n";
+            return 8;
+        }
+        if (!makeSamplePathsPortable(profile, sampleRoot)) {
+            std::cerr << "[ASFI] ERROR: could not convert Kawai source paths "
+                         "to portable paths relative to the sample-content root.\n";
+            return 9;
+        }
+
         struct ProfileMetrics {
             size_t tonalKeys = 0;
             size_t velocityKeys = 0;
@@ -388,6 +467,21 @@ int wmain(int argc, wchar_t** argv) {
             verify.numKeys != sfs::kNumKeys) {
             std::cerr << "[ASFI] ERROR: saved preset failed round-trip validation.\n";
             return 4;
+        }
+
+        const auto roundTripPcm = sfs::PcmSampleLoader::attach(
+            verify, {sampleRoot});
+        std::cout << "[ASFI] PCM ROUND-TRIP: references="
+                  << roundTripPcm.takeReferences
+                  << " loaded=" << roundTripPcm.loadedTakeReferences
+                  << " unique-files=" << roundTripPcm.loadedFiles
+                  << " missing=" << roundTripPcm.missingTakeReferences << "\n";
+        if (!roundTripPcm.complete()) {
+            for (const auto& error : roundTripPcm.errors)
+                std::cerr << "[ASFI] PCM ROUND-TRIP ERROR: " << error << "\n";
+            std::cerr << "[ASFI] ERROR: PCM assets could not be reattached "
+                         "after preset serialization.\n";
+            return 10;
         }
 
         const ProfileMetrics savedMetrics = collectMetrics(verify);
