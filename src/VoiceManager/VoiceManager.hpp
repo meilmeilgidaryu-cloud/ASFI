@@ -11,6 +11,7 @@
 #include "Core/ParallelRenderer.hpp"
 #include "SynthesisEngine/Voice.hpp"
 #include "SynthesisEngine/SympatheticResonance.hpp"
+#include "SynthesisEngine/StringExcitation.hpp"
 #include <array>
 #include <vector>
 #include <memory>
@@ -54,6 +55,8 @@ public:
         sympatheticFrequencies_.reserve(SympatheticResonance::kMaxSympathetic);
         sympatheticDecayRates_.reserve(SympatheticResonance::kMaxSympathetic);
         sympatheticMidiNotes_.reserve(SympatheticResonance::kMaxSympathetic);
+        sympatheticStringIndices_.reserve(SympatheticResonance::kMaxSympathetic);
+        sympatheticStringGains_.reserve(SympatheticResonance::kMaxSympathetic);
         heldNotes_.fill(false);
         sustainHeldVoices_.fill(false);
         sustainReleaseVelocity_.fill(0.5f);
@@ -1391,13 +1394,12 @@ private:
         return false;
     }
 
-    static float sympatheticDecayForKey_(const KeyProfile& key) noexcept {
-        // Use the measured damping of the partial closest to the fundamental.
-        // A harmonic/upper partial has a different decay and must not stand in
-        // for the open string when its fundamental is present.
-        const Partial* fundamental = nullptr;
+    static size_t sympatheticFundamentalPartialIndex_(
+        const KeyProfile& key) noexcept {
+        size_t bestIndex = key.partials.size();
         float bestRatioError = std::numeric_limits<float>::max();
-        for (const auto& partial : key.partials) {
+        for (size_t index = 0; index < key.partials.size(); ++index) {
+            const auto& partial = key.partials[index];
             if (!std::isfinite(partial.frequencyRatio) ||
                 partial.frequencyRatio < 0.85f ||
                 partial.frequencyRatio > 1.15f ||
@@ -1409,15 +1411,22 @@ private:
             const float ratioError = std::abs(partial.frequencyRatio - 1.0f);
             if (ratioError < bestRatioError) {
                 bestRatioError = ratioError;
-                fundamental = &partial;
+                bestIndex = index;
             }
         }
-        if (fundamental)
-            return fundamental->decayRate;
+        return bestIndex;
+    }
+
+    static float sympatheticDecayForKey_(const KeyProfile& key) noexcept {
+        // Prefer the measured fundamental partial; its decay is more
+        // representative of the open string than an upper harmonic.
+        const size_t fundamentalIndex =
+            sympatheticFundamentalPartialIndex_(key);
+        if (fundamentalIndex < key.partials.size())
+            return key.partials[fundamentalIndex].decayRate;
 
         // Sparse profiles may not contain a separable fundamental partial.
-        // In that case, use the first measured broadband envelope stage if it
-        // is valid; otherwise use the sympathetic bank's conservative fallback.
+        // Use the first measured broadband envelope stage when reliable.
         if (key.decay.numStages > 0) {
             const float measuredRate = key.decay.stages[0].rate;
             if (std::isfinite(measuredRate) &&
@@ -1425,6 +1434,36 @@ private:
                 return measuredRate;
         }
         return 4.0f;
+    }
+
+    static int sympatheticStringCount_(
+        const KeyProfile& key,
+        size_t fundamentalIndex,
+        const UnisonPartialPhasors*& phasors) noexcept {
+        phasors = nullptr;
+        if (fundamentalIndex < key.partials.size()) {
+            phasors = StringExcitationModel::resolvePartialPhasors(
+                key, fundamentalIndex);
+        }
+        if (phasors)
+            return std::clamp<int>(phasors->stringCount, 1, 3);
+
+        const int candidateCount = std::clamp(key.numStrings, 1, 3);
+        if (candidateCount <= 1)
+            return 1;
+
+        // If phase decomposition is not confident, only expand to separate
+        // strings when the independent measured tuning offsets are distinct.
+        // A default all-zero detune map is a single composite resonance.
+        for (int stringIndex = 1; stringIndex < candidateCount; ++stringIndex) {
+            if (!std::isfinite(key.stringDetuneCents[stringIndex]) ||
+                !std::isfinite(key.stringDetuneCents[0]))
+                continue;
+            if (std::abs(key.stringDetuneCents[stringIndex] -
+                         key.stringDetuneCents[0]) >= 0.05f)
+                return candidateCount;
+        }
+        return 1;
     }
 
     void updateSympatheticFromProfile() {
@@ -1436,6 +1475,8 @@ private:
             sympatheticFrequencies_.clear();
             sympatheticDecayRates_.clear();
             sympatheticMidiNotes_.clear();
+            sympatheticStringIndices_.clear();
+            sympatheticStringGains_.clear();
             return;
         }
 
@@ -1448,9 +1489,12 @@ private:
         sympatheticFrequencies_.clear();
         sympatheticDecayRates_.clear();
         sympatheticMidiNotes_.clear();
+        sympatheticStringIndices_.clear();
+        sympatheticStringGains_.clear();
 
-        // A fully depressed sustain pedal lifts every damper. Model every
-        // measured piano string, not only the keys currently held down.
+        // A fully depressed sustain pedal lifts every damper. Register each
+        // measured open string, retaining the unison detuning and per-string
+        // amplitude weights whenever their decomposition is trustworthy.
         // Iterate the fixed profile array directly so malformed numKeys
         // metadata can never index beyond its 88 stored key records.
         const int keyCount = std::clamp(
@@ -1468,14 +1512,49 @@ private:
                 key.fundamentalHz >= sampleRate_ * 0.49f)
                 continue;
 
-            sympatheticMidiNotes_.push_back(midiNote);
-            sympatheticFrequencies_.push_back(key.fundamentalHz);
-            sympatheticDecayRates_.push_back(sympatheticDecayForKey_(key));
+            const size_t fundamentalIndex =
+                sympatheticFundamentalPartialIndex_(key);
+            const UnisonPartialPhasors* phasors = nullptr;
+            const int stringCount = sympatheticStringCount_(
+                key, fundamentalIndex, phasors);
+            const float fallbackStringGain = 1.0f /
+                std::sqrt(static_cast<float>(stringCount));
+            for (int stringIndex = 0;
+                 stringIndex < stringCount &&
+                 sympatheticFrequencies_.size() <
+                    SympatheticResonance::kMaxSympathetic;
+                 ++stringIndex) {
+                float frequency = StringExcitationModel::frequencyWithDetuning(
+                    key.fundamentalHz, key.stringDetuneCents[stringIndex]);
+                if (phasors && fundamentalIndex < key.partials.size()) {
+                    // Per-partial phasor ratios are the direct measured string
+                    // frequencies. Preserve them instead of collapsing the
+                    // detuned unison back to a single center frequency.
+                    frequency = key.fundamentalHz *
+                        key.partials[fundamentalIndex].frequencyRatio *
+                        phasors->frequencyRatios[stringIndex];
+                }
+                if (!std::isfinite(frequency) ||
+                    frequency < 20.0f ||
+                    frequency >= sampleRate_ * 0.49f)
+                    continue;
+
+                const float stringGain = phasors
+                    ? phasors->amplitudeWeights[stringIndex]
+                    : fallbackStringGain;
+                sympatheticMidiNotes_.push_back(midiNote);
+                sympatheticFrequencies_.push_back(frequency);
+                sympatheticDecayRates_.push_back(
+                    sympatheticDecayForKey_(key));
+                sympatheticStringIndices_.push_back(stringIndex);
+                sympatheticStringGains_.push_back(stringGain);
+            }
         }
         sympathetic_.setPedalAmount(sustainPedal_);
         sympathetic_.updateOpenStrings(
             sympatheticFrequencies_, sympatheticDecayRates_,
-            sympatheticMidiNotes_,
+            sympatheticMidiNotes_, sympatheticStringIndices_,
+            sympatheticStringGains_,
             profile_->pedal.sympatheticGain * sympatheticGainScale_);
     }
 
@@ -1513,6 +1592,8 @@ private:
     std::vector<float> sympatheticFrequencies_;
     std::vector<float> sympatheticDecayRates_;
     std::vector<int> sympatheticMidiNotes_;
+    std::vector<int> sympatheticStringIndices_;
+    std::vector<float> sympatheticStringGains_;
     float sampleRate_ = 48000.0f;
     size_t maxVoices_ = kDefaultPolyphony;
     size_t activeCount_ = 0;
