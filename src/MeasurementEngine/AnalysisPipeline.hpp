@@ -434,8 +434,11 @@ public:
         result.numStrings = estimatedMidi < 30 ? 1
             : (estimatedMidi < 50 ? 2 : 3);
         if (result.numStrings > 1) {
-            const PartialRefiner::RefinedPartial* unisonProbe = nullptr;
-            float bestProbeScore = 0.0f;
+            // Require the same split-string tuning to be visible in two
+            // independent upper partials. A lone close peak can be a body
+            // resonance or transient sideband rather than a piano string.
+            std::array<const PartialRefiner::RefinedPartial*, 2> probes{};
+            std::array<float, 2> probeScores{};
             for (const auto& partial : refined) {
                 const float ratio = partial.frequency / measuredF0;
                 if (!std::isfinite(ratio) || ratio < 2.5f || ratio > 8.5f ||
@@ -445,19 +448,50 @@ public:
                     continue;
                 const float score = partial.amplitude *
                     clamp(partial.confidence, 0.0f, 1.0f);
-                if (score > bestProbeScore) {
-                    bestProbeScore = score;
-                    unisonProbe = &partial;
+                if (score <= 0.0f)
+                    continue;
+
+                const bool distinctFromFirst = !probes[0] ||
+                    std::abs(partial.frequency - probes[0]->frequency) >
+                        measuredF0 * 0.35f;
+                if (distinctFromFirst && score > probeScores[0]) {
+                    probes[1] = probes[0];
+                    probeScores[1] = probeScores[0];
+                    probes[0] = &partial;
+                    probeScores[0] = score;
+                } else if (distinctFromFirst && score > probeScores[1]) {
+                    probes[1] = &partial;
+                    probeScores[1] = score;
+                } else if (!distinctFromFirst && score > probeScores[0]) {
+                    probes[0] = &partial;
+                    probeScores[0] = score;
                 }
             }
-            if (unisonProbe) {
-                const auto unison = UnisonDetuneEstimator::estimate(
-                    samples, numSamples, sampleRate,
-                    unisonProbe->frequency, result.numStrings,
-                    result.onsetDelayMs, result.attackTime);
-                if (unison.measured) {
-                    result.stringDetuneCents = unison.detuneCents;
-                    result.stringDetuningMeasured = true;
+
+            if (probes[0] && probes[1]) {
+                const auto firstUnison = UnisonDetuneEstimator::estimate(
+                    samples, numSamples, sampleRate, probes[0]->frequency,
+                    result.numStrings, result.onsetDelayMs, result.attackTime);
+                const auto secondUnison = UnisonDetuneEstimator::estimate(
+                    samples, numSamples, sampleRate, probes[1]->frequency,
+                    result.numStrings, result.onsetDelayMs, result.attackTime);
+                if (firstUnison.measured && secondUnison.measured) {
+                    float maximumOffsetMismatch = 0.0f;
+                    std::array<float, 3> averagedOffsets{};
+                    for (size_t stringIndex = 0;
+                         stringIndex < averagedOffsets.size(); ++stringIndex) {
+                        maximumOffsetMismatch = std::max(
+                            maximumOffsetMismatch,
+                            std::abs(firstUnison.detuneCents[stringIndex] -
+                                     secondUnison.detuneCents[stringIndex]));
+                        averagedOffsets[stringIndex] = 0.5f *
+                            (firstUnison.detuneCents[stringIndex] +
+                             secondUnison.detuneCents[stringIndex]);
+                    }
+                    if (maximumOffsetMismatch <= 1.0f) {
+                        result.stringDetuneCents = averagedOffsets;
+                        result.stringDetuningMeasured = true;
+                    }
                 }
             }
         }
