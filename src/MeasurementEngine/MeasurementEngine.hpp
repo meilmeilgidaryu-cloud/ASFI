@@ -371,8 +371,12 @@ public:
                 size_t discovered, const std::string& path) {
                 if (cancellationRequested())
                     throw std::runtime_error("Measurement cancelled");
-                if (!progressDue_(discoveryLastReport, discovered, 0))
+                const auto now = std::chrono::steady_clock::now();
+                if (discovered != 1 &&
+                    now - discoveryLastReport <
+                        std::chrono::milliseconds(250))
                     return;
+                discoveryLastReport = now;
                 emitProgress_(
                     0.06f, "Discovering audio files",
                     "Discovered " + std::to_string(discovered) +
