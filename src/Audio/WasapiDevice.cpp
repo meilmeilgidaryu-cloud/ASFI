@@ -17,6 +17,37 @@
 
 namespace sfs {
 
+void WasapiDevice::resetPerformanceStats_() noexcept {
+    callbackCount_.store(0, std::memory_order_relaxed);
+    renderDeadlineMisses_.store(0, std::memory_order_relaxed);
+    callbackDeadlineMisses_.store(0, std::memory_order_relaxed);
+    noFramesAvailableWakeups_.store(0, std::memory_order_relaxed);
+    getBufferFailures_.store(0, std::memory_order_relaxed);
+    releaseBufferFailures_.store(0, std::memory_order_relaxed);
+    lastFramesAvailable_.store(0, std::memory_order_relaxed);
+    lastPaddingFrames_.store(0, std::memory_order_relaxed);
+    lastBudgetMs_.store(0.0f, std::memory_order_relaxed);
+    lastRenderMs_.store(0.0f, std::memory_order_relaxed);
+    maxRenderMs_.store(0.0f, std::memory_order_relaxed);
+    lastCallbackMs_.store(0.0f, std::memory_order_relaxed);
+    maxCallbackMs_.store(0.0f, std::memory_order_relaxed);
+    lastRenderLoad_.store(0.0f, std::memory_order_relaxed);
+    maxRenderLoad_.store(0.0f, std::memory_order_relaxed);
+    lastCallbackLoad_.store(0.0f, std::memory_order_relaxed);
+    maxCallbackLoad_.store(0.0f, std::memory_order_relaxed);
+    cpuLoad_.store(0.0f, std::memory_order_relaxed);
+}
+
+void WasapiDevice::updateMaximum_(std::atomic<float>& target,
+                                  float value) noexcept {
+    float observed = target.load(std::memory_order_relaxed);
+    while (observed < value &&
+           !target.compare_exchange_weak(
+               observed, value, std::memory_order_relaxed,
+               std::memory_order_relaxed)) {
+    }
+}
+
 #ifdef _WIN32
 namespace {
 
@@ -161,7 +192,7 @@ bool WasapiDevice::initialize(const AudioSettings& settings,
     callback_ = callback;
     actualSampleRate_ = settings.sampleRate;
     actualBufferSize_ = settings.bufferSize;
-    cpuLoad_.store(0.0f, std::memory_order_relaxed);
+    resetPerformanceStats_();
 
 #ifdef _WIN32
     // The render loop is event driven. Create both handles before initializing
@@ -431,6 +462,10 @@ void WasapiDevice::audioThreadFunc() {
             break;
         }
 
+        // Measure work after the event wake, separately from the synthesizer
+        // callback. This includes WASAPI service calls and output conversion.
+        const auto eventBegin = std::chrono::steady_clock::now();
+
         if (!client_ || !renderClient_ || !mixFormat_) {
             markDeviceUnavailable();
             break;
@@ -446,12 +481,19 @@ void WasapiDevice::audioThreadFunc() {
         }
 
         const UINT32 framesAvailable = bufferFrameCount_ - padding;
-        if (framesAvailable == 0 || framesAvailable > capacity)
+        if (framesAvailable == 0) {
+            noFramesAvailableWakeups_.fetch_add(1, std::memory_order_relaxed);
             continue;
+        }
+        if (framesAvailable > capacity) {
+            noFramesAvailableWakeups_.fetch_add(1, std::memory_order_relaxed);
+            continue;
+        }
 
         BYTE* data = nullptr;
         hr = renderClient_->GetBuffer(framesAvailable, &data);
         if (FAILED(hr) || !data) {
+            getBufferFailures_.fetch_add(1, std::memory_order_relaxed);
             markDeviceUnavailable();
             break;
         }
@@ -475,9 +517,18 @@ void WasapiDevice::audioThreadFunc() {
             ? 1000.0f * static_cast<float>(framesAvailable) /
               static_cast<float>(actualSampleRate_)
             : 0.0f;
-        cpuLoad_.store(budgetMs > 0.0f
-            ? clamp(blockMs / budgetMs, 0.0f, 2.0f) : 0.0f,
-            std::memory_order_relaxed);
+        const float renderLoad = budgetMs > 0.0f
+            ? clamp(blockMs / budgetMs, 0.0f, 2.0f) : 0.0f;
+        cpuLoad_.store(renderLoad, std::memory_order_relaxed);
+        lastFramesAvailable_.store(framesAvailable, std::memory_order_relaxed);
+        lastPaddingFrames_.store(padding, std::memory_order_relaxed);
+        lastBudgetMs_.store(budgetMs, std::memory_order_relaxed);
+        lastRenderMs_.store(blockMs, std::memory_order_relaxed);
+        lastRenderLoad_.store(renderLoad, std::memory_order_relaxed);
+        updateMaximum_(maxRenderMs_, blockMs);
+        updateMaximum_(maxRenderLoad_, renderLoad);
+        if (budgetMs > 0.0f && blockMs > budgetMs)
+            renderDeadlineMisses_.fetch_add(1, std::memory_order_relaxed);
 
         const WAVEFORMATEX* format = mixFormat_;
         const int channels = static_cast<int>(format->nChannels);
@@ -544,9 +595,24 @@ void WasapiDevice::audioThreadFunc() {
 
         hr = renderClient_->ReleaseBuffer(framesAvailable, 0);
         if (FAILED(hr)) {
+            releaseBufferFailures_.fetch_add(1, std::memory_order_relaxed);
             markDeviceUnavailable();
             break;
         }
+
+        const auto eventEnd = std::chrono::steady_clock::now();
+        const float callbackMs =
+            std::chrono::duration<float, std::milli>(
+                eventEnd - eventBegin).count();
+        const float callbackLoad = budgetMs > 0.0f
+            ? clamp(callbackMs / budgetMs, 0.0f, 4.0f) : 0.0f;
+        lastCallbackMs_.store(callbackMs, std::memory_order_relaxed);
+        lastCallbackLoad_.store(callbackLoad, std::memory_order_relaxed);
+        updateMaximum_(maxCallbackMs_, callbackMs);
+        updateMaximum_(maxCallbackLoad_, callbackLoad);
+        callbackCount_.fetch_add(1, std::memory_order_relaxed);
+        if (budgetMs > 0.0f && callbackMs > budgetMs)
+            callbackDeadlineMisses_.fetch_add(1, std::memory_order_relaxed);
     }
 
     if (mmcssHandle)
