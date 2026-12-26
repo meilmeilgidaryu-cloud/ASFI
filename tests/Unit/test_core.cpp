@@ -1998,6 +1998,24 @@ int main() {
     for (float sample : cancelledL) assert(sample == 0.0f);
     for (float sample : cancelledR) assert(sample == 0.0f);
 
+    // A Note Off on the exact frame boundary where the delay expires must
+    // cancel the still-pending trigger too; no delayed hammer transient may
+    // appear on the following render call.
+    Voice boundaryCancelledVoice;
+    boundaryCancelledVoice.prepare(48000.0f);
+    boundaryCancelledVoice.setMechanicalNoiseGain(0.0f);
+    boundaryCancelledVoice.noteOn(delayedOnsetNote, softVelocityKey, {});
+    std::array<float, measuredDelayFrames> boundaryDelayL{};
+    std::array<float, measuredDelayFrames> boundaryDelayR{};
+    boundaryCancelledVoice.processBlock(
+        boundaryDelayL.data(), boundaryDelayR.data(), measuredDelayFrames);
+    boundaryCancelledVoice.noteOff();
+    assert(!boundaryCancelledVoice.isActive());
+    boundaryCancelledVoice.processBlock(
+        cancelledL.data(), cancelledR.data(), cancelledL.size());
+    for (float sample : cancelledL) assert(sample == 0.0f);
+    for (float sample : cancelledR) assert(sample == 0.0f);
+
     // MIDI notes between sparse recorded anchors transpose the nearest
     // instrument-specific profile rather than falling back to the generic
     // default piano frequency and spectrum.
