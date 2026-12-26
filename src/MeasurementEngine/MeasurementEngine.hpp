@@ -633,7 +633,9 @@ public:
                     key.bodyModes = tonal.bodyModes;
                     key.decay = tonal.decay;
                     key.residual = tonal.residual;
+                    key.onsetDelayMs = tonal.onsetDelayMs;
                     key.attackTime = tonal.attackTime;
+                    key.hasMeasuredAttackTiming = true;
                     key.releaseTime = tonal.releaseTime;
                     event.stereoPan = tonal.stereoPan;
                     event.stereoWidth = tonal.stereoWidth;
