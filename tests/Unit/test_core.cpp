@@ -1833,7 +1833,9 @@ int main() {
         neutralEnvelope.confidence = 1.0f;
         neutralEnvelope.residualScale[0] = 0.75f;
         neutralEnvelope.residualScale[1] = 1.25f;
-        assert(std::abs(neutralEnvelope.evaluate(0.03f) - 1.0f) < 1.0e-6f);
+        const float geometricMidpoint = std::sqrt(0.02f * 0.04f);
+        assert(std::abs(neutralEnvelope.evaluate(geometricMidpoint) -
+                        1.0f) < 1.0e-6f);
 
         const auto shortSource = PartialEnvelopeEstimator::estimate(
             signal.data(), 12000, sampleRate, 440.0f,
