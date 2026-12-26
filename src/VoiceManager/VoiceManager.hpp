@@ -543,9 +543,12 @@ private:
                 const float measuredRate = take.bandDecayRates[band];
                 if (std::isfinite(measuredRate) && measuredRate > 0.1f) {
                     const float differential = measuredRate - averageRate;
+                    // The Take-level multi-stage envelope already carries the
+                    // broadband decay. This lane should add only the measured
+                    // frequency-dependent deviation from that average, not
+                    // the legacy synthetic harmonic-number decay heuristic.
                     partial.decayRate = clamp(
-                        partial.decayRate + differential * 0.35f,
-                        0.05f, 2000.0f);
+                        0.1f + differential * 0.35f, 0.05f, 25.0f);
                 }
             }
         }
