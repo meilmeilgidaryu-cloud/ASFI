@@ -103,7 +103,9 @@ public:
         const std::string& rootDir) {
         KontaktAssetInventory inventory;
         std::error_code error;
-        const auto root = std::filesystem::u8path(rootDir);
+        const std::u8string rootUtf8(
+            reinterpret_cast<const char8_t*>(rootDir.data()), rootDir.size());
+        const auto root = std::filesystem::path(rootUtf8);
         std::filesystem::recursive_directory_iterator it(
             root, std::filesystem::directory_options::skip_permission_denied,
             error);
