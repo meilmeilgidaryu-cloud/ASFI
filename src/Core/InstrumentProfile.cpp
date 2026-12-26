@@ -421,6 +421,7 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
 
     for (int keyIndex = 0; keyIndex < profile.numKeys; ++keyIndex) {
         auto& key = profile.keys[static_cast<size_t>(keyIndex)];
+        key.onsetDelayMs = 0.0f;
         key.hasMeasuredAttackTiming = false;
         if (!readPod(key.fundamentalHz) ||
             !readPod(key.inharmonicityB) ||
@@ -518,6 +519,7 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
 
         for (auto& micKeys : profile.micKeys) {
             for (auto& key : micKeys) {
+                key.onsetDelayMs = 0.0f;
                 key.hasMeasuredAttackTiming = false;
                 if (!readPod(key.fundamentalHz) ||
                     !readPod(key.inharmonicityB) ||
@@ -678,6 +680,7 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
             return false;
         profile.sampleEventTakes.resize(sampleEventCount);
         const auto readEventTonalKey = [&](KeyProfile& key) {
+            key.onsetDelayMs = 0.0f;
             key.hasMeasuredAttackTiming = false;
             if (!readPod(key.fundamentalHz) ||
                 !readPod(key.inharmonicityB) ||
