@@ -24,6 +24,7 @@ namespace sfs {
 class VoiceManager {
 public:
     static constexpr size_t kMaxBlock = 512;
+    using EventTakeIndexByKey = std::array<std::vector<size_t>, kNumKeys>;
 
     void prepare(float sampleRate, size_t maxVoices = kDefaultPolyphony) {
         // Perform CPU capability probing before the first callback. Hot SIMD
@@ -299,6 +300,38 @@ public:
             }
         }
         return nullptr;
+    }
+
+    // Build both event indices in one profile pass. This function is called
+    // on profile changes (or by tests), never from the render callback.
+    static void buildMeasuredEventTakeIndices(
+        const InstrumentProfile& profile,
+        EventTakeIndexByKey& hammerByKey,
+        EventTakeIndexByKey& keyReleaseByKey) {
+        for (auto& indices : hammerByKey)
+            indices.clear();
+        for (auto& indices : keyReleaseByKey)
+            indices.clear();
+
+        const auto& events = profile.sampleEventTakes;
+        for (size_t index = 0; index < events.size(); ++index) {
+            const auto& event = events[index];
+            if (event.midiNote < kMidiNoteMin ||
+                event.midiNote > kMidiNoteMax ||
+                !event.hasAudioFeatures || !event.audioFeatures.measured ||
+                !std::isfinite(event.audioFeatures.rmsLevel) ||
+                event.audioFeatures.rmsLevel <= 1.0e-8f)
+                continue;
+
+            const size_t keyIndex =
+                static_cast<size_t>(event.midiNote - kMidiNoteMin);
+            if (event.eventType == SampleEventType::HammerAction) {
+                hammerByKey[keyIndex].push_back(index);
+            } else if (event.eventType == SampleEventType::KeyRelease ||
+                       event.eventType == SampleEventType::NoteRelease) {
+                keyReleaseByKey[keyIndex].push_back(index);
+            }
+        }
     }
 
     void setMicBlend(const MicBlendSettings& b) {
@@ -608,32 +641,15 @@ public:
 
 private:
     void rebuildEventTakeIndices_() {
-        for (auto& indices : hammerEventTakeIndices_)
-            indices.clear();
-        for (auto& indices : keyReleaseEventTakeIndices_)
-            indices.clear();
-        if (!profile_)
+        if (!profile_) {
+            for (auto& indices : hammerEventTakeIndices_)
+                indices.clear();
+            for (auto& indices : keyReleaseEventTakeIndices_)
+                indices.clear();
             return;
-
-        const auto& events = profile_->sampleEventTakes;
-        for (size_t index = 0; index < events.size(); ++index) {
-            const auto& event = events[index];
-            if (event.midiNote < kMidiNoteMin ||
-                event.midiNote > kMidiNoteMax ||
-                !event.hasAudioFeatures || !event.audioFeatures.measured ||
-                !std::isfinite(event.audioFeatures.rmsLevel) ||
-                event.audioFeatures.rmsLevel <= 1.0e-8f)
-                continue;
-
-            const size_t keyIndex =
-                static_cast<size_t>(event.midiNote - kMidiNoteMin);
-            if (event.eventType == SampleEventType::HammerAction) {
-                hammerEventTakeIndices_[keyIndex].push_back(index);
-            } else if (event.eventType == SampleEventType::KeyRelease ||
-                       event.eventType == SampleEventType::NoteRelease) {
-                keyReleaseEventTakeIndices_[keyIndex].push_back(index);
-            }
         }
+        buildMeasuredEventTakeIndices(
+            *profile_, hammerEventTakeIndices_, keyReleaseEventTakeIndices_);
     }
 
     NoiseStatistics eventNoiseFor_(
@@ -1858,8 +1874,8 @@ private:
         roundRobinCursors_{};
     std::array<uint32_t, kNumKeys> hammerEventTakeCursors_{};
     std::array<uint32_t, kNumKeys> keyReleaseEventTakeCursors_{};
-    std::array<std::vector<size_t>, kNumKeys> hammerEventTakeIndices_{};
-    std::array<std::vector<size_t>, kNumKeys> keyReleaseEventTakeIndices_{};
+    EventTakeIndexByKey hammerEventTakeIndices_{};
+    EventTakeIndexByKey keyReleaseEventTakeIndices_{};
     SympatheticResonance sympathetic_;
     const InstrumentProfile* profile_ = nullptr;
     MicBlendSettings micBlend_{};
