@@ -1171,7 +1171,8 @@ private:
                                    presetListCard_.right - 14, rowBottom);
         constexpr int rowHeight = 62;
         const int visibleRows = std::max(
-            1, (presetListViewport_.bottom - presetListViewport_.top) / rowHeight);
+            1, static_cast<int>(
+                (presetListViewport_.bottom - presetListViewport_.top) / rowHeight));
         const int maxOffset = std::max(
             0, static_cast<int>(browser.presets.size()) - visibleRows);
         presetScrollOffset_ = std::clamp(presetScrollOffset_, 0, maxOffset);
