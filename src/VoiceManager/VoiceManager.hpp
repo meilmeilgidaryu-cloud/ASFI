@@ -474,10 +474,13 @@ private:
                 maximumRms = std::max(maximumRms, take.rmsLevel);
         if (maximumRms <= 1.0e-8f || selected.rmsLevel <= 1.0e-8f)
             return 1.0f;
-        // Partial spectra are normalized per recording. Restore the measured
-        // layer-to-layer loudness relationship without carrying the source
-        // library's arbitrary global gain into the instrument output.
-        return clamp(selected.rmsLevel / maximumRms, 0.06f, 1.0f);
+        // Partial spectra are normalized per recording. Restore the
+        // layer-to-layer loudness relationship, but compress extreme sample
+        // level differences and preserve an audible pianissimo floor.
+        // Velocity is not multiplied again downstream for this measured Take.
+        const float relativeLevel = clamp(
+            selected.rmsLevel / maximumRms, 0.0f, 1.0f);
+        return clamp(std::sqrt(relativeLevel), 0.12f, 1.0f);
     }
 
     static void copyVelocityTakeInto_(
@@ -511,6 +514,7 @@ private:
         destination.decay = take.decay;
         destination.residual = take.residual;
         destination.confidence = take.confidence;
+        destination.hasMeasuredVelocityTake = true;
 
         const float layerGain = relativeTakeLevel_(takeSet, take);
         for (auto& partial : destination.partials)
