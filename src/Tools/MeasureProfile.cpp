@@ -56,7 +56,9 @@ void reportVelocityLayerPitchSpread(
     struct TakePitch {
         int velocityMin = 1;
         int velocityMax = 127;
-        double cents = 0.0;
+        double rawSourceCents = 0.0;
+        double sfzTuneCents = 0.0;
+        double mappedCents = 0.0;
         std::string source;
     };
 
@@ -72,10 +74,35 @@ void reportVelocityLayerPitchSpread(
                 !std::isfinite(take.fundamentalHz) ||
                 take.fundamentalHz <= 0.0f)
                 continue;
-            const double cents = 1200.0 * std::log2(
+            const double mappedCents = 1200.0 * std::log2(
                 static_cast<double>(take.fundamentalHz) / expectedHz);
-            if (!std::isfinite(cents))
+            if (!std::isfinite(mappedCents))
                 continue;
+
+            // SFZ tune/transpose metadata is encoded in the Take ID by the
+            // parser. Keep the actual sample's measured pitch separate from
+            // the mapped pitch so a velocity-layer discontinuity caused by
+            // an authored opcode is not misdiagnosed as a source recording
+            // mismatch. Missing metadata means an explicit zero-cent shift.
+            double sfzTuneCents = 0.0;
+            constexpr const char* kTuneMarker = "#tuneCents=";
+            const std::string marker = kTuneMarker;
+            const size_t tuneMarker = take.takeId.rfind(marker);
+            if (tuneMarker != std::string::npos) {
+                const std::string tuneText =
+                    take.takeId.substr(tuneMarker + marker.size());
+                try {
+                    size_t consumed = 0;
+                    const double parsed = std::stod(tuneText, &consumed);
+                    if (consumed == tuneText.size() &&
+                        std::isfinite(parsed) && std::abs(parsed) <= 2400.0)
+                        sfzTuneCents = parsed;
+                } catch (...) {
+                    // A malformed diagnostic suffix must not reject a valid
+                    // measured Take; report it as an unadjusted source sample.
+                }
+            }
+            const double rawSourceCents = mappedCents - sfzTuneCents;
             const size_t separator = take.samplePath.find_last_of("/\\");
             const std::string source = separator == std::string::npos
                 ? take.samplePath
@@ -84,31 +111,45 @@ void reportVelocityLayerPitchSpread(
                 std::clamp(take.midiVelocityMin, 1, 127),
                 std::clamp(take.midiVelocityMax,
                            std::clamp(take.midiVelocityMin, 1, 127), 127),
-                cents,
+                rawSourceCents,
+                sfzTuneCents,
+                mappedCents,
                 source.empty() ? take.takeId : source
             });
         }
 
         if (pitches.size() < 2)
             return;
-        const auto [minimum, maximum] = std::minmax_element(
+        const auto [mappedMinimum, mappedMaximum] = std::minmax_element(
             pitches.begin(), pitches.end(),
             [](const TakePitch& left, const TakePitch& right) {
-                return left.cents < right.cents;
+                return left.mappedCents < right.mappedCents;
             });
-        const double spread = maximum->cents - minimum->cents;
-        maximumSpreadCents = std::max(maximumSpreadCents, spread);
-        if (spread <= kWarningSpreadCents)
+        const auto [rawMinimum, rawMaximum] = std::minmax_element(
+            pitches.begin(), pitches.end(),
+            [](const TakePitch& left, const TakePitch& right) {
+                return left.rawSourceCents < right.rawSourceCents;
+            });
+        const double mappedSpread =
+            mappedMaximum->mappedCents - mappedMinimum->mappedCents;
+        const double rawSourceSpread =
+            rawMaximum->rawSourceCents - rawMinimum->rawSourceCents;
+        maximumSpreadCents = std::max(maximumSpreadCents, mappedSpread);
+        if (mappedSpread <= kWarningSpreadCents)
             return;
 
         ++notesWithLargeSpread;
         std::cout << "[ASFI] VELOCITY PITCH SPREAD: MIDI " << midiNote
-                  << " | spread=" << spread << " cents"
+                  << " | mapped-spread=" << mappedSpread << " cents"
+                  << " | raw-source-spread=" << rawSourceSpread << " cents"
                   << " | mic=" << microphone << "\n";
         for (const auto& pitch : pitches) {
             std::cout << "[ASFI]   TAKE PITCH: velocity="
                       << pitch.velocityMin << "-" << pitch.velocityMax
-                      << " | " << pitch.cents << " cents"
+                      << " | raw-source=" << pitch.rawSourceCents << " cents"
+                      << " | SFZ tune/transpose=" << std::showpos
+                      << pitch.sfzTuneCents << std::noshowpos << " cents"
+                      << " | mapped=" << pitch.mappedCents << " cents"
                       << " | source=" << pitch.source << "\n";
         }
     };
