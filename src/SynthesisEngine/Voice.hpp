@@ -191,6 +191,8 @@ public:
         }
         residualBank_.applyBandEnergy(safeBandEnergy, sampleRate_);
         residualBank_.reset();
+        transientToneFilter_.reset();
+        transientDcBlock_.reset();
         prepareResidualEnvelope_(key.residual);
         if (!pendingKeyOnTrigger_)
             triggerResidualEnvelope_();
