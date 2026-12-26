@@ -403,7 +403,7 @@ struct InstrumentProfile {
     std::string manufacturer;
     std::string model;
     std::string measurementEngineVersion = "0.1.0";
-    std::string formatVersion = "3.0";
+    std::string formatVersion = "4.0";
     uint64_t    profileId = 0;
 
     float sampleRateUsed = 48000.0f;
