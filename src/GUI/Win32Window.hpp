@@ -1341,6 +1341,65 @@ private:
                  rect(audioCard.left + 18, audioCard.top + 294,
                       audioCard.right - 18, audioCard.top + 370),
                  10, kMuted, false, DT_LEFT | DT_TOP | DT_WORDBREAK);
+        line(dc, audioCard.left + 18, audioCard.top + 380,
+             audioCard.right - 18, audioCard.top + 380, kBorder);
+        drawText(dc, L"REAL-TIME AUDIO DIAGNOSTICS",
+                 rect(audioCard.left + 18, audioCard.top + 384,
+                      audioCard.right - 18, audioCard.top + 401),
+                 8, kAccentBlue, true);
+
+        const auto shortMs = [](float value) {
+            std::wstring text = std::to_wstring(value);
+            const size_t decimal = text.find(L'.');
+            if (decimal != std::wstring::npos)
+                text.resize(std::min(text.size(), decimal + 3));
+            return text;
+        };
+        const auto waitMs = [](uint64_t value) {
+            return static_cast<float>(value) / 1000000.0f;
+        };
+        const std::wstring diagnostics[8] = {
+            L"CALLBACKS " + std::to_wstring(component_->audioCallbackCount) +
+                L" | " + std::to_wstring(component_->audioSampleRate) +
+                L" Hz | DEVICE " + std::to_wstring(component_->audioBufferSize),
+            L"PACKET " + std::to_wstring(component_->audioFramesAvailable) +
+                L" available / " + std::to_wstring(component_->audioPaddingFrames) +
+                L" padding frames",
+            L"BUDGET " + shortMs(component_->audioBudgetMs) +
+                L" ms | RENDER " + shortMs(component_->audioRenderMs) +
+                L" ms | TOTAL " + shortMs(component_->audioCallbackMs) + L" ms",
+            L"MAX RENDER " + shortMs(component_->audioMaxRenderMs) +
+                L" ms | MAX TOTAL " + shortMs(component_->audioMaxCallbackMs) + L" ms",
+            L"LOAD " +
+                std::to_wstring(static_cast<int>(component_->audioRenderLoad * 100.0f)) +
+                L"% render / " +
+                std::to_wstring(static_cast<int>(component_->audioCallbackLoad * 100.0f)) +
+                L"% total | OVERRUNS " +
+                std::to_wstring(component_->audioRenderDeadlineMisses) + L" / " +
+                std::to_wstring(component_->audioCallbackDeadlineMisses),
+            L"NO-FRAME WAKEUPS " +
+                std::to_wstring(component_->audioNoFramesWakeups) +
+                L" | GET/RELEASE ERRORS " +
+                std::to_wstring(component_->audioGetBufferFailures) + L"/" +
+                std::to_wstring(component_->audioReleaseBufferFailures),
+            L"PARALLEL " + std::to_wstring(component_->audioParallelWorkerCount) +
+                L" workers | WAIT " +
+                shortMs(waitMs(component_->audioParallelLastWaitNs)) + L" / " +
+                shortMs(waitMs(component_->audioParallelMaxWaitNs)) + L" ms",
+            L"DISPATCH " +
+                shortMs(waitMs(component_->audioParallelLastDispatchNs)) + L" / " +
+                shortMs(waitMs(component_->audioParallelMaxDispatchNs)) +
+                L" ms | CSV: " + toWide(component_->audioDiagnosticsFile)
+        };
+        for (size_t row = 0; row < std::size(diagnostics); ++row) {
+            const int y = audioCard.top + 403 + static_cast<int>(row) * 17;
+            drawText(dc, diagnostics[row],
+                     rect(audioCard.left + 18, y,
+                          audioCard.right - 14, y + 16),
+                     8, row == 4 && component_->audioCallbackDeadlineMisses > 0
+                            ? kWarning : kMuted,
+                     row == 4, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        }
 
         drawCard(dc, midiCard);
         drawText(dc, L"WINMM MIDI INPUT",
