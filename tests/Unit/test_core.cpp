@@ -2342,6 +2342,22 @@ int main() {
                     mappedVelocityReference.partials[0].amplitude) < 1.0e-6f);
     measuredTakeSet.takes.pop_back();
 
+    // The normalization ceiling must use the representative RR anchor mean,
+    // not the loudest individual round-robin recording. A single hot RR at
+    // the same MIDI velocity must not pull the mapped Take's gain down.
+    const KeyProfile roundRobinGainReference =
+        velocityManager.blendedKey(60, 95);
+    VelocityTakeProfile loudRoundRobinTake = strongLayer;
+    loudRoundRobinTake.roundRobinIndex = 2;
+    loudRoundRobinTake.takeId = "strong-layer-hot-rr";
+    loudRoundRobinTake.rmsLevel = 0.064f;
+    measuredTakeSet.takes.push_back(loudRoundRobinTake);
+    const KeyProfile roundRobinGainAfterHotTake =
+        velocityManager.blendedKey(60, 95);
+    assert(std::abs(roundRobinGainAfterHotTake.partials[0].amplitude -
+                    roundRobinGainReference.partials[0].amplitude) < 1.0e-6f);
+    measuredTakeSet.takes.pop_back();
+
     // Changing the attack scale must move the measured decay start by the
     // same amount; otherwise the broadband tail begins before the attack ends.
     measuredTakeSet.takes[0].decay.stages[0] = {0.025f, 1.0f};
