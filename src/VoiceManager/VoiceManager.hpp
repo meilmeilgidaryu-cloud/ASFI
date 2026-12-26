@@ -53,6 +53,7 @@ public:
         activeIdx_.reserve(kMaxPolyphony);
         sympatheticFrequencies_.reserve(SympatheticResonance::kMaxSympathetic);
         sympatheticDecayRates_.reserve(SympatheticResonance::kMaxSympathetic);
+        sympatheticMidiNotes_.reserve(SympatheticResonance::kMaxSympathetic);
         heldNotes_.fill(false);
         sustainHeldVoices_.fill(false);
         sustainReleaseVelocity_.fill(0.5f);
@@ -132,6 +133,7 @@ public:
         const float nextAmount = clamp(amount, 0.0f, 1.0f);
         const bool wasDown = sustainPedal_ >= 0.1f;
         sustainPedal_ = nextAmount;
+        const bool pedalJustDown = !wasDown && sustainPedal_ >= 0.1f;
 
         // Notes released while the pedal was down remain sounding until the
         // pedal crosses the release threshold. Do not release a key that has
@@ -150,6 +152,8 @@ public:
 
         sympathetic_.setPedalAmount(sustainPedal_);
         updateSympatheticFromProfile();
+        if (pedalJustDown)
+            exciteSympatheticFromActiveVoices_();
     }
 
     KeyProfile blendedKey(int midiNote) const {
@@ -213,6 +217,12 @@ public:
         if (!stealingVoice)
             ++activeCount_;
         updateSympatheticFromProfile();
+        if (sustainPedal_ >= 0.01f) {
+            sympathetic_.injectFromPartials(
+                voiceKeys_[idx], ev.midiNote,
+                voices_[idx].fundamentalHz(),
+                voices_[idx].currentEnergy());
+        }
     }
 
     void noteOff(const NoteOffEvent& ev) {
@@ -369,11 +379,6 @@ public:
             [this](size_t voiceIndex, float* L, float* R, size_t n) {
                 voices_[voiceIndex].processBlock(L, R, n);
             });
-
-        float energy = 0.0f;
-        for (size_t ai = 0; ai < nActive; ++ai)
-            energy += voices_[activeIdx_[ai]].currentEnergy();
-        sympathetic_.inject(energy * 0.01f / static_cast<float>(std::max<size_t>(1, nActive)));
 
         for (size_t f = 0; f < nFrames; ++f) {
             float sym = sympathetic_.process();
@@ -1370,6 +1375,22 @@ private:
         voices_[q].forceOff();
         return q;
     }
+    static bool hasUsableSympatheticPartials_(const KeyProfile& key) noexcept {
+        if (!std::isfinite(key.fundamentalHz) || key.fundamentalHz <= 0.0f)
+            return false;
+        for (const auto& partial : key.partials) {
+            if (std::isfinite(partial.frequencyRatio) &&
+                partial.frequencyRatio >= 0.5f &&
+                partial.frequencyRatio <= 48.0f &&
+                std::isfinite(partial.amplitude) &&
+                partial.amplitude > 0.0f &&
+                std::isfinite(partial.confidence) &&
+                partial.confidence >= 0.05f)
+                return true;
+        }
+        return false;
+    }
+
     static float sympatheticDecayForKey_(const KeyProfile& key) noexcept {
         // Use the measured damping of the partial closest to the fundamental.
         // A harmonic/upper partial has a different decay and must not stand in
@@ -1414,6 +1435,7 @@ private:
             sympathetic_.reset();
             sympatheticFrequencies_.clear();
             sympatheticDecayRates_.clear();
+            sympatheticMidiNotes_.clear();
             return;
         }
 
@@ -1425,33 +1447,49 @@ private:
 
         sympatheticFrequencies_.clear();
         sympatheticDecayRates_.clear();
+        sympatheticMidiNotes_.clear();
 
-        // Sustain-held notes remain acoustically open after the physical key
-        // is released. Include their measured pitch and damping until the
-        // pedal is lifted. Duplicate pitches are collected only once.
-        std::array<bool, 128> soundingNotes = heldNotes_;
-        for (size_t voice = 0; voices_ && voice < maxVoices_; ++voice) {
-            if (!sustainHeldVoices_[voice] || !voices_[voice].isActive())
-                continue;
-            const int midiNote = voices_[voice].midiNote();
-            if (midiNote >= 0 && midiNote < static_cast<int>(soundingNotes.size()))
-                soundingNotes[static_cast<size_t>(midiNote)] = true;
-        }
-
-        for (size_t note = 0;
-             note < soundingNotes.size() &&
+        // A fully depressed sustain pedal lifts every damper. Model every
+        // measured piano string, not only the keys currently held down.
+        // Iterate the fixed profile array directly so malformed numKeys
+        // metadata can never index beyond its 88 stored key records.
+        const int keyCount = std::clamp(
+            profile_->numKeys, 0, static_cast<int>(kNumKeys));
+        for (int keyIndex = 0;
+             keyIndex < keyCount &&
              sympatheticFrequencies_.size() < SympatheticResonance::kMaxSympathetic;
-             ++note) {
-            if (!soundingNotes[note])
+             ++keyIndex) {
+            const int midiNote = profile_->lowestMidiNote + keyIndex;
+            if (midiNote < kMidiNoteMin || midiNote > kMidiNoteMax)
                 continue;
-            const auto& key = profile_->getKey(static_cast<int>(note));
+            const auto& key = profile_->keys[static_cast<size_t>(keyIndex)];
+            if (!hasUsableSympatheticPartials_(key) ||
+                key.fundamentalHz < 20.0f ||
+                key.fundamentalHz >= sampleRate_ * 0.49f)
+                continue;
+
+            sympatheticMidiNotes_.push_back(midiNote);
             sympatheticFrequencies_.push_back(key.fundamentalHz);
             sympatheticDecayRates_.push_back(sympatheticDecayForKey_(key));
         }
         sympathetic_.setPedalAmount(sustainPedal_);
         sympathetic_.updateOpenStrings(
             sympatheticFrequencies_, sympatheticDecayRates_,
+            sympatheticMidiNotes_,
             profile_->pedal.sympatheticGain * sympatheticGainScale_);
+    }
+
+    void exciteSympatheticFromActiveVoices_() noexcept {
+        if (!voices_ || !voiceKeys_ || sustainPedal_ < 0.01f)
+            return;
+        for (size_t voice = 0; voice < maxVoices_; ++voice) {
+            if (!voices_[voice].isActive())
+                continue;
+            sympathetic_.injectFromPartials(
+                voiceKeys_[voice], voices_[voice].midiNote(),
+                voices_[voice].fundamentalHz(),
+                voices_[voice].currentEnergy());
+        }
     }
 
     std::unique_ptr<Voice[]> voices_;
@@ -1474,6 +1512,7 @@ private:
     std::array<float, kMaxPolyphony> releaseScaleAtVoiceStart_{};
     std::vector<float> sympatheticFrequencies_;
     std::vector<float> sympatheticDecayRates_;
+    std::vector<int> sympatheticMidiNotes_;
     float sampleRate_ = 48000.0f;
     size_t maxVoices_ = kDefaultPolyphony;
     size_t activeCount_ = 0;
