@@ -1392,10 +1392,10 @@ private:
                 L" ms | CSV: " + toWide(component_->audioDiagnosticsFile)
         };
         for (size_t row = 0; row < 8; ++row) {
-            const int y = audioCard.top + 403 + static_cast<int>(row) * 17;
+            const int y = audioCard.top + 403 + static_cast<int>(row) * 15;
             drawText(dc, diagnostics[row],
                      rect(audioCard.left + 18, y,
-                          audioCard.right - 14, y + 16),
+                          audioCard.right - 14, y + 14),
                      8, row == 4 && component_->audioCallbackDeadlineMisses > 0
                             ? kWarning : kMuted,
                      row == 4, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
