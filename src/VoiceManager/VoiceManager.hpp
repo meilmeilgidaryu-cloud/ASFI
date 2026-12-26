@@ -481,7 +481,7 @@ private:
         // Velocity is not multiplied again downstream for this measured Take.
         const float relativeLevel = clamp(
             selected.rmsLevel / maximumRms, 0.0f, 1.0f);
-        return clamp(std::sqrt(relativeLevel), 0.12f, 1.0f);
+        return clamp(std::pow(relativeLevel, 0.75f), 0.12f, 1.0f);
     }
 
     static void copyVelocityTakeInto_(
