@@ -25,8 +25,10 @@ public:
     void setModes(const std::vector<ModalResonatorParams>& modes) {
         numModes_ = 0;
         gains_.fill(0.0f);
-        for (const auto& mode : modes)
-            appendMode_(mode);
+        for (const auto& mode : modes) {
+            if (!duplicatesExisting_(mode.frequency))
+                appendMode_(mode);
+        }
         normalizeGains_();
     }
 
