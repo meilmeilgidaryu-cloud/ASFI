@@ -2,7 +2,9 @@
 #include "Core/InstrumentProfile.hpp"
 
 #include <algorithm>
+#include <cwchar>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -89,6 +91,12 @@ int wmain(int argc, wchar_t** argv) {
                 ++measuredKeys;
                 measuredVelocityTakes += takes.size();
             }
+        }
+
+        if (measuredKeys == 0 || measuredVelocityTakes == 0 ||
+            verify.overallConfidence <= 0.0f) {
+            std::cerr << "[ASFI] ERROR: measured preset contains no usable key/velocity data.\n";
+            return 5;
         }
 
         std::cout << "[ASFI] PRESET READY: " << outputPath << "\n"
