@@ -40,6 +40,15 @@ public:
         re_ += impulse;
     }
 
+    // Preserve the measured source-partial phase when coupling energy into a
+    // sympathetic string. This avoids resetting every target to phase zero.
+    void excite(float impulse, float phaseRadians) noexcept {
+        if (!std::isfinite(impulse) || !std::isfinite(phaseRadians))
+            return;
+        re_ += impulse * std::cos(phaseRadians);
+        im_ += impulse * std::sin(phaseRadians);
+    }
+
     float process() noexcept {
         const float newRe = re_ * cosW_ - im_ * sinW_;
         const float newIm = re_ * sinW_ + im_ * cosW_;
