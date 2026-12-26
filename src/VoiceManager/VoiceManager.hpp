@@ -1048,6 +1048,8 @@ private:
 
             // A malformed/stale map must not leave a partially blended voice.
             out.partials.clear();
+            out.unisonPartials.clear();
+            out.partialEnvelopes.clear();
             out.bodyModes.clear();
         }
 
@@ -1249,6 +1251,11 @@ private:
             weightSum = combinedWeight;
         }
 
+        // A blended multi-mic spectrum has no single microphone-specific
+        // partial phase or time-envelope curve. Keep the mixed spectrum on
+        // the established broadband/exponential model only.
+        out.unisonPartials.clear();
+        out.partialEnvelopes.clear();
         if (out.partials.empty()) {
             if (!copyPrimaryKeyForNote_(midiNote, midiVelocity,
                                         out, advanceRoundRobin))
