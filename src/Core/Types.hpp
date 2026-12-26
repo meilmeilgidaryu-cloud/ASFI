@@ -6,6 +6,7 @@
 #include <vector>
 #include <string>
 #include <optional>
+#include <memory>
 #include <cmath>
 #include <limits>
 #include <algorithm>
@@ -181,6 +182,25 @@ struct PedalModel {
 
 // One independently measured sample take. Velocity bounds are MIDI values
 // (inclusive, 1..127); representativeVelocity is the layer's measured center.
+// Immutable source recording held in compact interleaved PCM form. This
+// object is populated during profile preparation, never from the audio
+// callback. int16 storage keeps the full Kawai content bank practical in RAM.
+struct PcmAudio {
+    uint32_t sampleRate = 44100;
+    uint8_t channels = 1;
+    std::vector<int16_t> interleaved;
+
+    size_t frameCount() const noexcept {
+        return channels > 0
+            ? interleaved.size() / static_cast<size_t>(channels) : 0;
+    }
+
+    bool valid() const noexcept {
+        return sampleRate >= 8000 && sampleRate <= 384000 &&
+               (channels == 1 || channels == 2) && frameCount() >= 4;
+    }
+};
+
 struct VelocityTakeProfile {
     // Zero means no MIDI velocity measurement/hint was available.
     int midiVelocity = 0;
@@ -221,6 +241,10 @@ struct VelocityTakeProfile {
     NoiseStatistics residual;
     float confidence = 0.0f;
     bool measured = false;
+
+    // Runtime-only pointer into InstrumentProfile::runtimePcmAssets.
+    // Never serialized; it is attached on a worker thread after profile load.
+    const PcmAudio* runtimePcmAudio = nullptr;
 };
 
 // Measurement-only data is kept outside KeyProfile so copying a key
@@ -313,6 +337,11 @@ struct KeyProfile {
     // measured layer loudness. Do not apply the legacy velocity amplitude
     // multiplier a second time in the voice renderer.
     bool hasMeasuredVelocityTake = false;
+
+    // Runtime-only PCM source for an actual measured Take. samplePitchRatio
+    // transposes its recorded root key to the requested MIDI key.
+    const PcmAudio* runtimePcmAudio = nullptr;
+    float samplePitchRatio = 1.0f;
 };
 
 // One tonal profile per microphone slot
@@ -419,6 +448,10 @@ struct InstrumentProfile {
     // Full event-by-event recordings are retained separately from the
     // per-kind aggregate above. This keeps every hammer/damper/pedal take.
     std::vector<SampleEventProfile> sampleEventTakes;
+
+    // Owns all decoded source recordings referenced by runtime Take pointers.
+    // These objects are attached off the audio thread and are not serialized.
+    std::vector<std::shared_ptr<PcmAudio>> runtimePcmAssets;
 
     // Learned mechanical / noise models (from dedicated noise samples)
     NoiseStatistics hammerNoise;
