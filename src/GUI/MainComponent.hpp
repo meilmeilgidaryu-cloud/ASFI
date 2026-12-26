@@ -7,6 +7,7 @@
 #include <array>
 #include <functional>
 #include <iostream>
+#include <chrono>
 
 namespace sfs {
 
@@ -74,6 +75,8 @@ struct MeasurementStudioState {
     float overallConfidence = 0.0f;
     int lastProgressLogBucket = -1;
     std::string lastProgressLogStage;
+    std::chrono::steady_clock::time_point lastProgressAt{};
+    bool hasProgressTimestamp = false;
     std::vector<std::string> logLines;
     bool cancelRequested = false;
 
@@ -188,6 +191,15 @@ public:
         measurement_.phase = MeasurementStudioState::Phase::SelectingLibrary;
         measurement_.libraryPath = libraryPath;
         measurement_.progress = 0.0f;
+        measurement_.stageMessage = "Preparing measurement";
+        measurement_.detailMessage.clear();
+        measurement_.stageCompleted = 0;
+        measurement_.stageTotal = 0;
+        measurement_.activeWorkers = 0;
+        measurement_.hasProgressTimestamp = false;
+        measurement_.lastProgressAt = {};
+        measurement_.lastProgressLogBucket = -1;
+        measurement_.lastProgressLogStage.clear();
         measurement_.filesFound = 0;
         measurement_.filesAnalyzed = 0;
         measurement_.keysCompleted = 0;
