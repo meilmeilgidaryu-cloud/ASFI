@@ -432,6 +432,38 @@ int main() {
     assert(!corruptNcw.valid);
     assert(corruptNcw.error.find("Truncated NCW") != std::string::npos);
 
+    // Kontakt asset inventory identifies instrument presets and monoliths
+    // without attempting to unpack or decrypt their private contents.
+    auto writeEmptyAsset = [&](const char* name) {
+        std::ofstream out(ncwFixtureDir / name, std::ios::binary);
+        assert(out.good());
+        out.write("ASFI", 4);
+        assert(out.good());
+    };
+    writeEmptyAsset("The Maverick.nki");
+    writeEmptyAsset("The Maverick.nkm");
+    writeEmptyAsset("The Maverick.nkb");
+    writeEmptyAsset("The Maverick.nkp");
+    writeEmptyAsset("MAVERICK_001.nkx");
+    writeEmptyAsset("The Maverick.nkc");
+    writeEmptyAsset("The Maverick.nkr");
+    writeEmptyAsset("The Maverick.nicnt");
+    const KontaktAssetInventory kontaktAssets =
+        KontaktMapper::inspectKontaktAssets(ncwFixtureDir.string());
+    assert(kontaktAssets.ncwFiles == 6);
+    assert(kontaktAssets.nkiInstruments == 1);
+    assert(kontaktAssets.nkmMultis == 1);
+    assert(kontaktAssets.nkbBanks == 1);
+    assert(kontaktAssets.nkpPresets == 1);
+    assert(kontaktAssets.nkxMonoliths == 1);
+    assert(kontaktAssets.nkcCaches == 1);
+    assert(kontaktAssets.nkrResources == 1);
+    assert(kontaktAssets.nicntManifests == 1);
+    assert(kontaktAssets.nkxBytes == 4);
+    assert(kontaktAssets.nkiExamples.size() == 1);
+    assert(kontaktAssets.nkxExamples.size() == 1);
+    assert(kontaktAssets.nkxExamples.front() == "MAVERICK_001.nkx");
+
     // AIFF uses big-endian chunk metadata, signed PCM samples, and an 80-bit
     // extended sample-rate field. Decode a known 44.1 kHz mono fixture.
     const auto aiffPath = wavTestDir / "nested" / "piano-test.aiff";
