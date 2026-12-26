@@ -77,6 +77,7 @@ public:
     void setProfile(const InstrumentProfile* profile) {
         profile_ = profile;
         rebuildProfileKeyLookups_();
+        rebuildEventTakeIndices_();
         for (auto& slotCursors : roundRobinCursors_)
             slotCursors.fill(0);
         primaryRoundRobinCursors_.fill(0);
@@ -193,6 +194,109 @@ public:
         for (const auto& event : profile.sampleEventTakes) {
             Score score;
             if (scoreFor(event, score) && equal(score, bestScore)) {
+                if (matchingIndex++ == selected)
+                    return &event;
+            }
+        }
+        return nullptr;
+    }
+
+    // Resolve a voice event from a prebuilt per-key candidate list. This
+    // overload deliberately visits only indexed Takes; callers prepare the
+    // index when changing profiles, never in the audio callback.
+    static const SampleEventProfile* selectMeasuredEventTakeFromIndices(
+        const InstrumentProfile& profile,
+        const std::vector<size_t>& candidateIndices,
+        SampleEventType requestedType,
+        int midiVelocity,
+        uint32_t roundRobinCursor = 0) noexcept {
+        struct Score {
+            int mappingRank = 0;
+            int velocityRangeDistance = 0;
+            int velocityCenterDistance = 0;
+        };
+        const int velocity = std::clamp(midiVelocity, 1, 127);
+        const auto scoreFor = [&](const SampleEventProfile& event,
+                                  Score& score) noexcept {
+            const bool matchingType = event.eventType == requestedType ||
+                (requestedType == SampleEventType::KeyRelease &&
+                 event.eventType == SampleEventType::NoteRelease);
+            if (!matchingType || !event.hasAudioFeatures ||
+                !event.audioFeatures.measured ||
+                !std::isfinite(event.audioFeatures.rmsLevel) ||
+                event.audioFeatures.rmsLevel <= 1.0e-8f)
+                return false;
+
+            if (event.hasExplicitVelocityMapping) {
+                score.mappingRank = 0;
+            } else if (event.hasVelocityHint) {
+                score.mappingRank = 1;
+            } else if (event.measuredVelocity > 0) {
+                score.mappingRank = 2;
+            } else {
+                score.mappingRank = 3;
+            }
+
+            const int low = std::clamp(
+                static_cast<int>(event.velocityMin), 1, 127);
+            const int high = std::clamp(
+                static_cast<int>(event.velocityMax), low, 127);
+            score.velocityRangeDistance = velocity < low
+                ? low - velocity
+                : (velocity > high ? velocity - high : 0);
+            score.velocityCenterDistance = event.measuredVelocity > 0
+                ? std::abs(static_cast<int>(event.measuredVelocity) - velocity)
+                : 0;
+            return true;
+        };
+        const auto better = [](const Score& a, const Score& b) noexcept {
+            if (a.mappingRank != b.mappingRank)
+                return a.mappingRank < b.mappingRank;
+            if (a.velocityRangeDistance != b.velocityRangeDistance)
+                return a.velocityRangeDistance < b.velocityRangeDistance;
+            return a.velocityCenterDistance < b.velocityCenterDistance;
+        };
+        const auto equal = [](const Score& a, const Score& b) noexcept {
+            return a.mappingRank == b.mappingRank &&
+                   a.velocityRangeDistance == b.velocityRangeDistance &&
+                   a.velocityCenterDistance == b.velocityCenterDistance;
+        };
+
+        Score bestScore{};
+        bool haveBest = false;
+        size_t bestCount = 0;
+        for (const size_t index : candidateIndices) {
+            if (index >= profile.sampleEventTakes.size())
+                continue;
+            const auto& event = profile.sampleEventTakes[index];
+            if (!scoreFor(event, bestScore) ||
+                (haveBest && !better(bestScore, bestScore))) {
+                // A fresh score object is required for each candidate so the
+                // previous best is never overwritten during ranking.
+            }
+            Score candidateScore;
+            if (!scoreFor(event, candidateScore))
+                continue;
+            if (!haveBest || better(candidateScore, bestScore)) {
+                bestScore = candidateScore;
+                haveBest = true;
+                bestCount = 1;
+            } else if (equal(candidateScore, bestScore)) {
+                ++bestCount;
+            }
+        }
+        if (!haveBest || bestCount == 0)
+            return nullptr;
+
+        const size_t selected = static_cast<size_t>(roundRobinCursor) % bestCount;
+        size_t matchingIndex = 0;
+        for (const size_t index : candidateIndices) {
+            if (index >= profile.sampleEventTakes.size())
+                continue;
+            const auto& event = profile.sampleEventTakes[index];
+            Score candidateScore;
+            if (scoreFor(event, candidateScore) &&
+                equal(candidateScore, bestScore)) {
                 if (matchingIndex++ == selected)
                     return &event;
             }
@@ -506,14 +610,48 @@ public:
     }
 
 private:
+    void rebuildEventTakeIndices_() {
+        for (auto& indices : hammerEventTakeIndices_)
+            indices.clear();
+        for (auto& indices : keyReleaseEventTakeIndices_)
+            indices.clear();
+        if (!profile_)
+            return;
+
+        const auto& events = profile_->sampleEventTakes;
+        for (size_t index = 0; index < events.size(); ++index) {
+            const auto& event = events[index];
+            if (event.midiNote < kMidiNoteMin ||
+                event.midiNote > kMidiNoteMax ||
+                !event.hasAudioFeatures || !event.audioFeatures.measured ||
+                !std::isfinite(event.audioFeatures.rmsLevel) ||
+                event.audioFeatures.rmsLevel <= 1.0e-8f)
+                continue;
+
+            const size_t keyIndex =
+                static_cast<size_t>(event.midiNote - kMidiNoteMin);
+            if (event.eventType == SampleEventType::HammerAction) {
+                hammerEventTakeIndices_[keyIndex].push_back(index);
+            } else if (event.eventType == SampleEventType::KeyRelease ||
+                       event.eventType == SampleEventType::NoteRelease) {
+                keyReleaseEventTakeIndices_[keyIndex].push_back(index);
+            }
+        }
+    }
+
     NoiseStatistics eventNoiseFor_(
         SampleEventType eventType, int midiNote, int midiVelocity,
         const NoiseStatistics& categoryFallback,
         uint32_t roundRobinCursor) const noexcept {
-        if (!profile_)
+        if (!profile_ || midiNote < kMidiNoteMin || midiNote > kMidiNoteMax)
             return categoryFallback;
-        const auto* take = selectMeasuredEventTake(
-            *profile_, eventType, midiNote, midiVelocity, roundRobinCursor);
+
+        const size_t keyIndex = static_cast<size_t>(midiNote - kMidiNoteMin);
+        const auto& candidates = eventType == SampleEventType::HammerAction
+            ? hammerEventTakeIndices_[keyIndex]
+            : keyReleaseEventTakeIndices_[keyIndex];
+        const auto* take = selectMeasuredEventTakeFromIndices(
+            *profile_, candidates, eventType, midiVelocity, roundRobinCursor);
         return take
             ? makeNoiseStatisticsFromEvent(
                   take->audioFeatures, categoryFallback)
@@ -1722,6 +1860,8 @@ private:
         roundRobinCursors_{};
     std::array<uint32_t, kNumKeys> hammerEventTakeCursors_{};
     std::array<uint32_t, kNumKeys> keyReleaseEventTakeCursors_{};
+    std::array<std::vector<size_t>, kNumKeys> hammerEventTakeIndices_{};
+    std::array<std::vector<size_t>, kNumKeys> keyReleaseEventTakeIndices_{};
     SympatheticResonance sympathetic_;
     const InstrumentProfile* profile_ = nullptr;
     MicBlendSettings micBlend_{};
