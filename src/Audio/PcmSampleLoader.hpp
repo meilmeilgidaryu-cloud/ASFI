@@ -112,6 +112,7 @@ public:
         };
 
         const auto loadTake = [&](VelocityTakeProfile& take) {
+            take.runtimePcmAudio = nullptr;
             ++report.takeReferences;
             if (take.samplePath.empty()) {
                 ++report.missingTakeReferences;
@@ -172,7 +173,7 @@ public:
 
             const size_t channels = stereo ? 2u : 1u;
             if (frames > std::numeric_limits<size_t>::max() / channels /
-                         sizeof(int16_t)) {
+                         sizeof(float)) {
                 failed.emplace(key, true);
                 ++report.missingTakeReferences;
                 if (report.errors.size() < 8)
@@ -197,21 +198,21 @@ public:
             pcm->channels = static_cast<uint8_t>(channels);
             pcm->interleaved.resize(frames * channels);
 
-            const auto toInt16 = [](float value) noexcept {
-                if (!std::isfinite(value))
-                    value = 0.0f;
-                const float scaled = std::clamp(value, -1.0f, 1.0f) * 32767.0f;
-                return static_cast<int16_t>(std::lrint(scaled));
+            // Keep the decoded source at float precision. This preserves
+            // 24-bit/32-bit source detail instead of quantizing the library
+            // back to 16-bit PCM during import.
+            const auto finiteSample = [](float value) noexcept {
+                return std::isfinite(value) ? value : 0.0f;
             };
             for (size_t frame = 0; frame < frames; ++frame) {
                 if (stereo) {
                     pcm->interleaved[frame * 2] =
-                        toInt16(source.leftSamples[frame]);
+                        finiteSample(source.leftSamples[frame]);
                     pcm->interleaved[frame * 2 + 1] =
-                        toInt16(source.rightSamples[frame]);
+                        finiteSample(source.rightSamples[frame]);
                 } else {
                     pcm->interleaved[frame] =
-                        toInt16(source.samples[frame]);
+                        finiteSample(source.samples[frame]);
                 }
             }
 
