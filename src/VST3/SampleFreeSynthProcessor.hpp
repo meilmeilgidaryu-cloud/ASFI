@@ -54,7 +54,7 @@ private:
 
     static bool advanceParameter(ParameterCursor& cursor) noexcept;
     static void applyEvent(SampleFreeSynthProcessor& self,
-                           const Steinberg::Vst::Event& event) noexcept;
+                           const Steinberg::Vst::Event& event);
     void renderRange(Steinberg::Vst::ProcessData& data,
                      Steinberg::int32 start,
                      Steinberg::int32 frames);
