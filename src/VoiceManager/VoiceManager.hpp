@@ -54,6 +54,7 @@ public:
         sympathetic_.prepare(sampleRate);
         activeCount_ = 0;
         sustainPedal_ = 0.0f;
+        outputGain_ = 1.0f;
 
         ensureRenderer_();
     }
@@ -333,10 +334,11 @@ public:
 
         if (nActive == 0) {
             for (size_t f = 0; f < nFrames; ++f) {
-                float sym = sympathetic_.process();
+                const float sym = sympathetic_.process();
                 left[f] += sym * 0.5f;
                 right[f] += sym * 0.5f;
             }
+            applyOutputLimiter_(left, right, nFrames);
             return;
         }
 
@@ -358,13 +360,10 @@ public:
             left[f] += sym * 0.5f;
             right[f] += sym * 0.5f;
         }
-#if SFS_HAS_AVX2
-        softClip_fast(left, nFrames);
-        softClip_fast(right, nFrames);
-#else
-        Simd::softClip(left, nFrames);
-        Simd::softClip(right, nFrames);
-#endif
+        // Do not use a nonlinear soft clipper on the summed piano signal.
+        // It creates new harmonics whenever several notes overlap. A linked
+        // stereo peak limiter reduces gain before the output ceiling instead. 
+        applyOutputLimiter_(left, right, nFrames);
 
         size_t still = 0;
         for (size_t v = 0; v < maxVoices_; ++v)
@@ -373,6 +372,42 @@ public:
     }
 
 private:
+    // Transparent block peak limiting protects WASAPI/VST float output from
+    // overload without adding saturation harmonics. Gain reduction is
+    // instantaneous at block boundaries; recovery is smoothed over 120 ms.
+    void applyOutputLimiter_(float* left, float* right,
+                             size_t nFrames) noexcept {
+        if (!left || !right || nFrames == 0)
+            return;
+
+        constexpr float ceiling = 0.89125094f; // -1 dBFS
+        float peak = 0.0f;
+        for (size_t frame = 0; frame < nFrames; ++frame) {
+            if (!std::isfinite(left[frame]))
+                left[frame] = 0.0f;
+            if (!std::isfinite(right[frame]))
+                right[frame] = 0.0f;
+            peak = std::max(peak, std::max(
+                std::abs(left[frame]), std::abs(right[frame])));
+        }
+
+        const float targetGain = peak > ceiling
+            ? ceiling / peak : 1.0f;
+        if (targetGain < outputGain_) {
+            outputGain_ = targetGain;
+        } else {
+            const float release = 1.0f - std::exp(
+                -static_cast<float>(nFrames) /
+                std::max(1.0f, sampleRate_ * 0.12f));
+            outputGain_ += (targetGain - outputGain_) * release;
+        }
+
+        for (size_t frame = 0; frame < nFrames; ++frame) {
+            left[frame] *= outputGain_;
+            right[frame] *= outputGain_;
+        }
+    }
+
     void rebuildProfileKeyLookups_() noexcept {
         primarySourceKeyIndex_.fill(-1);
         for (auto& slot : micSourceKeyIndex_)
@@ -710,12 +745,25 @@ private:
                                         out, advanceRoundRobin))
                 copyKeyProfileInto_(profile_->getKey(midiNote), out);
         } else {
-            float maximum = 0.0f;
-            for (const auto& partial : out.partials)
-                maximum = std::max(maximum, partial.amplitude);
-            if (maximum > 1.0e-9f)
+            // Normalize the blended spectrum by total energy. Peak-only
+            // normalization overdrives dense multi-mic spectra just like the
+            // former single-Take path did.
+            double totalEnergy = 0.0;
+            for (const auto& partial : out.partials) {
+                if (std::isfinite(partial.amplitude) &&
+                    partial.amplitude > 0.0f)
+                    totalEnergy += static_cast<double>(partial.amplitude) *
+                                   partial.amplitude;
+            }
+            if (totalEnergy > 1.0e-18) {
+                const float normalization =
+                    static_cast<float>(1.0 / std::sqrt(totalEnergy));
                 for (auto& partial : out.partials)
-                    partial.amplitude /= maximum;
+                    partial.amplitude =
+                        std::isfinite(partial.amplitude)
+                            ? std::max(0.0f, partial.amplitude) * normalization
+                            : 0.0f;
+            }
         }
         applyPerformanceScales_(out);
     }
@@ -870,6 +918,7 @@ private:
     float mechanicalNoiseGain_ = 1.0f;
     float stereoWidth_ = 0.75f;
     float sustainPedal_ = 0.0f;
+    float outputGain_ = 1.0f;
 
     std::vector<size_t> activeIdx_;
     std::unique_ptr<ParallelVoiceRenderer> renderer_;
