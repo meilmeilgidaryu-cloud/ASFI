@@ -1720,6 +1720,15 @@ int main() {
         const auto stiffModeAnalysis = AnalysisPipeline::analyze(
             stiffModeNote.data(), stiffModeNote.size(), 48000.0f,
             stiffModeF0);
+        std::string stiffModeDiagnostic =
+            "stiff-mode analysis: B=" +
+            std::to_string(stiffModeAnalysis.inharmonicityB) +
+            " confidence=" + std::to_string(stiffModeAnalysis.confidence) +
+            " partials=" + std::to_string(stiffModeAnalysis.partials.size()) +
+            " body-modes=" + std::to_string(stiffModeAnalysis.bodyModes.size());
+        for (const auto& mode : stiffModeAnalysis.bodyModes)
+            stiffModeDiagnostic += " " + std::to_string(mode.frequency);
+        reportTestStage(stiffModeDiagnostic.c_str());
         const auto bodyMode = std::min_element(
             stiffModeAnalysis.bodyModes.begin(),
             stiffModeAnalysis.bodyModes.end(),
