@@ -159,3 +159,26 @@ See `docs/` for architecture, design, and the current development roadmap.
 ## License
 
 See LICENSE file.
+
+## Acoustic Analysis Precision and Performance
+
+The measurement path now performs a weighted log-domain fit of multi-stage
+amplitude decay, estimates tuning and stiff-string inharmonicity jointly from
+the measured lower partials, and measures the decay rate of each partial from
+its own time-frequency ridge. CQT peaks are further refined against the
+original transient measurement buffer with a bounded continuous-frequency
+search. HPSS median filtering reuses scratch storage instead of allocating a
+temporary vector for each spectrogram cell.
+
+The synthesis path consumes the measured per-partial damping and combines
+per-key body modes with non-duplicate instrument-wide modes. The modal merge
+uses fixed-capacity storage and does not allocate a temporary container on the
+Note On path. Measurement audio is used transiently; the instrument remains
+algorithmic and does not retain or replay PCM samples.
+
+These improvements increase numerical consistency and reduce avoidable memory
+overhead, but they do not establish universal 100% physical reconstruction.
+Complete characterization still depends on accessible source material covering
+every required key, MIDI velocity, take/round-robin, articulation, microphone,
+pedal state, and release/mechanical event. Unsupported or unavailable source
+data must remain explicitly unmeasured rather than being fabricated.
