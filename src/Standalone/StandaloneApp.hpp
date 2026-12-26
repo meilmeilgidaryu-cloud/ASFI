@@ -1107,6 +1107,9 @@ private:
             now - lastAudioDiagnosticsWrite_ <
                 std::chrono::milliseconds(250))
             return;
+        // WASAPI statistics reset when the output endpoint is reopened.
+        if (audioStats.callbackCount < lastAudioDiagnosticsCsvCallbackCount_)
+            lastAudioDiagnosticsCsvCallbackCount_ = 0;
         if (audioStats.callbackCount == lastAudioDiagnosticsCsvCallbackCount_)
             return;
 
