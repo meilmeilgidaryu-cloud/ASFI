@@ -207,6 +207,39 @@ int main() {
     const auto discoveredWavs = WavLoader::findWavFiles(wavTestDir.string());
     assert(discoveredWavs.size() == 1);
 
+    size_t discoveryProgressCallbacks = 0;
+    size_t lastDiscoveredAudioCount = 0;
+    std::string lastDiscoveredAudioPath;
+    const auto discoveredWithProgress = WavLoader::findAudioFiles(
+        wavTestDir.string(),
+        [&](size_t count, const std::string& path) {
+            ++discoveryProgressCallbacks;
+            lastDiscoveredAudioCount = count;
+            lastDiscoveredAudioPath = path;
+        });
+    assert(discoveredWithProgress.size() == 1);
+    assert(discoveryProgressCallbacks >= 1);
+    assert(lastDiscoveredAudioCount == 1);
+    assert(std::filesystem::path(lastDiscoveredAudioPath).filename() ==
+           wavPath.filename());
+
+    size_t filenameParseCallbacks = 0;
+    size_t lastFilenameParseCompleted = 0;
+    size_t lastFilenameParseTotal = 0;
+    const auto parsedFilenameSamples = KontaktMapper::scanLibrary(
+        wavTestDir.string(), {},
+        [&](size_t completed, size_t total, const std::string& path) {
+            ++filenameParseCallbacks;
+            lastFilenameParseCompleted = completed;
+            lastFilenameParseTotal = total;
+            assert(std::filesystem::path(path).filename() ==
+                   wavPath.filename());
+        });
+    assert(parsedFilenameSamples.empty());
+    assert(filenameParseCallbacks == 1);
+    assert(lastFilenameParseCompleted == 1);
+    assert(lastFilenameParseTotal == 1);
+
     // AIFF uses big-endian chunk metadata, signed PCM samples, and an 80-bit
     // extended sample-rate field. Decode a known 44.1 kHz mono fixture.
     const auto aiffPath = wavTestDir / "nested" / "piano-test.aiff";
