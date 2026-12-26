@@ -528,7 +528,7 @@ public:
 
     static std::vector<std::string> findAudioFiles(
         const std::string& directory,
-        const std::function<void(size_t, const std::string&)>& progress = {}) {
+        const std::function<void(size_t, size_t, const std::string&)>& progress = {}) {
         std::vector<std::string> files;
         std::error_code error;
         const auto root = std::filesystem::u8path(directory);
@@ -536,10 +536,14 @@ public:
             root, std::filesystem::directory_options::skip_permission_denied,
             error);
         const std::filesystem::recursive_directory_iterator end;
-        size_t lastReportedCount = 0;
+        size_t scannedEntries = 0;
+        size_t lastReportedEntryCount = 0;
+        std::filesystem::path lastVisitedPath;
         auto lastProgressAt = std::chrono::steady_clock::now();
 
         while (!error && it != end) {
+            ++scannedEntries;
+            lastVisitedPath = it->path();
             std::error_code entryError;
             if (it->is_regular_file(entryError) && !entryError) {
                 auto extension8 = it->path().extension().u8string();
@@ -560,14 +564,18 @@ public:
                     files.emplace_back(
                         reinterpret_cast<const char*>(path8.data()),
                         path8.size());
-                    const auto now = std::chrono::steady_clock::now();
-                    if (progress && (files.size() == 1 ||
-                        now - lastProgressAt >= std::chrono::milliseconds(250))) {
-                        progress(files.size(), files.back());
-                        lastProgressAt = now;
-                        lastReportedCount = files.size();
-                    }
                 }
+            }
+
+            const auto now = std::chrono::steady_clock::now();
+            if (progress && (scannedEntries == 1 ||
+                now - lastProgressAt >= std::chrono::milliseconds(250))) {
+                const auto path8 = it->path().u8string();
+                const std::string currentPath(
+                    reinterpret_cast<const char*>(path8.data()), path8.size());
+                progress(files.size(), scannedEntries, currentPath);
+                lastProgressAt = now;
+                lastReportedEntryCount = scannedEntries;
             }
 
             it.increment(error);
@@ -576,8 +584,13 @@ public:
         }
 
         std::sort(files.begin(), files.end());
-        if (progress && files.size() != lastReportedCount && !files.empty())
-            progress(files.size(), files.back());
+        if (progress && scannedEntries != lastReportedEntryCount &&
+            !lastVisitedPath.empty()) {
+            const auto path8 = lastVisitedPath.u8string();
+            const std::string finalPath(
+                reinterpret_cast<const char*>(path8.data()), path8.size());
+            progress(files.size(), scannedEntries, finalPath);
+        }
         return files;
     }
 
