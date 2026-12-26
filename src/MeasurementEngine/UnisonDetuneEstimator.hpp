@@ -200,6 +200,104 @@ public:
             result.detuneCents = {0.0f, 0.0f, 0.0f};
         return result;
     }
+
+    // Combine independent velocity / round-robin Take estimates for one
+    // note and microphone. A noisy Take must not win merely because it was
+    // processed first: use a per-string median, reject estimates that disagree
+    // with that consensus, then average the inliers and re-center the offsets.
+    static bool aggregateDetunings(
+        const std::vector<std::array<float, 3>>& measurements,
+        int expectedStrings,
+        std::array<float, 3>& detuningsCents) {
+        detuningsCents.fill(0.0f);
+        const size_t count = static_cast<size_t>(
+            std::clamp(expectedStrings, 1, 3));
+        if (count <= 1 || measurements.empty())
+            return false;
+
+        std::vector<std::array<float, 3>> valid;
+        valid.reserve(measurements.size());
+        for (const auto& measurement : measurements) {
+            std::array<float, 3> centered{};
+            float mean = 0.0f;
+            bool finite = true;
+            for (size_t index = 0; index < count; ++index) {
+                const float value = measurement[index];
+                if (!std::isfinite(value) || std::abs(value) > 8.5f) {
+                    finite = false;
+                    break;
+                }
+                mean += value;
+                centered[index] = value;
+            }
+            if (!finite)
+                continue;
+            mean /= static_cast<float>(count);
+            if (std::abs(mean) > 0.75f)
+                continue;
+            for (size_t index = 0; index < count; ++index)
+                centered[index] -= mean;
+            valid.push_back(centered);
+        }
+        if (valid.empty())
+            return false;
+
+        std::array<float, 3> median{};
+        for (size_t stringIndex = 0; stringIndex < count; ++stringIndex) {
+            std::vector<float> values;
+            values.reserve(valid.size());
+            for (const auto& measurement : valid)
+                values.push_back(measurement[stringIndex]);
+            const size_t middle = values.size() / 2;
+            std::nth_element(values.begin(), values.begin() +
+                static_cast<std::ptrdiff_t>(middle), values.end());
+            median[stringIndex] = values[middle];
+            if ((values.size() & 1u) == 0u) {
+                const float lower = *std::max_element(
+                    values.begin(), values.begin() +
+                        static_cast<std::ptrdiff_t>(middle));
+                median[stringIndex] = 0.5f * (lower + median[stringIndex]);
+            }
+        }
+
+        std::array<double, 3> sum{};
+        size_t inlierCount = 0;
+        constexpr float kMaximumTakeMismatchCents = 1.5f;
+        for (const auto& measurement : valid) {
+            float maximumDifference = 0.0f;
+            for (size_t index = 0; index < count; ++index) {
+                maximumDifference = std::max(
+                    maximumDifference,
+                    std::abs(measurement[index] - median[index]));
+            }
+            if (maximumDifference > kMaximumTakeMismatchCents)
+                continue;
+            for (size_t index = 0; index < count; ++index)
+                sum[index] += measurement[index];
+            ++inlierCount;
+        }
+        if (inlierCount == 0)
+            return false;
+
+        float mean = 0.0f;
+        for (size_t index = 0; index < count; ++index) {
+            detuningsCents[index] = static_cast<float>(
+                sum[index] / static_cast<double>(inlierCount));
+            mean += detuningsCents[index];
+        }
+        mean /= static_cast<float>(count);
+        for (size_t index = 0; index < count; ++index)
+            detuningsCents[index] -= mean;
+
+        const auto bounds = std::minmax_element(
+            detuningsCents.begin(),
+            detuningsCents.begin() + static_cast<std::ptrdiff_t>(count));
+        if (*bounds.second - *bounds.first < 0.12f) {
+            detuningsCents.fill(0.0f);
+            return false;
+        }
+        return true;
+    }
 };
 
 } // namespace sfs
