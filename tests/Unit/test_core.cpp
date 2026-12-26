@@ -445,6 +445,34 @@ int main() {
         assert(VoiceManager::selectMeasuredEventTake(
             eventProfile, SampleEventType::HammerAction, 60, 64) ==
             &eventProfile.sampleEventTakes[3]);
+        auto eventIndices = std::make_unique<VoiceManager::EventTakeIndices>();
+        VoiceManager::buildMeasuredEventTakeIndices(
+            eventProfile, eventIndices->hammer, eventIndices->keyRelease);
+        const size_t c4KeyIndex = static_cast<size_t>(60 - kMidiNoteMin);
+        const size_t cSharp4KeyIndex = static_cast<size_t>(61 - kMidiNoteMin);
+        assert(eventIndices->hammer[c4KeyIndex].size() == 3);
+        assert(eventIndices->keyRelease[c4KeyIndex].size() == 1);
+        assert(eventIndices->hammer[cSharp4KeyIndex].size() == 1);
+        assert(eventIndices->keyRelease[cSharp4KeyIndex].empty());
+
+        const auto* indexedSoftTake = VoiceManager::selectMeasuredEventTakeFromIndices(
+            eventProfile, eventIndices->hammer[c4KeyIndex],
+            SampleEventType::HammerAction, 60, 32, 1);
+        const auto* indexedHardTake = VoiceManager::selectMeasuredEventTakeFromIndices(
+            eventProfile, eventIndices->hammer[c4KeyIndex],
+            SampleEventType::HammerAction, 60, 96, 0);
+        const auto* indexedReleaseTake = VoiceManager::selectMeasuredEventTakeFromIndices(
+            eventProfile, eventIndices->keyRelease[c4KeyIndex],
+            SampleEventType::KeyRelease, 60, 64, 0);
+        assert(indexedSoftTake == softTake1);
+        assert(indexedHardTake == hardTake);
+        assert(indexedReleaseTake == releaseTake);
+        assert(VoiceManager::selectMeasuredEventTakeFromIndices(
+            eventProfile, std::vector<size_t>{9999},
+            SampleEventType::HammerAction, 60, 32) == nullptr);
+        assert(VoiceManager::selectMeasuredEventTakeFromIndices(
+            eventProfile, eventIndices->hammer[cSharp4KeyIndex],
+            SampleEventType::HammerAction, 60, 32) == nullptr);
     }
 
     // SFZ tune is in cents and transpose is converted from semitones.
