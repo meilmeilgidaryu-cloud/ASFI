@@ -17,6 +17,7 @@ public:
         float amplitude = 0.0f;
         float phase = 0.0f;
         float confidence = 0.0f;
+        float decayRate = 0.0f; // measured per-partial exponential rate (1/s)
         int   harmonicHint = 0;
     };
 
@@ -202,7 +203,9 @@ public:
             p.frequencyRatio = lerp(measuredRatio, modelRatio, 0.35f * r.confidence);
             p.amplitude = r.amplitude;
             p.phase = r.phase;
-            p.decayRate = 0.6f + 0.2f * static_cast<float>(r.harmonicHint);
+            p.decayRate = std::isfinite(r.decayRate) && r.decayRate > 0.0f
+                ? clamp(r.decayRate, 0.05f, 120.0f)
+                : (0.6f + 0.2f * static_cast<float>(r.harmonicHint));
             p.confidence = r.confidence;
             out.push_back(p);
         }

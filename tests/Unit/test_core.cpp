@@ -36,6 +36,98 @@
 int main() {
     using namespace sfs;
 
+    // HPSS complementary masks reconstruct the original magnitude field.
+    {
+        std::vector<std::vector<float>> magnitudes(24,
+            std::vector<float>(32, 0.0f));
+        for (size_t frame = 0; frame < magnitudes.size(); ++frame) {
+            for (size_t bin = 0; bin < magnitudes[frame].size(); ++bin) {
+                const float harmonic = 0.2f + 0.01f * static_cast<float>(bin);
+                const float transient = (frame == 8 && bin > 10 && bin < 17)
+                    ? 0.8f : 0.0f;
+                magnitudes[frame][bin] = harmonic + transient;
+            }
+        }
+        const auto separated = HPSS::separate(magnitudes, 7, 7);
+        assert(separated.harmonic.size() == magnitudes.size());
+        assert(separated.percussive.size() == magnitudes.size());
+        for (size_t frame = 0; frame < magnitudes.size(); ++frame) {
+            for (size_t bin = 0; bin < magnitudes[frame].size(); ++bin) {
+                const float reconstructed =
+                    separated.harmonic[frame][bin] +
+                    separated.percussive[frame][bin];
+                assert(std::abs(reconstructed - magnitudes[frame][bin]) < 1e-5f);
+            }
+        }
+    }
+
+    // Recover a synthetic three-stage decay and its true stage boundaries.
+    {
+        constexpr float envelopeRate = 1000.0f;
+        std::vector<float> envelope(2500);
+        for (size_t i = 0; i < envelope.size(); ++i) {
+            const float time = static_cast<float>(i) / envelopeRate;
+            const float exponent = time <= 0.15f
+                ? 4.0f * time
+                : (time <= 1.0f
+                    ? 4.0f * 0.15f + 2.0f * (time - 0.15f)
+                    : 4.0f * 0.15f + 2.0f * 0.85f +
+                      0.5f * (time - 1.0f));
+            envelope[i] = std::exp(-exponent);
+        }
+        const auto fitted = DecayFitter::fit(envelope, envelopeRate, 3, 0.025f);
+        assert(fitted.numStages == 3);
+        assert(std::abs(fitted.stages[0].rate - 4.0f) < 0.20f);
+        assert(std::abs(fitted.stages[1].rate - 2.0f) < 0.20f);
+        assert(std::abs(fitted.stages[2].rate - 0.5f) < 0.20f);
+        assert(std::abs(fitted.stages[1].timeSeconds - 0.175f) < 0.002f);
+        assert(std::abs(fitted.stages[2].timeSeconds - 1.025f) < 0.002f);
+    }
+
+    // Recover actual tuning and stiff-string inharmonicity from synthetic
+    // partial frequencies, rejecting an unrelated low-level resonance.
+    {
+        constexpr float expectedF0 = 440.0f;
+        constexpr float actualF0 = 441.2f;
+        constexpr double actualB = 0.00035;
+        std::vector<std::pair<float, float>> partials;
+        for (int harmonic = 1; harmonic <= 8; ++harmonic) {
+            const double n = static_cast<double>(harmonic);
+            const float frequency = static_cast<float>(
+                n * actualF0 * std::sqrt(1.0 + actualB * n * n));
+            partials.emplace_back(frequency,
+                1.0f / static_cast<float>(harmonic));
+        }
+        partials.emplace_back(1733.0f, 0.002f);
+        const auto estimate =
+            InharmonicityEstimator::estimate(partials, expectedF0);
+        assert(estimate.numPartialsUsed >= 7);
+        assert(std::abs(estimate.f0 - actualF0) < 0.25f);
+        assert(std::abs(estimate.B - static_cast<float>(actualB)) < 2.0e-5f);
+        assert(estimate.confidence > 0.75f);
+    }
+
+    // CQT time spacing follows the capped window; low-note frames no longer
+    // skip multiple whole analysis windows.
+    {
+        CQT transform;
+        CQT::Params params;
+        params.minFreq = 27.5f;
+        params.maxFreq = 1200.0f;
+        params.binsPerOctave = 36;
+        params.sampleRate = 48000.0f;
+        params.hopFactor = 0.25f;
+        transform.prepare(params);
+        std::vector<float> tone(48000);
+        for (size_t i = 0; i < tone.size(); ++i)
+            tone[i] = 0.5f * std::sin(
+                kTwoPi * 440.0f * static_cast<float>(i) / 48000.0f);
+        const auto spectrum = transform.process(tone.data(), tone.size());
+        assert(!spectrum.empty());
+        assert(transform.frameHop() == 2048);
+        assert(spectrum.size() >= 20);
+    }
+
     // Preset browser always protects the built-in default while allowing
     // any saved measured preset (including factory-derived tones) to be removed.
     MainComponent presetBrowser;
