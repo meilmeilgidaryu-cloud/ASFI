@@ -118,10 +118,9 @@ public:
                     samples, numSamples, sampleRate, renderFrequency,
                     onsetDelayMs, measuredPhase))
                 continue;
-            const float oneSampleAdvance =
-                2.0f * kPi * renderFrequency / sampleRate;
-            partial.phase = std::remainder(
-                measuredPhase - oneSampleAdvance, 2.0f * kPi);
+            // Store the phase at the acoustic onset. Voice applies the
+            // one-sample resonator advance using its actual pitch-bent frequency.
+            partial.phase = measuredPhase;
         }
     }
 
