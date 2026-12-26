@@ -2,6 +2,7 @@
 
 #include "Core/Types.hpp"
 #include "DSP/ComplexResonator.hpp"
+#include "StringExcitation.hpp"
 #include <array>
 #include <memory>
 #include <vector>
@@ -12,7 +13,8 @@ namespace sfs {
 // Simplified: a bank of lightly damped resonators tuned to other open strings.
 class SympatheticResonance {
 public:
-    static constexpr size_t kMaxSympathetic = kNumKeys;
+    static constexpr size_t kMaxSympathetic =
+        kNumKeys * StringExcitationModel::kMaximumStrings;
 
     void prepare(float sampleRate) {
         sampleRate_ = std::isfinite(sampleRate) && sampleRate > 1.0f
@@ -27,6 +29,8 @@ public:
         frequencies_.fill(0.0f);
         decayRates_.fill(kFallbackDecayRate);
         midiNotes_.fill(-1);
+        stringIndices_.fill(0);
+        stringGains_.fill(1.0f);
         active_ = 0;
     }
 
@@ -34,7 +38,8 @@ public:
     // The fallback is intentionally finite and damped, never an almost
     // undamped 0.15/s resonator that can ring as a narrow synthetic whistle.
     void updateOpenStrings(const std::vector<float>& frequenciesHz, float gain) {
-        updateOpenStrings_(frequenciesHz, nullptr, nullptr, gain);
+        updateOpenStrings_(frequenciesHz, nullptr, nullptr, nullptr,
+                           nullptr, gain);
     }
 
     // Decay rates are the measured 1/s damping of each key's fundamental
@@ -43,7 +48,8 @@ public:
     void updateOpenStrings(const std::vector<float>& frequenciesHz,
                            const std::vector<float>& decayRatesPerSecond,
                            float gain) {
-        updateOpenStrings_(frequenciesHz, &decayRatesPerSecond, nullptr, gain);
+        updateOpenStrings_(frequenciesHz, &decayRatesPerSecond, nullptr,
+                           nullptr, nullptr, gain);
     }
 
     // The MIDI identity keeps each measured string tied to its key when a
@@ -54,7 +60,19 @@ public:
                            const std::vector<int>& midiNotes,
                            float gain) {
         updateOpenStrings_(frequenciesHz, &decayRatesPerSecond,
-                           &midiNotes, gain);
+                           &midiNotes, nullptr, nullptr, gain);
+    }
+
+    // Full per-string overload. Each open unison string has a distinct
+    // measured tuning and a linear amplitude weight whose squared sum is one.
+    void updateOpenStrings(const std::vector<float>& frequenciesHz,
+                           const std::vector<float>& decayRatesPerSecond,
+                           const std::vector<int>& midiNotes,
+                           const std::vector<int>& stringIndices,
+                           const std::vector<float>& stringGains,
+                           float gain) {
+        updateOpenStrings_(frequenciesHz, &decayRatesPerSecond,
+                           &midiNotes, &stringIndices, &stringGains, gain);
     }
 
     void setPedalAmount(float amount) noexcept { // 0..1
@@ -95,15 +113,18 @@ public:
         const float excitationScale = sourceEnergy * pedal_ * 0.02f;
         for (size_t target = 0; target < active_; ++target) {
             if (midiNotes_[target] == sourceMidiNote)
-                continue; // the played string is rendered by its own voice
+                continue; // the played unison is rendered by its own voice
 
             const float targetHz = frequencies_[target];
             const float toleranceHz =
                 std::max(0.25f, targetHz * kMatchToleranceRatio);
-            const Partial* bestPartial = nullptr;
             float bestErrorHz = toleranceHz + 1.0f;
+            float bestPartialLevel = 0.0f;
+            float bestPhase = 0.0f;
 
-            for (const auto& partial : source.partials) {
+            for (size_t partialIndex = 0;
+                 partialIndex < source.partials.size(); ++partialIndex) {
+                const auto& partial = source.partials[partialIndex];
                 if (!std::isfinite(partial.frequencyRatio) ||
                     partial.frequencyRatio < 0.5f ||
                     partial.frequencyRatio > 48.0f ||
@@ -114,41 +135,75 @@ public:
                     partial.confidence < 0.05f)
                     continue;
 
-                const float partialHz =
-                    actualFundamentalHz * partial.frequencyRatio;
-                if (!std::isfinite(partialHz))
-                    continue;
-                const float errorHz = std::abs(partialHz - targetHz);
-                if (errorHz <= toleranceHz && errorHz < bestErrorHz) {
+                const auto* sourcePhasors =
+                    StringExcitationModel::resolvePartialPhasors(
+                        source, partialIndex);
+                const size_t sourceStringCount = sourcePhasors
+                    ? static_cast<size_t>(sourcePhasors->stringCount) : 1u;
+
+                for (size_t sourceString = 0;
+                     sourceString < sourceStringCount; ++sourceString) {
+                    const float stringFrequencyRatio = sourcePhasors
+                        ? sourcePhasors->frequencyRatios[sourceString] : 1.0f;
+                    const float sourceStringWeight = sourcePhasors
+                        ? sourcePhasors->amplitudeWeights[sourceString] : 1.0f;
+                    const float sourcePhase = sourcePhasors
+                        ? sourcePhasors->phaseRadians[sourceString] : partial.phase;
+                    const float phasorConfidence = sourcePhasors
+                        ? sourcePhasors->confidence : 1.0f;
+                    const float partialHz = actualFundamentalHz *
+                        partial.frequencyRatio * stringFrequencyRatio;
+                    if (!std::isfinite(partialHz))
+                        continue;
+
+                    const float errorHz = std::abs(partialHz - targetHz);
+                    if (errorHz > toleranceHz || errorHz >= bestErrorHz)
+                        continue;
+
                     bestErrorHz = errorHz;
-                    bestPartial = &partial;
+                    bestPhase = sourcePhase;
+                    bestPartialLevel =
+                        std::clamp(partial.amplitude, 0.0f, 16.0f) *
+                        std::clamp(partial.confidence, 0.0f, 1.0f) *
+                        std::clamp(sourceStringWeight, 0.0f, 1.0f) *
+                        std::clamp(phasorConfidence, 0.0f, 1.0f);
                 }
             }
 
-            if (!bestPartial)
-                continue;
-
-            const float partialLevel =
-                std::clamp(bestPartial->amplitude, 0.0f, 16.0f) *
-                std::clamp(bestPartial->confidence, 0.0f, 1.0f);
-            const float impulse = excitationScale * partialLevel;
-            if (std::isfinite(impulse) && impulse > 0.0f)
-                resonators_[target].excite(impulse, bestPartial->phase);
+            const float impulse = excitationScale * bestPartialLevel;
+            if (bestPartialLevel > 0.0f &&
+                std::isfinite(impulse) && impulse > 0.0f)
+                resonators_[target].excite(impulse, bestPhase);
         }
     }
 
     size_t activeCount() const noexcept { return active_; }
 
     float energyForMidiNote(int midiNote) const noexcept {
+        float energy = 0.0f;
         for (size_t i = 0; i < active_; ++i)
             if (midiNotes_[i] == midiNote)
+                energy += resonators_[i].energy();
+        return energy;
+    }
+
+    float energyForMidiNoteString(int midiNote, int stringIndex) const noexcept {
+        for (size_t i = 0; i < active_; ++i)
+            if (midiNotes_[i] == midiNote &&
+                stringIndices_[i] == stringIndex)
                 return resonators_[i].energy();
         return 0.0f;
     }
 
     float frequencyForMidiNote(int midiNote) const noexcept {
+        return frequencyForMidiNoteString(midiNote, 0);
+    }
+
+    float frequencyForMidiNoteString(int midiNote,
+                                     int stringIndex) const noexcept {
         for (size_t i = 0; i < active_; ++i)
-            if (midiNotes_[i] == midiNote)
+            if (midiNotes_[i] == midiNote &&
+                stringIndices_[i] == stringIndex)
                 return frequencies_[i];
         return 0.0f;
     }
@@ -184,11 +239,17 @@ private:
         const std::vector<float>& frequenciesHz,
         const std::vector<float>* decayRatesPerSecond,
         const std::vector<int>* midiNotes,
+        const std::vector<int>* stringIndices,
+        const std::vector<float>* stringGains,
         float gain) {
         std::array<float, kMaxSympathetic> nextFrequencies{};
         std::array<float, kMaxSympathetic> nextDecayRates{};
         std::array<int, kMaxSympathetic> nextMidiNotes{};
+        std::array<int, kMaxSympathetic> nextStringIndices{};
+        std::array<float, kMaxSympathetic> nextStringGains{};
         nextMidiNotes.fill(-1);
+        nextStringIndices.fill(0);
+        nextStringGains.fill(1.0f);
         size_t nextCount = 0;
         for (size_t source = 0;
              source < frequenciesHz.size() && nextCount < kMaxSympathetic;
@@ -204,6 +265,14 @@ private:
             nextDecayRates[nextCount] = sanitizeDecayRate_(measuredDecay);
             if (midiNotes && source < midiNotes->size())
                 nextMidiNotes[nextCount] = (*midiNotes)[source];
+            if (stringIndices && source < stringIndices->size())
+                nextStringIndices[nextCount] = (*stringIndices)[source];
+            if (stringGains && source < stringGains->size()) {
+                const float weight = (*stringGains)[source];
+                nextStringGains[nextCount] =
+                    std::isfinite(weight) ? std::clamp(weight, 0.0f, 1.0f)
+                                          : 0.0f;
+            }
             ++nextCount;
         }
 
@@ -219,14 +288,17 @@ private:
                     std::max(0.01f, nextFrequencies[i] * 1.0e-5f);
                 if (std::abs(frequencies_[i] - nextFrequencies[i]) >
                         tolerance ||
-                    midiNotes_[i] != nextMidiNotes[i]) {
+                    midiNotes_[i] != nextMidiNotes[i] ||
+                    stringIndices_[i] != nextStringIndices[i]) {
                     sameLayout = false;
                     break;
                 }
             }
             if (sameLayout) {
                 for (size_t i = 0; i < nextCount; ++i) {
-                    resonators_[i].setGain(safeGain * 0.08f);
+                    resonators_[i].setGain(
+                        safeGain * 0.08f * nextStringGains[i]);
+                    stringGains_[i] = nextStringGains[i];
                     if (std::abs(decayRates_[i] - nextDecayRates[i]) > 1.0e-4f) {
                         resonators_[i].setDecayRate(nextDecayRates[i]);
                         decayRates_[i] = nextDecayRates[i];
@@ -250,6 +322,7 @@ private:
         const auto previousFrequencies = frequencies_;
         const auto previousDecayRates = decayRates_;
         const auto previousMidiNotes = midiNotes_;
+        const auto previousStringIndices = stringIndices_;
         const size_t previousCount = active_;
         std::array<bool, kMaxSympathetic> reused{};
 
@@ -261,13 +334,14 @@ private:
                     continue;
                 const float oldFrequency = previousFrequencies[old];
                 const float tolerance = std::max(0.01f, frequency * 1.0e-5f);
-                const bool sameMidi = nextMidiNotes[i] >= 0 &&
+                const bool sameStringIdentity = nextMidiNotes[i] >= 0 &&
                     previousMidiNotes[old] >= 0 &&
-                    nextMidiNotes[i] == previousMidiNotes[old];
+                    nextMidiNotes[i] == previousMidiNotes[old] &&
+                    nextStringIndices[i] == previousStringIndices[old];
                 const bool legacyFrequencyMatch =
                     (nextMidiNotes[i] < 0 || previousMidiNotes[old] < 0) &&
                     std::abs(oldFrequency - frequency) <= tolerance;
-                if (sameMidi || legacyFrequencyMatch) {
+                if (sameStringIdentity || legacyFrequencyMatch) {
                     resonators_[i] = scratchResonators_[old];
                     reused[old] = true;
                     matchedOld = old;
@@ -293,10 +367,13 @@ private:
                     resonators_[i].setDecayRate(nextDecayRates[i]);
                 }
             }
-            resonators_[i].setGain(safeGain * 0.08f);
+            resonators_[i].setGain(
+                safeGain * 0.08f * nextStringGains[i]);
             frequencies_[i] = frequency;
             decayRates_[i] = nextDecayRates[i];
             midiNotes_[i] = nextMidiNotes[i];
+            stringIndices_[i] = nextStringIndices[i];
+            stringGains_[i] = nextStringGains[i];
         }
         active_ = nextCount;
     }
@@ -309,6 +386,8 @@ private:
     std::array<float, kMaxSympathetic> frequencies_{};
     std::array<float, kMaxSympathetic> decayRates_{};
     std::array<int, kMaxSympathetic> midiNotes_{};
+    std::array<int, kMaxSympathetic> stringIndices_{};
+    std::array<float, kMaxSympathetic> stringGains_{};
     size_t active_ = 0;
     float pedal_ = 0.0f;
     float sampleRate_ = 48000.0f;
