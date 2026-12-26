@@ -181,7 +181,7 @@ public:
                                              take.samplePath);
                 return;
             }
-            const size_t bytes = frames * channels * sizeof(int16_t);
+            const size_t bytes = frames * channels * sizeof(float);
             if (bytes > maximumDecodedBytes -
                     std::min(maximumDecodedBytes, report.decodedBytes)) {
                 failed.emplace(key, true);
