@@ -920,12 +920,12 @@ int main() {
     quietTake.micElevationDegrees = -10.0f;
     quietTake.micDirectionMeasured = true;
     quietTake.measured = true;
+    quietTake.attackDelayMs = 2.25f;
     quietTake.bodyModes.push_back({1500.0f, 0.3f, 22.0f, 4.0f});
     velocityKey.takes.push_back(quietTake);
     velocityKey.midiVelocityMap.resize(127);
     velocityKey.midiVelocityMap[0].push_back(0);
     velocityKey.midiVelocityMap[47].push_back(0);
-    quietTake.attackDelayMs = 2.25f;
     VelocityTakeProfile loudTake = quietTake;
     loudTake.attackDelayMs = 7.5f;
     loudTake.midiVelocityMin = 49;
