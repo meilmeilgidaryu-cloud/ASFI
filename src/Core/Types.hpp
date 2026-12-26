@@ -304,6 +304,10 @@ struct KeyProfile {
     HammerModel hammer;
     std::vector<ModalResonatorParams> bodyModes;
 
+    // Runtime onset latency is kept separate from the envelope attack.
+    // Measurement persists the source value in VelocityTakeProfile::attackDelayMs
+    // and VoiceManager copies it here when selecting the MIDI-velocity Take.
+    float onsetDelayMs = 0.0f;
     float attackTime = 0.005f;
     float releaseTime = 0.1f;
     float keyOffNoiseGain = 0.05f;

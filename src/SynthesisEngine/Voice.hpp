@@ -51,6 +51,20 @@ public:
         updateStereoPan_();
         key_ = &key;
         updateEnvelopeCoefficients_();
+        const float onsetDelayMs = std::isfinite(key.onsetDelayMs)
+            ? clamp(key.onsetDelayMs, 0.0f, 250.0f) : 0.0f;
+        const double onsetDelayFrames =
+            static_cast<double>(onsetDelayMs) * 0.001 *
+            static_cast<double>(std::max(sampleRate_, 1.0f));
+        onsetDelayFramesRemaining_ = static_cast<size_t>(
+            std::ceil(onsetDelayFrames));
+        pendingKeyOnNoiseGain_ = key.keyOffNoiseGain * 2.0f;
+        pendingKeyOnTrigger_ = onsetDelayFramesRemaining_ > 0;
+        if (!pendingKeyOnTrigger_) {
+            // Preserve immediate key-on behavior for ordinary samples.
+            mech_.triggerKeyOn(velocity_, pendingKeyOnNoiseGain_);
+            pendingKeyOnNoiseGain_ = 0.0f;
+        }
         masterGain_ = masterGain;
         baseFundamentalHz_ = key.fundamentalHz * centsToRatio(ev.detuneCents);
 
@@ -107,7 +121,9 @@ public:
         if (!key.hasMeasuredVelocityTake)
             waveguide_.excite(force * 0.15f);
 
-        mech_.triggerKeyOn(velocity_, key.keyOffNoiseGain * 2.0f);
+        // Defer the hammer/mechanical trigger until the measured sample onset.
+        // Modal and resonator states are already initialized but are not advanced
+        // while onsetDelayFramesRemaining_ is non-zero.
         residualBank_.applyBandEnergy(key.residual.bandEnergy, sampleRate_);
         residualBank_.reset();
 
@@ -121,6 +137,12 @@ public:
 
     void noteOff(float releaseVelocity = 0.5f) {
         if (state_ == VoiceState::Idle || state_ == VoiceState::Finished) return;
+        // A key released before the measured acoustic onset must not produce a
+        // late phantom note after its MIDI Note Off has already arrived.
+        if (pendingKeyOnTrigger_) {
+            forceOff();
+            return;
+        }
         state_ = VoiceState::Release;
         releaseVel_ = releaseVelocity;
         updateEnvelopeCoefficients_();
@@ -129,6 +151,9 @@ public:
 
     void forceOff() {
         state_ = VoiceState::Finished;
+        onsetDelayFramesRemaining_ = 0;
+        pendingKeyOnTrigger_ = false;
+        pendingKeyOnNoiseGain_ = 0.0f;
         soa_.reset();
         modal_.reset();
         waveguide_.reset();
@@ -232,12 +257,32 @@ private:
     void updateEnvelopeCoefficients_() noexcept {
         const float attack = key_ ? key_->attackTime : 0.005f;
         const float release = key_ ? key_->releaseTime : 0.1f;
-        attackCoeff_ = sampleInterval_ / std::max(attack, 0.0005f);
+        // AnalysisPipeline::attackTime is measured from acoustic onset to
+        // 90% of peak. Convert that measured rise time to the per-sample
+        // coefficient of this exponential envelope so both domains agree.
+        constexpr float kLogTen = 2.302585092994046f;
+        const float attackExponent =
+            -kLogTen * sampleInterval_ / std::max(attack, 0.0005f);
+        attackCoeff_ = clamp(-std::expm1(attackExponent), 0.0f, 1.0f);
         releaseCoeff_ = std::exp(-sampleInterval_ / std::max(release, 0.01f));
     }
 
     float renderOne_() noexcept {
         if (!isActive()) return 0.0f;
+
+        // Keep the resonator, modal, mechanical-noise and envelope clocks
+        // stationary until the measured acoustic onset. Exactly N output
+        // frames remain silent for a delay of N samples.
+        if (onsetDelayFramesRemaining_ > 0) {
+            --onsetDelayFramesRemaining_;
+            return 0.0f;
+        }
+        if (pendingKeyOnTrigger_) {
+            mech_.triggerKeyOn(velocity_, pendingKeyOnNoiseGain_);
+            pendingKeyOnTrigger_ = false;
+            pendingKeyOnNoiseGain_ = 0.0f;
+        }
+
         const float residualScale = (key_ && key_->residual.energy > 0.0f)
             ? key_->residual.energy * velocity_ * 0.12f : 0.0f;
 
@@ -307,6 +352,9 @@ private:
     float masterGain_ = 1.0f;
     float gain_ = 0.0f;
     float age_ = 0.0f;
+    size_t onsetDelayFramesRemaining_ = 0;
+    float pendingKeyOnNoiseGain_ = 0.0f;
+    bool pendingKeyOnTrigger_ = false;
     float releaseVel_ = 0.5f;
     float brightness_ = 0.5f;
     float resonanceScale_ = 1.0f;
