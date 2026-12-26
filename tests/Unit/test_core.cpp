@@ -2028,9 +2028,12 @@ int main() {
     unpitchedEvent.hasAudioFeatures = true;
     serializationSource->sampleEventTakes.push_back(unpitchedEvent);
 
+    reportTestStage("starting: profile save/load round trip");
     assert(saveInstrumentProfile(*serializationSource, serializedProfilePathUtf8));
+    reportTestStage("completed: profile save; starting profile load");
     auto serializationLoaded = std::make_unique<InstrumentProfile>();
     assert(loadInstrumentProfile(*serializationLoaded, serializedProfilePathUtf8));
+    reportTestStage("completed: profile load");
     assert(serializationLoaded->keyVelocityTakes[39].takes.size() == 2);
     assert(serializationLoaded->keyVelocityTakes[39].takesForVelocity(1).front() == 0);
     assert(serializationLoaded->keyVelocityTakes[39].takesForVelocity(127).front() == 1);
