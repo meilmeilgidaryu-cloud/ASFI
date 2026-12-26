@@ -205,6 +205,7 @@ public:
     // Deadline overruns indicate processing time beyond the current buffer
     // budget; they are not claimed to be hardware underrun notifications.
     uint64_t audioCallbackCount = 0;
+    uint64_t audioCallbackExceptions = 0;
     uint64_t audioRenderDeadlineMisses = 0;
     uint64_t audioCallbackDeadlineMisses = 0;
     uint64_t audioNoFramesWakeups = 0;
