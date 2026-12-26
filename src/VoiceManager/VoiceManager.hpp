@@ -478,6 +478,7 @@ private:
         destination.releaseTime = source.releaseTime;
         destination.keyOffNoiseGain = source.keyOffNoiseGain;
         destination.confidence = source.confidence;
+        destination.hasMeasuredAttackTiming = source.hasMeasuredAttackTiming;
         destination.hasMeasuredVelocityTake = false;
 
         const size_t partialCount = std::min(source.partials.size(),
@@ -562,6 +563,8 @@ private:
         destination.decay = take.decay;
         destination.residual = take.residual;
         destination.confidence = take.confidence;
+        destination.hasMeasuredAttackTiming =
+            destination.hasMeasuredAttackTiming || take.measured;
         destination.hasMeasuredVelocityTake = true;
 
         const float layerGain = relativeTakeLevel_(takeSet, take);

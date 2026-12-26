@@ -304,14 +304,18 @@ struct KeyProfile {
     HammerModel hammer;
     std::vector<ModalResonatorParams> bodyModes;
 
-    // Runtime onset latency is kept separate from the envelope attack.
-    // Measurement persists the source value in VelocityTakeProfile::attackDelayMs
-    // and VoiceManager copies it here when selecting the MIDI-velocity Take.
+    // Runtime delay to the measured 10%-of-peak acoustic onset, separate
+    // from the 10%-to-90% envelope attack duration. Populated by single-sample
+    // analysis and by the selected velocity Take when a Take is available.
     float onsetDelayMs = 0.0f;
     float attackTime = 0.005f;
     float releaseTime = 0.1f;
     float keyOffNoiseGain = 0.05f;
     float confidence = 1.0f;
+
+    // True when onsetDelayMs and attackTime were obtained from acoustic
+    // measurement. Independent of whether a velocity-specific Take was selected.
+    bool hasMeasuredAttackTiming = false;
 
     // Runtime-only marker: the selected velocity Take already carries its
     // measured layer loudness. Do not apply the legacy velocity amplitude
@@ -399,7 +403,7 @@ struct InstrumentProfile {
     std::string manufacturer;
     std::string model;
     std::string measurementEngineVersion = "0.1.0";
-    std::string formatVersion = "3.0";
+    std::string formatVersion = "4.0";
     uint64_t    profileId = 0;
 
     float sampleRateUsed = 48000.0f;

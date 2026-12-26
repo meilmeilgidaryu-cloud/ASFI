@@ -816,6 +816,18 @@ int main() {
     assert(stereoMetrics.stereoWidth > 0.1f);
     assert(std::abs(stereoMetrics.interChannelDelayMs) < 2.5f);
     assert(stereoMetrics.spectralCentroidHz > 0.0f);
+
+    // A single measured SFZ key (without velocity-layer metadata) still has
+    // measured onset and 10%-to-90% attack timing. This provenance is separate
+    // from hasMeasuredVelocityTake.
+    MeasurementEngine singleSampleMeasurement;
+    const KeyProfile measuredStaticSample = singleSampleMeasurement.analyzeNote(
+        stereoLeft.data(), stereoLeft.size(), 48000.0f, 60);
+    assert(measuredStaticSample.hasMeasuredAttackTiming);
+    assert(std::isfinite(measuredStaticSample.onsetDelayMs));
+    assert(measuredStaticSample.onsetDelayMs >= 0.0f);
+    assert(measuredStaticSample.attackTime > 0.0f);
+    assert(!measuredStaticSample.hasMeasuredVelocityTake);
     const auto measured440 = std::min_element(
         stereoMetrics.partials.begin(), stereoMetrics.partials.end(),
         [](const Partial& left, const Partial& right) {
@@ -1060,8 +1072,14 @@ int main() {
         .partials.push_back({1.0f, 0.8f, 0.0f, 2.0f, 0.01f, 0.9f});
     serializationSource->micKeys[static_cast<size_t>(MicSlot::Close)][39]
         .bodyModes.push_back({2400.0f, 0.2f, 18.0f, 5.0f});
+    serializationSource->micKeys[static_cast<size_t>(MicSlot::Close)][39]
+        .onsetDelayMs = 1.75f;
+    serializationSource->micKeys[static_cast<size_t>(MicSlot::Close)][39]
+        .hasMeasuredAttackTiming = true;
     serializationSource->keys[39].bodyModes =
         {{1500.0f, 0.3f, 22.0f, 4.0f}};
+    serializationSource->keys[39].onsetDelayMs = 3.25f;
+    serializationSource->keys[39].hasMeasuredAttackTiming = true;
     MicrophoneProfile serializedMic;
     serializedMic.name = "Close Neumann";
     serializedMic.microphoneType = "neumann";
@@ -1095,6 +1113,8 @@ int main() {
     releaseTake.audioFeatures = eventMetrics;
     releaseTake.hasAudioFeatures = true;
     releaseTake.tonalFeatures = serializationSource->keys[39];
+    releaseTake.tonalFeatures.onsetDelayMs = 3.25f;
+    releaseTake.tonalFeatures.hasMeasuredAttackTiming = true;
     releaseTake.hasTonalFeatures = true;
     serializationSource->sampleEventTakes.push_back(releaseTake);
 
@@ -1149,7 +1169,14 @@ int main() {
     assert(std::abs(serializationLoaded->microphones[0].frequencyResponseDb[3] + 2.5f) < 1e-6f);
     assert(serializationLoaded->eventProfiles[
         static_cast<size_t>(AcousticEventKind::Hammer)].measured);
-    assert(serializationLoaded->formatVersion == "3.0");
+    assert(serializationLoaded->formatVersion == "4.0");
+    assert(serializationLoaded->keys[39].hasMeasuredAttackTiming);
+    assert(std::abs(serializationLoaded->keys[39].onsetDelayMs - 3.25f) < 1e-6f);
+    assert(!serializationLoaded->keys[0].hasMeasuredAttackTiming);
+    const auto& loadedCloseMicTiming =
+        serializationLoaded->micKeys[static_cast<size_t>(MicSlot::Close)][39];
+    assert(loadedCloseMicTiming.hasMeasuredAttackTiming);
+    assert(std::abs(loadedCloseMicTiming.onsetDelayMs - 1.75f) < 1e-6f);
     assert(serializationLoaded->sampleEventTakes.size() == 2);
     const auto& loadedReleaseTake = serializationLoaded->sampleEventTakes[0];
     assert(loadedReleaseTake.eventType == SampleEventType::NoteRelease);
@@ -1165,6 +1192,8 @@ int main() {
     assert(loadedReleaseTake.hasAudioFeatures);
     assert(loadedReleaseTake.audioFeatures.measured);
     assert(loadedReleaseTake.hasTonalFeatures);
+    assert(loadedReleaseTake.tonalFeatures.hasMeasuredAttackTiming);
+    assert(std::abs(loadedReleaseTake.tonalFeatures.onsetDelayMs - 3.25f) < 1e-6f);
     assert(!loadedReleaseTake.tonalFeatures.partials.empty());
     const auto& loadedMechanicalTake = serializationLoaded->sampleEventTakes[1];
     assert(loadedMechanicalTake.eventType == SampleEventType::MechanicalNoise);
@@ -1982,7 +2011,7 @@ int main() {
     assert(hardRenderRms > softRenderRms * 1.25);
     assert(hardRenderRms < softRenderRms * 12.0);
 
-    // The measured attackTime is the interval from acoustic onset to 90% peak.
+    // The measured attackTime is the 10%-to-90% amplitude rise interval.
     // currentEnergy() exposes the active envelope level (velocity is 1 here).
     KeyProfile calibratedAttackKey = softVelocityKey;
     calibratedAttackKey.onsetDelayMs = 0.0f;
@@ -1999,7 +2028,37 @@ int main() {
     calibratedAttackVoice.processBlock(
         calibratedAttackL.data(), calibratedAttackR.data(),
         calibratedAttackL.size());
-    assert(std::abs(calibratedAttackVoice.currentEnergy() - 0.9f) < 0.015f);
+    assert(std::abs(calibratedAttackVoice.currentEnergy() - 0.9f) < 0.001f);
+
+    // A procedural/default key has no measured 10% acoustic onset threshold.
+    // Keep its legacy smooth 0%-start envelope instead of introducing a 10%
+    // amplitude step at MIDI Note On.
+    KeyProfile measuredStaticAttackKey;
+    measuredStaticAttackKey.fundamentalHz = midiNoteToHz(60);
+    measuredStaticAttackKey.attackTime = 0.025f;
+    measuredStaticAttackKey.hasMeasuredAttackTiming = true;
+    measuredStaticAttackKey.hasMeasuredVelocityTake = false;
+    Voice measuredStaticAttackVoice;
+    measuredStaticAttackVoice.prepare(48000.0f);
+    measuredStaticAttackVoice.noteOn(
+        calibratedAttackNote, measuredStaticAttackKey, {});
+    assert(std::abs(measuredStaticAttackVoice.currentEnergy() - 0.1f) < 1e-6f);
+
+    KeyProfile proceduralAttackKey;
+    proceduralAttackKey.fundamentalHz = midiNoteToHz(60);
+    proceduralAttackKey.attackTime = 0.025f;
+    proceduralAttackKey.hasMeasuredAttackTiming = false;
+    proceduralAttackKey.hasMeasuredVelocityTake = false;
+    Voice proceduralAttackVoice;
+    proceduralAttackVoice.prepare(48000.0f);
+    proceduralAttackVoice.noteOn(calibratedAttackNote, proceduralAttackKey, {});
+    assert(proceduralAttackVoice.currentEnergy() == 0.0f);
+    std::array<float, 1200> proceduralAttackL{}, proceduralAttackR{};
+    proceduralAttackVoice.processBlock(
+        proceduralAttackL.data(), proceduralAttackR.data(),
+        proceduralAttackL.size());
+    assert(proceduralAttackVoice.currentEnergy() > 0.85f);
+    assert(proceduralAttackVoice.currentEnergy() < 0.95f);
 
     // The selected Take's onset delay is applied before any sample, envelope,
     // resonator or key-on noise clock advances. Once the delay expires, its
@@ -2033,13 +2092,24 @@ int main() {
         assert(delayedSilenceR[frame] == 0.0f);
     }
 
-    std::array<float, 96> delayedSignalL{}, delayedSignalR{};
-    std::array<float, 96> immediateSignalL{}, immediateSignalR{};
+    assert(delayedOnsetVoice.currentEnergy() == 0.0f);
+    float delayedFirstL = 0.0f, delayedFirstR = 0.0f;
+    float immediateFirstL = 0.0f, immediateFirstR = 0.0f;
+    delayedOnsetVoice.processBlock(&delayedFirstL, &delayedFirstR, 1);
+    immediateOnsetVoice.processBlock(&immediateFirstL, &immediateFirstR, 1);
+    assert(std::abs(delayedOnsetVoice.currentEnergy() -
+                    0.1f * delayedOnsetNote.velocity) < 0.002f);
+    assert(std::abs(delayedFirstL - immediateFirstL) < 1e-7f);
+    assert(std::abs(delayedFirstR - immediateFirstR) < 1e-7f);
+
+    std::array<float, 95> delayedSignalL{}, delayedSignalR{};
+    std::array<float, 95> immediateSignalL{}, immediateSignalR{};
     delayedOnsetVoice.processBlock(
         delayedSignalL.data(), delayedSignalR.data(), delayedSignalL.size());
     immediateOnsetVoice.processBlock(
-        immediateSignalL.data(), immediateSignalR.data(), immediateSignalL.size());
-    bool delayedSignalAudible = false;
+        immediateSignalL.data(), immediateSignalR.data(), immediateSignalR.size());
+    bool delayedSignalAudible = std::abs(delayedFirstL) > 1e-8f ||
+                                std::abs(delayedFirstR) > 1e-8f;
     for (size_t frame = 0; frame < delayedSignalL.size(); ++frame) {
         assert(std::abs(delayedSignalL[frame] - immediateSignalL[frame]) < 1e-7f);
         assert(std::abs(delayedSignalR[frame] - immediateSignalR[frame]) < 1e-7f);

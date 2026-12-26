@@ -9,7 +9,7 @@
 namespace sfs {
 
 static constexpr uint32_t kProfileMagic = 0x53465350; // "SFSP"
-static constexpr uint32_t kProfileFormatVersion = 3;
+static constexpr uint32_t kProfileFormatVersion = 4;
 static constexpr uint32_t kMaximumProfileStringBytes = 1u << 20;
 static constexpr uint32_t kMaximumVelocityTakesPerKey = 16384;
 static constexpr uint32_t kMaximumMicrophoneProfiles = 128;
@@ -42,7 +42,7 @@ bool saveInstrumentProfile(const InstrumentProfile& profile,
         !writeString(profile.manufacturer) ||
         !writeString(profile.model) ||
         !writeString(profile.measurementEngineVersion) ||
-        !writeString("3.0"))
+        !writeString("4.0"))
         return false;
 
     writePod(profile.profileId);
@@ -343,6 +343,33 @@ bool saveInstrumentProfile(const InstrumentProfile& profile,
         }
     }
 
+    // V4 append-only sidecar: persist whether each tonal profile's attack
+    // timings came from AnalysisPipeline without changing v1-v3 key records.
+    const auto writeAttackTimingFlag = [&](const KeyProfile& key) {
+        writePod(key.onsetDelayMs);
+        writePod(key.hasMeasuredAttackTiming);
+        return out.good();
+    };
+    for (int keyIndex = 0; keyIndex < numKeys; ++keyIndex) {
+        if (!writeAttackTimingFlag(profile.keys[static_cast<size_t>(keyIndex)]))
+            return false;
+    }
+    for (size_t micIndex = 0; micIndex < kMaxMicSlots; ++micIndex) {
+        for (int keyIndex = 0; keyIndex < numKeys; ++keyIndex) {
+            if (!writeAttackTimingFlag(
+                    profile.micKeys[micIndex][static_cast<size_t>(keyIndex)]))
+                return false;
+        }
+    }
+    for (const auto& event : profile.sampleEventTakes) {
+        const float onsetDelayMs = event.hasTonalFeatures
+            ? event.tonalFeatures.onsetDelayMs : 0.0f;
+        const bool measuredAttack = event.hasTonalFeatures &&
+            event.tonalFeatures.hasMeasuredAttackTiming;
+        writePod(onsetDelayMs);
+        writePod(measuredAttack);
+    }
+
     return out.good();
 }
 
@@ -394,6 +421,8 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
 
     for (int keyIndex = 0; keyIndex < profile.numKeys; ++keyIndex) {
         auto& key = profile.keys[static_cast<size_t>(keyIndex)];
+        key.onsetDelayMs = 0.0f;
+        key.hasMeasuredAttackTiming = false;
         if (!readPod(key.fundamentalHz) ||
             !readPod(key.inharmonicityB) ||
             !readPod(key.numStrings))
@@ -490,6 +519,8 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
 
         for (auto& micKeys : profile.micKeys) {
             for (auto& key : micKeys) {
+                key.onsetDelayMs = 0.0f;
+                key.hasMeasuredAttackTiming = false;
                 if (!readPod(key.fundamentalHz) ||
                     !readPod(key.inharmonicityB) ||
                     !readPod(key.numStrings))
@@ -649,6 +680,8 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
             return false;
         profile.sampleEventTakes.resize(sampleEventCount);
         const auto readEventTonalKey = [&](KeyProfile& key) {
+            key.onsetDelayMs = 0.0f;
+            key.hasMeasuredAttackTiming = false;
             if (!readPod(key.fundamentalHz) ||
                 !readPod(key.inharmonicityB) ||
                 !readPod(key.numStrings))
@@ -753,6 +786,42 @@ bool loadInstrumentProfile(InstrumentProfile& profile,
                 if (!readTakeProvenance(profile.micKeyVelocityTakes[micIndex]
                         [static_cast<size_t>(keyIndex)]))
                     return false;
+            }
+        }
+    }
+
+    if (version >= 4) {
+        const auto readAttackTimingFlag = [&](KeyProfile& key) {
+            if (!readPod(key.onsetDelayMs) ||
+                !readPod(key.hasMeasuredAttackTiming))
+                return false;
+            if (!std::isfinite(key.onsetDelayMs) ||
+                key.onsetDelayMs < 0.0f || key.onsetDelayMs > 250.0f)
+                return false;
+            return true;
+        };
+        for (int keyIndex = 0; keyIndex < profile.numKeys; ++keyIndex) {
+            if (!readAttackTimingFlag(profile.keys[static_cast<size_t>(keyIndex)]))
+                return false;
+        }
+        for (size_t micIndex = 0; micIndex < kMaxMicSlots; ++micIndex) {
+            for (int keyIndex = 0; keyIndex < profile.numKeys; ++keyIndex) {
+                if (!readAttackTimingFlag(
+                        profile.micKeys[micIndex][static_cast<size_t>(keyIndex)]))
+                    return false;
+            }
+        }
+        for (auto& event : profile.sampleEventTakes) {
+            float onsetDelayMs = 0.0f;
+            bool measuredAttack = false;
+            if (!readPod(onsetDelayMs) || !readPod(measuredAttack) ||
+                !std::isfinite(onsetDelayMs) || onsetDelayMs < 0.0f ||
+                onsetDelayMs > 250.0f ||
+                (measuredAttack && !event.hasTonalFeatures))
+                return false;
+            if (event.hasTonalFeatures) {
+                event.tonalFeatures.onsetDelayMs = onsetDelayMs;
+                event.tonalFeatures.hasMeasuredAttackTiming = measuredAttack;
             }
         }
     }
