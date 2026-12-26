@@ -1175,12 +1175,18 @@ private:
         const int maxOffset = std::max(
             0, static_cast<int>(browser.presets.size()) - visibleRows);
         presetScrollOffset_ = std::clamp(presetScrollOffset_, 0, maxOffset);
-        if (browser.selectedIndex >= 0 &&
-            browser.selectedIndex < static_cast<int>(browser.presets.size())) {
-            if (browser.selectedIndex < presetScrollOffset_)
-                presetScrollOffset_ = browser.selectedIndex;
-            else if (browser.selectedIndex >= presetScrollOffset_ + visibleRows)
-                presetScrollOffset_ = browser.selectedIndex - visibleRows + 1;
+        // Follow selection changes made by a click, preset load, or
+        // measurement completion, but do not snap the list back while the
+        // user is intentionally scrolling an off-screen selection.
+        if (browser.selectedIndex != lastPresetSelectedIndex_) {
+            if (browser.selectedIndex >= 0 &&
+                browser.selectedIndex < static_cast<int>(browser.presets.size())) {
+                if (browser.selectedIndex < presetScrollOffset_)
+                    presetScrollOffset_ = browser.selectedIndex;
+                else if (browser.selectedIndex >= presetScrollOffset_ + visibleRows)
+                    presetScrollOffset_ = browser.selectedIndex - visibleRows + 1;
+            }
+            lastPresetSelectedIndex_ = browser.selectedIndex;
         }
 
         presetRowRects_.clear();
@@ -1994,6 +2000,7 @@ private:
     RECT presetLoadButton_{};
     RECT presetDeleteButton_{};
     int presetScrollOffset_ = 0;
+    int lastPresetSelectedIndex_ = -1;
     std::vector<RECT> presetRowRects_;
     std::vector<int> presetRowIndices_;
     RECT audioDeviceButton_{};
