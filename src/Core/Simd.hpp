@@ -401,7 +401,8 @@ struct Simd {
 // SoA resonator bank state for SIMD-friendly partial synthesis
 // ---------------------------------------------------------------------------
 struct ResonatorSoA {
-    static constexpr size_t kMax = kMaxPartialsPerVoice;
+    // Each measured partial can be excited by up to three unison piano strings.
+    static constexpr size_t kMax = kMaxPartialsPerVoice * 3;
     alignas(32) float re[kMax]{};
     alignas(32) float im[kMax]{};
     alignas(32) float cosW[kMax]{};
