@@ -55,13 +55,14 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
     std::vector<ParallelNoteResult> results(jobs.size());
     std::atomic<size_t> done{0};
     std::atomic<size_t> activeWorkers{0};
-    std::atomic<size_t> lastCompletedIndex{jobs.size()};
+    std::atomic<size_t> lastStartedIndex{jobs.size()};
     const size_t total = jobs.size();
     if (total == 0) return results;
 
     try {
         for (size_t i = 0; i < total; ++i) {
             pool.enqueue([&, i]() noexcept {
+                lastStartedIndex.store(i, std::memory_order_release);
                 activeWorkers.fetch_add(1, std::memory_order_acq_rel);
                 ParallelNoteResult result;
                 result.midiNote = jobs[i].midiNote;
@@ -162,7 +163,6 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
                 }
 
                 results[i] = std::move(result);
-                lastCompletedIndex.store(i, std::memory_order_release);
                 activeWorkers.fetch_sub(1, std::memory_order_acq_rel);
                 done.fetch_add(1, std::memory_order_release);
             });
@@ -184,7 +184,7 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
         if (!progress) return;
         try {
             const size_t lastIndex =
-                lastCompletedIndex.load(std::memory_order_acquire);
+                lastStartedIndex.load(std::memory_order_acquire);
             const ParallelNoteJob* latest = lastIndex < total
                 ? &jobs[lastIndex] : nullptr;
             progress(completed, total,
