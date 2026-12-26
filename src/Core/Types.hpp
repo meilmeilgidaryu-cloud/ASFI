@@ -83,21 +83,21 @@ struct PartialAmplitudeEnvelope {
         if (elapsedSeconds <= kTimesSeconds[0])
             return std::clamp(residualScale[0], 0.25f, 4.0f);
 
-        for (size_t index = 1; index < count; ++index) {
-            const float nextTime = kTimesSeconds[index];
-            if (elapsedSeconds <= nextTime) {
-                const float previousTime = kTimesSeconds[index - 1];
-                const float span = std::max(1.0e-6f, nextTime - previousTime);
-                const float amount = std::clamp(
-                    (elapsedSeconds - previousTime) / span, 0.0f, 1.0f);
-                const float a = std::clamp(
-                    residualScale[index - 1], 0.25f, 4.0f);
-                const float b = std::clamp(
-                    residualScale[index], 0.25f, 4.0f);
-                return a + (b - a) * amount;
-            }
-        }
-        return std::clamp(residualScale[count - 1], 0.25f, 4.0f);
+        // The fixed knot grid doubles in time, so one log2 and one index
+        // calculation replace a per-sample linear search through all knots.
+        const float position = std::log2(
+            std::max(elapsedSeconds, kTimesSeconds[0]) / kTimesSeconds[0]);
+        if (!std::isfinite(position))
+            return 1.0f;
+        const size_t lower = static_cast<size_t>(
+            std::max(0.0f, std::floor(position)));
+        if (lower >= count - 1)
+            return std::clamp(residualScale[count - 1], 0.25f, 4.0f);
+        const float amount = std::clamp(
+            position - static_cast<float>(lower), 0.0f, 1.0f);
+        const float a = std::clamp(residualScale[lower], 0.25f, 4.0f);
+        const float b = std::clamp(residualScale[lower + 1], 0.25f, 4.0f);
+        return a + (b - a) * amount;
     }
 };
 
