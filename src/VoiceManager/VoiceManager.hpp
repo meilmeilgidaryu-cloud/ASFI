@@ -115,6 +115,11 @@ public:
     size_t maxVoices() const noexcept { return maxVoices_; }
     size_t activeVoices() const noexcept { return activeCount_; }
 
+    ParallelRenderTimingSnapshot parallelRenderTiming() const noexcept {
+        return renderer_ ? renderer_->timingSnapshot()
+                         : ParallelRenderTimingSnapshot{};
+    }
+
     void setSustainPedal(float amount) {
         const float nextAmount = clamp(amount, 0.0f, 1.0f);
         const bool wasDown = sustainPedal_ >= 0.1f;
