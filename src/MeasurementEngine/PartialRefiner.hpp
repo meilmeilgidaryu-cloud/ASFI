@@ -172,11 +172,24 @@ public:
             p.confidence = r.confidence;
             out.push_back(p);
         }
-        // Normalize amplitudes
-        float maxA = 0.0f;
-        for (const auto& p : out) maxA = std::max(maxA, p.amplitude);
-        if (maxA > 1e-9f)
-            for (auto& p : out) p.amplitude /= maxA;
+        // Preserve the measured spectral shape while normalizing the
+        // *total partial energy*, not just the loudest lane. Peak-normalizing
+        // every partial to 1.0 lets dozens of harmonics sum into an overloaded
+        // waveform; the old master soft clip then turned that overload into
+        // audible extra harmonics and harsh distortion.
+        double totalEnergy = 0.0;
+        for (const auto& p : out) {
+            if (std::isfinite(p.amplitude) && p.amplitude > 0.0f)
+                totalEnergy += static_cast<double>(p.amplitude) * p.amplitude;
+        }
+        if (totalEnergy > 1.0e-18) {
+            const float normalization =
+                static_cast<float>(1.0 / std::sqrt(totalEnergy));
+            for (auto& p : out)
+                p.amplitude = std::isfinite(p.amplitude)
+                    ? std::max(0.0f, p.amplitude) * normalization
+                    : 0.0f;
+        }
         return out;
     }
 };
