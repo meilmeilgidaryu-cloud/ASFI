@@ -476,7 +476,9 @@ public:
                     std::to_string(filenamePathsParsed) +
                     " filenames, but none identified a playable MIDI note or supported acoustic event. Add an SFZ mapping with key/velocity/articulation opcodes, or use sample filenames that identify their note and event.";
             } else {
-                failure = "No supported audio samples, NCW files, or SFZ sample regions were found in the selected library folder.";
+                // Retain the legacy phrase for callers and tests that
+                // classify the no-audio condition by its diagnostic text.
+                failure = "No usable WAV samples or other supported audio samples, NCW files, or SFZ sample regions were found in the selected library folder.";
             }
 
             report("Measurement stopped: " + failure);
