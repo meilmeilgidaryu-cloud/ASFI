@@ -586,11 +586,10 @@ private:
                 gui_.audioDeviceChoices, audioSettings_.deviceId,
                 "WASAPI output active");
             if (audioSettings_.deviceId == "default") {
-                const auto devices = audio_.enumerateDevices();
                 const auto activeDefault = std::find_if(
-                    devices.begin(), devices.end(),
+                    audioEndpointInfo_.begin(), audioEndpointInfo_.end(),
                     [](const AudioDeviceInfo& device) { return device.isDefault; });
-                if (activeDefault != devices.end())
+                if (activeDefault != audioEndpointInfo_.end())
                     activeName = activeDefault->name;
             }
             gui_.audioDeviceName = std::move(activeName);
