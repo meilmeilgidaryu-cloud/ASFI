@@ -1358,7 +1358,7 @@ private:
         const auto waitMs = [](uint64_t value) {
             return static_cast<float>(value) / 1000000.0f;
         };
-        const std::wstring diagnostics[8] = {
+        const std::wstring diagnostics[9] = {
             L"CB " + std::to_wstring(component_->audioCallbackCount) +
                 L" | " + std::to_wstring(component_->audioSampleRate) +
                 L"Hz | Buf " + std::to_wstring(component_->audioBufferSize),
@@ -1376,7 +1376,10 @@ private:
                 L"% | OVERRUN R/T " +
                 std::to_wstring(component_->audioRenderDeadlineMisses) + L"/" +
                 std::to_wstring(component_->audioCallbackDeadlineMisses),
-            L"NO-FRAMES " + std::to_wstring(component_->audioNoFramesWakeups) +
+            L"NO-FRAMES " +
+                std::to_wstring(component_->audioNoFramesWakeups),
+            L"CALLBACK EXCEPTIONS " +
+                std::to_wstring(component_->audioCallbackExceptions) +
                 L" | GET/RELEASE " +
                 std::to_wstring(component_->audioGetBufferFailures) + L"/" +
                 std::to_wstring(component_->audioReleaseBufferFailures),
@@ -1389,14 +1392,16 @@ private:
                 shortMs(waitMs(component_->audioParallelMaxDispatchNs)) +
                 L"ms | " + toWide(component_->audioDiagnosticsFile)
         };
-        for (size_t row = 0; row < 8; ++row) {
+        for (size_t row = 0; row < 9; ++row) {
             const int y = audioCard.top + 403 + static_cast<int>(row) * 15;
+            const bool warning =
+                (row == 4 && component_->audioCallbackDeadlineMisses > 0) ||
+                (row == 6 && component_->audioCallbackExceptions > 0);
             drawText(dc, diagnostics[row],
                      rect(audioCard.left + 18, y,
                           audioCard.right - 14, y + 14),
-                     8, row == 4 && component_->audioCallbackDeadlineMisses > 0
-                            ? kWarning : kMuted,
-                     row == 4, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                     8, warning ? kWarning : kMuted,
+                     row == 4 || row == 6, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         }
 
         drawCard(dc, midiCard);
