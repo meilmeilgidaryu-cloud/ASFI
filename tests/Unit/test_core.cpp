@@ -1759,6 +1759,8 @@ int main() {
         {1.0f, 1.0f, 0.0f, 0.01f, 0.0f, 1.0f},
         {3.0f, 0.8f, 0.0f, 0.01f, 0.0f, 1.0f}
     };
+    strongLayer.bandDecayRates = {1.0f, 1.0f, 1.0f, 1.0f,
+                                  9.0f, 9.0f, 9.0f, 9.0f};
     measuredTakeSet.takes = {quietLayer, strongLayer};
     measuredTakeSet.midiVelocityMap.resize(127);
     measuredTakeSet.midiVelocityMeasured.assign(127, 0);
@@ -1781,6 +1783,8 @@ int main() {
     assert(hardVelocityKey.partials[1].amplitude >
            softVelocityKey.partials[1].amplitude * 5.0f);
     assert(hardVelocityKey.attackTime < softVelocityKey.attackTime);
+    assert(hardVelocityKey.partials[1].decayRate >
+           hardVelocityKey.partials[0].decayRate * 5.0f);
 
     // MIDI notes between sparse recorded anchors transpose the nearest
     // instrument-specific profile rather than falling back to the generic
