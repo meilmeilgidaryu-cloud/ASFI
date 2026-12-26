@@ -1842,6 +1842,25 @@ int main() {
             0.0f, attackTime, broadbandDecay, partials);
         assert(shortSource.size() == 1);
         assert(!shortSource[0].measured);
+
+        // Very low partials cannot be separated with the bounded short
+        // analysis windows; they must use the legacy measured decay model.
+        std::vector<float> bassSignal(frames, 0.0f);
+        for (size_t frame = 0; frame < frames; ++frame) {
+            const float time = static_cast<float>(frame) / sampleRate;
+            bassSignal[frame] = 0.7f * std::exp(-0.6f * time) *
+                std::cos(kTwoPi * 80.0f * time);
+        }
+        Partial bassPartial;
+        bassPartial.frequencyRatio = 2.0f;
+        bassPartial.amplitude = 0.7f;
+        bassPartial.decayRate = 0.6f;
+        bassPartial.confidence = 0.95f;
+        const auto bassEnvelope = PartialEnvelopeEstimator::estimate(
+            bassSignal.data(), bassSignal.size(), sampleRate, 40.0f,
+            0.0f, attackTime, broadbandDecay, {bassPartial});
+        assert(bassEnvelope.size() == 1);
+        assert(!bassEnvelope[0].measured);
     }
 
     // Verify the complete analysis path can recover unison offsets from a
@@ -1886,11 +1905,18 @@ int main() {
                                return value.measured;
                            }));
         assert(analysis.partialEnvelopes.size() == analysis.partials.size());
-        assert(std::any_of(analysis.partialEnvelopes.begin(),
-                           analysis.partialEnvelopes.end(),
-                           [](const PartialAmplitudeEnvelope& value) {
-                               return value.measured;
-                           }));
+        bool hasIndependentEnvelope = false;
+        for (size_t index = 0; index < analysis.partialEnvelopes.size(); ++index) {
+            const bool independentlyDetuned =
+                index < analysis.unisonPartials.size() &&
+                analysis.unisonPartials[index].measured;
+            if (independentlyDetuned)
+                assert(!analysis.partialEnvelopes[index].measured);
+            else
+                hasIndependentEnvelope =
+                    hasIndependentEnvelope || analysis.partialEnvelopes[index].measured;
+        }
+        assert(hasIndependentEnvelope);
     }
 
     // Measured tuning metadata alone is not enough to create individual
