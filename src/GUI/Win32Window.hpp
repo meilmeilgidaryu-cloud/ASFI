@@ -874,15 +874,15 @@ private:
                       progressCard.left + 160, progressCard.top + 336),
                  8, kMuted, true);
         drawText(dc, std::to_wstring(measurement.activeWorkers),
-                 rect(progressCard.left + 150, progressCard.top + 311,
+                 rect(progressCard.left + 170, progressCard.top + 311,
                       progressCard.right - 18, progressCard.top + 339),
                  13, kAccentBlue, true);
-        drawText(dc, L"VALID KEYS",
+        drawText(dc, L"NOTE KEYS",
                  rect(progressCard.left + 18, progressCard.top + 346,
                       progressCard.left + 160, progressCard.top + 367),
                  8, kMuted, true);
         drawText(dc, std::to_wstring(measurement.keysCompleted) + L" / 88",
-                 rect(progressCard.left + 150, progressCard.top + 342,
+                 rect(progressCard.left + 170, progressCard.top + 342,
                       progressCard.right - 18, progressCard.top + 370),
                  13, kText, true);
         drawText(dc, L"CURRENT PROFILE",
