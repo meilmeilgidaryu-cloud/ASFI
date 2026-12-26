@@ -33,6 +33,7 @@
 #include <memory>
 #include <thread>
 #include <stdexcept>
+#include <utility>
 
 // Keep the large InstrumentProfile return slot out of the already sizeable
 // smoke-test main stack frame. On Windows Debug, MSVC reserves storage for a
