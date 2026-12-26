@@ -141,19 +141,21 @@ public:
         soa_.setFrequencyRatio(pitchBendRatio_);
 
         modal_.setModes(globalModes, key.bodyModes);
-        // A measured Take already contains the recorded string harmonics and
-        // their measured decay. Adding the generic Karplus-Strong loop on top
-        // duplicates the fundamental with an unrelated phase/decay and creates
-        // metallic beating. Reserve this synthetic fallback for keys without
-        // a measured velocity Take.
+        // The measured partial bank is already the string model, regardless
+        // of whether the current velocity selected a dedicated Take or the
+        // key's static measured profile. Adding a second Karplus-Strong string
+        // on top creates a second, phase-unrelated fundamental and metallic
+        // beating. Use the waveguide only when no valid tonal partial survived
+        // validation; sparse but non-empty measurements remain authoritative.
         waveguide_.reset();
-        if (!key.hasMeasuredVelocityTake) {
+        waveguideEnabled_ = (written == 0);
+        if (waveguideEnabled_) {
             waveguide_.setFrequency(f0);
             waveguide_.setDecay(1.5f + 2.0f * (1.0f - velocity_));
         }
 
         modal_.excite(force * 0.08f);
-        if (!key.hasMeasuredVelocityTake)
+        if (waveguideEnabled_)
             waveguide_.excite(force * 0.15f);
 
         // Defer the hammer/mechanical trigger until the measured sample onset.
@@ -203,6 +205,7 @@ public:
         soa_.reset();
         modal_.reset();
         waveguide_.reset();
+        waveguideEnabled_ = false;
         mech_.reset();
         toneFilter_.reset();
         residualFilter_.reset();
@@ -231,7 +234,8 @@ public:
         if (!isActive()) return;
 
         soa_.setFrequencyRatio(pitchBendRatio_);
-        waveguide_.setFrequency(baseFundamentalHz_ * pitchBendRatio_);
+        if (waveguideEnabled_)
+            waveguide_.setFrequency(baseFundamentalHz_ * pitchBendRatio_);
     }
 
     void setBrightness(float b) noexcept {
@@ -344,19 +348,23 @@ private:
         const float residualScale = (key_ && key_->residual.energy > 0.0f)
             ? key_->residual.energy * velocity_ * 0.12f : 0.0f;
 
+        // Keep the measured string/body partial bank dry. Residual band
+        // energies describe the broadband hammer/noise component, not the
+        // sustained tonal spectrum; applying those peaking filters to the
+        // complete voice imprints the attack's strongest bands (often around
+        // 1.6–3.2 kHz) onto every note and creates a nasal, electronic ring.
         float sample = soa_.process();
         sample += modal_.process() * (0.20f * resonanceScale_);
-        sample += waveguide_.process() * (0.25f * resonanceScale_);
-        if (residualScale > 0.0f)
-            sample += noise_.process() * residualScale;
-        sample += mech_.process() * mechanicalNoiseGain_;
-
-        if (useParallelResidual_) {
-            const float shaped = residualBank_.processCascade(sample);
-            sample = sample * 0.7f + shaped * 0.3f;
-        } else {
-            sample = residualFilter_.process(sample);
+        if (waveguideEnabled_)
+            sample += waveguide_.process() * (0.25f * resonanceScale_);
+        if (residualScale > 0.0f) {
+            float residual = noise_.process() * residualScale;
+            residual = useParallelResidual_
+                ? residualBank_.processCascade(residual)
+                : residualFilter_.process(residual);
+            sample += residual;
         }
+        sample += mech_.process() * mechanicalNoiseGain_;
         sample = toneFilter_.process(sample);
         sample = dcBlock_.process(sample);
 
@@ -389,6 +397,7 @@ private:
     ResonatorSoA soa_;          // SIMD SoA partial bank
     ModalBank modal_;
     DigitalWaveguide waveguide_;
+    bool waveguideEnabled_ = false;
     MechanicalNoise mech_;
     PinkNoise noise_{};
     BiquadFilter toneFilter_;

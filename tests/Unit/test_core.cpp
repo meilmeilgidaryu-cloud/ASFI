@@ -1390,6 +1390,7 @@ int main() {
     std::filesystem::remove_all(wavTestDir);
     shutdownMediaFoundation();
     reportTestStage("completed: expanded audio formats, Media Foundation fallback and SFZ fixtures");
+    reportTestStage("starting: mechanical event analysis");
 
     // Event analysis records onset/active duration and spectral characteristics
     // independently of pitched-note fundamental detection.
@@ -1409,6 +1410,8 @@ int main() {
     assert(eventMetrics.bandDecayMeasured);
     for (float rate : eventMetrics.bandDecayRates)
         assert(std::isfinite(rate));
+    reportTestStage("completed: mechanical event analysis");
+    reportTestStage("starting: stereo pitch analysis");
 
     // Stereo metrics are retained alongside the mono pitch-analysis signal.
     std::vector<float> stereoLeft(8192);
@@ -1426,6 +1429,8 @@ int main() {
     assert(stereoMetrics.stereoWidth > 0.1f);
     assert(std::abs(stereoMetrics.interChannelDelayMs) < 2.5f);
     assert(stereoMetrics.spectralCentroidHz > 0.0f);
+    reportTestStage("completed: stereo pitch analysis");
+    reportTestStage("starting: static SFZ note analysis");
 
     // A single measured SFZ key (without velocity-layer metadata) still has
     // measured onset and 10%-to-90% attack timing. This provenance is separate
@@ -1438,6 +1443,8 @@ int main() {
     assert(measuredStaticSample.onsetDelayMs >= 0.0f);
     assert(measuredStaticSample.attackTime > 0.0f);
     assert(!measuredStaticSample.hasMeasuredVelocityTake);
+    reportTestStage("completed: static SFZ note analysis");
+    reportTestStage("starting: partial phase analysis");
     const auto measured440 = std::min_element(
         stereoMetrics.partials.begin(), stereoMetrics.partials.end(),
         [](const Partial& left, const Partial& right) {
@@ -1487,6 +1494,8 @@ int main() {
     const float firstRenderedSample = phaseAlignedRenderer.process();
     assert(std::abs(firstRenderedSample -
                     renderedFrequencySine.front()) < 0.01f);
+    reportTestStage("completed: partial phase analysis");
+    reportTestStage("starting: partial energy and stiff-string analysis");
 
     // The partial bank must preserve relative spectral ratios while keeping
     // the sum of squared lane amplitudes bounded. Peak-only normalization
@@ -1506,6 +1515,28 @@ int main() {
     assert(std::abs(energyNormalized[1].amplitude /
                     energyNormalized[0].amplitude - 0.5f) < 1.0e-5f);
 
+    // A stiff piano string's 20th partial can sit close to the 30th integer
+    // harmonic. The renderer must recover its actual stiff-string mode number,
+    // not blend it toward the incorrectly rounded 30th-mode frequency.
+    {
+        constexpr float stiffF0 = 110.0f;
+        constexpr float stiffB = 0.003f;
+        constexpr int actualMode = 20;
+        const float measuredFrequency =
+            inharmonicPartialFreq(stiffF0, stiffB, actualMode);
+        const PartialRefiner::RefinedPartial highStiffPartial{
+            measuredFrequency, 1.0f, 0.2f, 0.98f, 2.0f, 30
+        };
+        const auto corrected = PartialRefiner::toEnginePartials(
+            std::vector<PartialRefiner::RefinedPartial>{highStiffPartial},
+            stiffF0, stiffB);
+        assert(corrected.size() == 1);
+        assert(std::abs(corrected.front().frequencyRatio -
+                        measuredFrequency / stiffF0) < 1.0e-4f);
+    }
+    reportTestStage("completed: stiff-string partial mapping");
+
+
     // A persistent non-harmonic peak is recorded as a body resonance mode,
     // separately from the note's harmonic partial series.
     std::vector<float> resonantNote(16384);
@@ -1517,8 +1548,10 @@ int main() {
             0.30f * std::sin(2.0f * kPi * 1500.0f * t) *
                 std::exp(-t * 2.0f);
     }
+    reportTestStage("starting: non-harmonic body resonance analysis");
     const auto resonanceAnalysis = AnalysisPipeline::analyze(
         resonantNote.data(), resonantNote.size(), 48000.0f, 440.0f);
+    reportTestStage("completed: non-harmonic body resonance analysis");
     assert(!resonanceAnalysis.bodyModes.empty());
     const auto resonancePeak = std::min_element(
         resonanceAnalysis.bodyModes.begin(), resonanceAnalysis.bodyModes.end(),
