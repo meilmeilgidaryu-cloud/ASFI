@@ -86,9 +86,8 @@ public:
         key.confidence = result.confidence;
         key.releaseTime = 0.08f + 0.05f * (1.0f - static_cast<float>(midiNote - 21) / 87.0f);
         key.keyOffNoiseGain = 0.03f + 0.02f * result.percussiveEnergy;
-        if (midiNote < 30) key.numStrings = 1;
-        else if (midiNote < 50) key.numStrings = 2;
-        else key.numStrings = 3;
+        key.numStrings = result.numStrings;
+        key.stringDetuneCents = result.stringDetuneCents;
         return key;
     }
 
@@ -811,8 +810,8 @@ public:
                     event.hasStereoFeatures = tonal.stereoMeasured;
                     key.keyOffNoiseGain = 0.03f + 0.02f * tonal.percussiveEnergy;
                     key.confidence = tonal.confidence;
-                    key.numStrings = event.midiNote < 30 ? 1
-                        : (event.midiNote < 50 ? 2 : 3);
+                    key.numStrings = tonal.numStrings;
+                    key.stringDetuneCents = tonal.stringDetuneCents;
                     event.hasTonalFeatures = true;
                 }
             }
