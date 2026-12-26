@@ -1035,10 +1035,8 @@ public:
             auto& sc = scorePer[r.midiNote][r.mic];
             auto& lc = layerCount[r.midiNote][r.mic];
             if (r.score > sc || cur.partials.empty()) {
-                // average B/attack across layers later
                 if (!cur.partials.empty()) {
                     cur.inharmonicityB = 0.5f * (cur.inharmonicityB + r.key.inharmonicityB);
-                    cur.attackTime = 0.5f * (cur.attackTime + r.key.attackTime);
                     if (r.key.partials.size() > cur.partials.size())
                         cur.partials = r.key.partials;
                     if (r.key.bodyModes.size() > cur.bodyModes.size())
@@ -1050,8 +1048,22 @@ public:
                 sc = r.score;
             } else {
                 cur.inharmonicityB = 0.5f * (cur.inharmonicityB + r.key.inharmonicityB);
-                cur.attackTime = 0.5f * (cur.attackTime + r.key.attackTime);
                 cur.confidence = std::min(0.98f, cur.confidence + 0.02f);
+            }
+            // The static fallback represents the full set of measured Takes
+            // for this key/mic, so combine their timing with a true running
+            // mean instead of keeping the first sample's onset offset.
+            if (lc > 0) {
+                const float previousCount = static_cast<float>(lc);
+                const float combinedCount = previousCount + 1.0f;
+                cur.onsetDelayMs =
+                    (cur.onsetDelayMs * previousCount + r.key.onsetDelayMs) /
+                    combinedCount;
+                cur.attackTime =
+                    (cur.attackTime * previousCount + r.key.attackTime) /
+                    combinedCount;
+                cur.hasMeasuredAttackTiming =
+                    cur.hasMeasuredAttackTiming && r.key.hasMeasuredAttackTiming;
             }
             ++lc;
             if (p.hasLearnedNoise)
@@ -1079,9 +1091,19 @@ public:
                     blended = best;
                     blendWeightSum = w;
                 } else {
+                    const float combinedMicWeight = blendWeightSum + w;
                     blended.inharmonicityB =
-                        (blended.inharmonicityB * blendWeightSum + best.inharmonicityB * w)
-                        / (blendWeightSum + w);
+                        (blended.inharmonicityB * blendWeightSum +
+                         best.inharmonicityB * w) / combinedMicWeight;
+                    blended.onsetDelayMs =
+                        (blended.onsetDelayMs * blendWeightSum +
+                         best.onsetDelayMs * w) / combinedMicWeight;
+                    blended.attackTime =
+                        (blended.attackTime * blendWeightSum +
+                         best.attackTime * w) / combinedMicWeight;
+                    blended.hasMeasuredAttackTiming =
+                        blended.hasMeasuredAttackTiming &&
+                        best.hasMeasuredAttackTiming;
                     if (best.partials.size() > blended.partials.size()) {
                         blended.partials = best.partials;
                     } else {
@@ -1091,7 +1113,7 @@ public:
                     if (best.bodyModes.size() > blended.bodyModes.size())
                         blended.bodyModes = best.bodyModes;
                     blended.confidence = std::max(blended.confidence, best.confidence);
-                    blendWeightSum += w;
+                    blendWeightSum = combinedMicWeight;
                 }
             }
             if (blended.confidence > 0.05f) {
