@@ -1119,6 +1119,22 @@ public:
 
         // Aggregate: best score per (midi, mic), then blend mics into primary keys
         // map key: midi * 10 + micSlot
+        const auto hasResolvedUnisonDetune = [](const KeyProfile& key) {
+            if (key.numStrings <= 1)
+                return false;
+            float minimum = std::isfinite(key.stringDetuneCents[0])
+                ? key.stringDetuneCents[0] : 0.0f;
+            float maximum = minimum;
+            const size_t count = static_cast<size_t>(
+                std::clamp(key.numStrings, 1, 3));
+            for (size_t index = 1; index < count; ++index) {
+                const float detune = std::isfinite(key.stringDetuneCents[index])
+                    ? key.stringDetuneCents[index] : 0.0f;
+                minimum = std::min(minimum, detune);
+                maximum = std::max(maximum, detune);
+            }
+            return maximum - minimum > 0.08f;
+        };
         std::map<int, std::map<MicSlot, KeyProfile>> bestPerNoteMic;
         std::map<int, std::map<MicSlot, float>> scorePer;
         std::map<int, std::map<MicSlot, int>> layerCount;
@@ -1217,6 +1233,11 @@ public:
                 cur.inharmonicityB = 0.5f * (cur.inharmonicityB + r.key.inharmonicityB);
                 cur.confidence = std::min(0.98f, cur.confidence + 0.02f);
             }
+            // Preserve a resolved unison split even when the strongest Take
+            // for this note had insufficient duration to measure beating.
+            if (hasResolvedUnisonDetune(r.key) &&
+                !hasResolvedUnisonDetune(cur))
+                cur.stringDetuneCents = r.key.stringDetuneCents;
             // The static fallback represents the full set of measured Takes
             // for this key/mic, so combine their timing with a true running
             // mean instead of keeping the first sample's onset offset.
@@ -1279,6 +1300,9 @@ public:
                     }
                     if (best.bodyModes.size() > blended.bodyModes.size())
                         blended.bodyModes = best.bodyModes;
+                    if (hasResolvedUnisonDetune(best) &&
+                        !hasResolvedUnisonDetune(blended))
+                        blended.stringDetuneCents = best.stringDetuneCents;
                     blended.confidence = std::max(blended.confidence, best.confidence);
                     blendWeightSum = combinedMicWeight;
                 }
