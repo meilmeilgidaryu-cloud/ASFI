@@ -920,7 +920,12 @@ int main() {
     // Version-3 profile serialization round-trips Take variations, event
     // source provenance/tonal features, and the append-only mic/velocity data.
     const auto serializedProfilePath =
-        std::filesystem::temp_directory_path() / "ASFI-profile-v3-test.sfsprof";
+        std::filesystem::temp_directory_path() /
+        std::filesystem::u8path(u8"ASFI-계측-프리셋-v3-test.sfsprof");
+    const auto serializedProfilePath8 = serializedProfilePath.u8string();
+    const std::string serializedProfilePathUtf8(
+        reinterpret_cast<const char*>(serializedProfilePath8.data()),
+        serializedProfilePath8.size());
     auto serializationSource = createDefaultPianoProfileStorage();
     serializationSource->keyVelocityTakes[39] = velocityKey;
     serializationSource->micKeyVelocityTakes[
@@ -982,9 +987,9 @@ int main() {
     unpitchedEvent.hasAudioFeatures = true;
     serializationSource->sampleEventTakes.push_back(unpitchedEvent);
 
-    assert(saveInstrumentProfile(*serializationSource, serializedProfilePath.string()));
+    assert(saveInstrumentProfile(*serializationSource, serializedProfilePathUtf8));
     auto serializationLoaded = std::make_unique<InstrumentProfile>();
-    assert(loadInstrumentProfile(*serializationLoaded, serializedProfilePath.string()));
+    assert(loadInstrumentProfile(*serializationLoaded, serializedProfilePathUtf8));
     assert(serializationLoaded->keyVelocityTakes[39].takes.size() == 2);
     assert(serializationLoaded->keyVelocityTakes[39].takesForVelocity(1).front() == 0);
     assert(serializationLoaded->keyVelocityTakes[39].takesForVelocity(127).front() == 1);
