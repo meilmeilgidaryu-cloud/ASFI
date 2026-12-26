@@ -895,6 +895,57 @@ public:
             throw std::runtime_error("Measurement cancelled");
         }
 
+        std::array<size_t, 7> analysisOutcomes{};
+        std::map<int, size_t> failedNotes;
+        size_t firstFailureDetails = 0;
+        for (const auto& result : results) {
+            const size_t failureIndex =
+                static_cast<size_t>(result.failure);
+            if (failureIndex < analysisOutcomes.size())
+                ++analysisOutcomes[failureIndex];
+            if (!result.ok) {
+                ++failedNotes[result.midiNote];
+                if (firstFailureDetails < 8) {
+                    report("Rejected sample " + midiNoteName_(result.midiNote) +
+                           " | " + sampleFileName_(result.take.samplePath) +
+                           " | reason=" + result.failureDetail +
+                           " | decoded-samples=" +
+                           std::to_string(result.decodedSamples) +
+                           " | partials=" + std::to_string(result.partialCount) +
+                           " | confidence=" +
+                           std::to_string(result.analysisConfidence));
+                    ++firstFailureDetails;
+                }
+            }
+        }
+        const size_t successfulAnalyses =
+            analysisOutcomes[static_cast<size_t>(ParallelAnalysisFailure::None)];
+        report("Parallel analysis outcomes: success=" +
+               std::to_string(successfulAnalyses) +
+               " cancelled=" +
+               std::to_string(analysisOutcomes[static_cast<size_t>(ParallelAnalysisFailure::Cancelled)]) +
+               " decode-failed=" +
+               std::to_string(analysisOutcomes[static_cast<size_t>(ParallelAnalysisFailure::DecodeFailed)]) +
+               " too-short=" +
+               std::to_string(analysisOutcomes[static_cast<size_t>(ParallelAnalysisFailure::TooShort)]) +
+               " no-partials=" +
+               std::to_string(analysisOutcomes[static_cast<size_t>(ParallelAnalysisFailure::NoPartials)]) +
+               " low-confidence=" +
+               std::to_string(analysisOutcomes[static_cast<size_t>(ParallelAnalysisFailure::LowConfidence)]) +
+               " exceptions=" +
+               std::to_string(analysisOutcomes[static_cast<size_t>(ParallelAnalysisFailure::Exception)]));
+        std::string failedNoteSummary = "Rejected note counts:";
+        for (const auto& [note, count] : failedNotes)
+            failedNoteSummary += " " + midiNoteName_(note) + "=" +
+                                 std::to_string(count);
+        report(failedNoteSummary);
+
+        emitProgress_(0.90f, "Reviewing sample analysis",
+                      "Successful Takes " + std::to_string(successfulAnalyses) +
+                          " / " + std::to_string(results.size()) +
+                          "; see diagnostic summary for rejected samples",
+                      successfulAnalyses, results.size(), 0);
+
         // Aggregate: best score per (midi, mic), then blend mics into primary keys
         // map key: midi * 10 + micSlot
         std::map<int, std::map<MicSlot, KeyProfile>> bestPerNoteMic;
