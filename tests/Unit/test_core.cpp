@@ -67,6 +67,26 @@ int main() {
     assert(copiedLogText.find("\r\nMeasurement event 249") != std::string::npos);
     assert(copiedLogText.find("Measurement event 248") != std::string::npos);
 
+    // Long-running measurement stages must keep producing readable progress
+    // history even when the overall percentage does not cross a 10% boundary.
+    MeasurementStudioState progressLog;
+    const auto progressStart =
+        std::chrono::steady_clock::time_point{} + std::chrono::seconds(1);
+    assert(progressLog.shouldAppendProgressLog(
+        "Merging filename metadata", 0.08f, progressStart));
+    assert(!progressLog.shouldAppendProgressLog(
+        "Merging filename metadata", 0.081f,
+        progressStart + std::chrono::seconds(2)));
+    assert(progressLog.shouldAppendProgressLog(
+        "Merging filename metadata", 0.082f,
+        progressStart + std::chrono::seconds(3)));
+    assert(progressLog.shouldAppendProgressLog(
+        "Classifying sample recordings", 0.085f,
+        progressStart + std::chrono::milliseconds(3100)));
+    assert(progressLog.shouldAppendProgressLog(
+        "Classifying sample recordings", 0.10f,
+        progressStart + std::chrono::milliseconds(3200)));
+
     auto reportTestStage = [](const char* stage) {
         std::cerr << "[ASFI test] " << stage << std::endl;
     };
