@@ -117,6 +117,7 @@ public:
         float eSum = 0, tiltSum = 0, atkSum = 0, decSum = 0;
         int n = 0;
         std::array<float, 8> bands{};
+        size_t bandMeasurements = 0;
         size_t processed = 0;
         for (const auto& r : refs) {
             ++processed;
@@ -151,6 +152,20 @@ public:
                 if ((wav.samples[i] >= 0) != (wav.samples[i-1] >= 0)) ++zc;
             float zcRate = static_cast<float>(zc) * wav.sampleRate / wav.samples.size();
             tiltSum += clamp(-1.0f - zcRate / 2000.0f, -8.0f, 0.0f);
+
+            // Reuse the event analyzer's transient spectral measurement to
+            // shape the procedural burst. Only the eight numeric band levels
+            // are retained; the decoded source is discarded with this loop.
+            if (wav.samples.size() >= 128) {
+                const auto event = AnalysisPipeline::analyzeEvent(
+                    wav.samples.data(), wav.samples.size(),
+                    static_cast<float>(wav.sampleRate));
+                if (event.measured) {
+                    for (size_t band = 0; band < bands.size(); ++band)
+                        bands[band] += std::max(0.0f, event.bandEnergy[band]);
+                    ++bandMeasurements;
+                }
+            }
             ++n;
         }
         if (n == 0) return ns;
@@ -159,6 +174,15 @@ public:
         ns.attackMs = atkSum / n;
         ns.decayRate = decSum / n;
         ns.roughness = clamp(ns.energy * 2.0f, 0.0f, 1.0f);
+        if (bandMeasurements > 0) {
+            const float inverseBandCount =
+                1.0f / static_cast<float>(bandMeasurements);
+            for (size_t band = 0; band < ns.bandEnergy.size(); ++band) {
+                const float value = bands[band] * inverseBandCount;
+                ns.bandEnergy[band] = std::isfinite(value)
+                    ? std::clamp(value, 0.0f, 1.0f) : 0.0f;
+            }
+        }
         return ns;
     }
 
