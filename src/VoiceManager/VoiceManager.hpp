@@ -60,29 +60,37 @@ public:
 
     void setProfile(const InstrumentProfile* profile) {
         profile_ = profile;
-        if (profile_) {
-            micBlend_ = profile_->defaultMicBlend;
-            micBlend_.normalize();
+        rebuildProfileKeyLookups_();
+        for (auto& slotCursors : roundRobinCursors_)
+            slotCursors.fill(0);
+        primaryRoundRobinCursors_.fill(0);
 
-            // Only active voices need immediate profile-transition updates.
-            // Idle slots receive the current profile's stats when next started.
-            // Also reset stats when the new profile has no learned noise data,
-            // preventing a previous instrument's noise model from leaking over.
-            if (voices_) {
-                const NoiseStatistics defaultNoise{};
-                const auto& hammer = profile_->hasLearnedNoise
-                    ? profile_->hammerNoise : defaultNoise;
-                const auto& keyOff = profile_->hasLearnedNoise
-                    ? profile_->keyOffNoise : defaultNoise;
-                const auto& pedal = profile_->hasLearnedNoise
-                    ? profile_->pedalNoise : defaultNoise;
-                for (size_t i = 0; i < maxVoices_; ++i) {
-                    if (voices_[i].isActive())
-                        voices_[i].setNoiseStats(hammer, keyOff, pedal);
-                }
-            }
+        if (!profile_) {
             updateSympatheticFromProfile();
+            return;
         }
+
+        micBlend_ = profile_->defaultMicBlend;
+        micBlend_.normalize();
+
+        // Only active voices need immediate profile-transition updates.
+        // Idle slots receive the current profile's stats when next started.
+        // Also reset stats when the new profile has no learned noise data,
+        // preventing a previous instrument's noise model from leaking over.
+        if (voices_) {
+            const NoiseStatistics defaultNoise{};
+            const auto& hammer = profile_->hasLearnedNoise
+                ? profile_->hammerNoise : defaultNoise;
+            const auto& keyOff = profile_->hasLearnedNoise
+                ? profile_->keyOffNoise : defaultNoise;
+            const auto& pedal = profile_->hasLearnedNoise
+                ? profile_->pedalNoise : defaultNoise;
+            for (size_t i = 0; i < maxVoices_; ++i) {
+                if (voices_[i].isActive())
+                    voices_[i].setNoiseStats(hammer, keyOff, pedal);
+            }
+        }
+        updateSympatheticFromProfile();
     }
 
     void setMicBlend(const MicBlendSettings& b) {
@@ -131,52 +139,16 @@ public:
     }
 
     KeyProfile blendedKey(int midiNote) const {
-        if (!profile_) return KeyProfile{};
-        if (!profile_->hasMicProfiles) {
-            KeyProfile key = profile_->getKey(midiNote);
-            applyPerformanceScales_(key);
-            return key;
-        }
+        return blendedKey(midiNote, 127);
+    }
 
+    // Expose the velocity-aware model for diagnostics and tests. noteOn()
+    // advances the round-robin cursors; an inspection query remains stable.
+    KeyProfile blendedKey(int midiNote, int midiVelocity) const {
         KeyProfile out;
-        float wsum = 0.0f;
-        const MicSlot slots[4] = { MicSlot::Close, MicSlot::Player, MicSlot::Room, MicSlot::Ambient };
-        for (MicSlot s : slots) {
-            float w = micBlend_.weight(s);
-            if (w < 1e-4f) continue;
-            const auto& mk = profile_->getMicKey(s, midiNote);
-            if (mk.partials.empty()) continue;
-            if (out.partials.empty()) {
-                out = mk;
-                for (auto& p : out.partials) p.amplitude *= w;
-                wsum = w;
-            } else {
-                out.inharmonicityB = (out.inharmonicityB * wsum + mk.inharmonicityB * w) / (wsum + w);
-                out.attackTime = (out.attackTime * wsum + mk.attackTime * w) / (wsum + w);
-                size_t n = std::min(out.partials.size(), mk.partials.size());
-                for (size_t i = 0; i < n; ++i)
-                    out.partials[i].amplitude += mk.partials[i].amplitude * w;
-                if (mk.partials.size() > out.partials.size()) {
-                    for (size_t i = out.partials.size(); i < mk.partials.size(); ++i) {
-                        Partial p = mk.partials[i];
-                        p.amplitude *= w;
-                        out.partials.push_back(p);
-                    }
-                }
-                out.residual.energy = (out.residual.energy * wsum + mk.residual.energy * w) / (wsum + w);
-                wsum += w;
-            }
-        }
-        if (out.partials.empty()) {
-            out = profile_->getKey(midiNote);
-            applyPerformanceScales_(out);
-            return out;
-        }
-        float maxA = 0.0f;
-        for (auto& pr : out.partials) maxA = std::max(maxA, pr.amplitude);
-        if (maxA > 1e-9f)
-            for (auto& pr : out.partials) pr.amplitude /= maxA;
-        applyPerformanceScales_(out);
+        out.partials.reserve(kMaxPartialsPerVoice);
+        out.bodyModes.reserve(kMaxModes);
+        blendedKeyInto_(midiNote, std::clamp(midiVelocity, 1, 127), out, false);
         return out;
     }
 
@@ -187,9 +159,14 @@ public:
         if (stealingVoice) idx = stealVoice(ev.midiNote);
         if (idx == size_t(-1)) return;
 
-        blendedKeyInto_(ev.midiNote, voiceKeys_[idx]);
-        blendedEnvelopeTimes_(ev.midiNote, baseAttackTime_[idx],
-                              baseReleaseTime_[idx]);
+        const int midiVelocity = std::clamp(
+            static_cast<int>(std::lround(clamp(ev.velocity, 0.0f, 1.0f) * 127.0f)),
+            1, 127);
+        blendedKeyInto_(ev.midiNote, midiVelocity, voiceKeys_[idx], true);
+        // The selected measured velocity Take owns its own attack and release
+        // envelope, so do not look these values up from a different static key.
+        baseAttackTime_[idx] = voiceKeys_[idx].attackTime;
+        baseReleaseTime_[idx] = voiceKeys_[idx].releaseTime;
         sustainHeldVoices_[idx] = false;
         sustainReleaseVelocity_[idx] = 0.5f;
         NoteOnEvent adjustedEvent = ev;
@@ -396,8 +373,60 @@ public:
     }
 
 private:
-    static void copyKeyProfileInto_(const KeyProfile& source, KeyProfile& destination) {
-        destination.fundamentalHz = source.fundamentalHz;
+    void rebuildProfileKeyLookups_() noexcept {
+        primarySourceKeyIndex_.fill(-1);
+        for (auto& slot : micSourceKeyIndex_)
+            slot.fill(-1);
+        if (!profile_)
+            return;
+
+        const int availableKeys = std::clamp(profile_->numKeys, 1,
+                                             static_cast<int>(kNumKeys));
+        for (size_t targetIndex = 0; targetIndex < kNumKeys; ++targetIndex) {
+            const int targetNote = kMidiNoteMin + static_cast<int>(targetIndex);
+            int bestDistance = std::numeric_limits<int>::max();
+            for (int candidate = 0; candidate < availableKeys; ++candidate) {
+                if (profile_->keys[static_cast<size_t>(candidate)].partials.empty())
+                    continue;
+                const int candidateNote = profile_->lowestMidiNote + candidate;
+                const int distance = std::abs(candidateNote - targetNote);
+                if (distance < bestDistance) {
+                    bestDistance = distance;
+                    primarySourceKeyIndex_[targetIndex] =
+                        static_cast<int16_t>(candidate);
+                }
+            }
+
+            for (size_t mic = 0; mic < kMaxMicSlots; ++mic) {
+                bestDistance = std::numeric_limits<int>::max();
+                for (int candidate = 0; candidate < availableKeys; ++candidate) {
+                    if (profile_->micKeys[mic][static_cast<size_t>(candidate)]
+                            .partials.empty())
+                        continue;
+                    const int candidateNote = profile_->lowestMidiNote + candidate;
+                    const int distance = std::abs(candidateNote - targetNote);
+                    if (distance < bestDistance) {
+                        bestDistance = distance;
+                        micSourceKeyIndex_[mic][targetIndex] =
+                            static_cast<int16_t>(candidate);
+                    }
+                }
+            }
+        }
+    }
+
+    static float pitchRatioForNotes_(int sourceNote, int targetNote) noexcept {
+        if (sourceNote == targetNote)
+            return 1.0f;
+        return midiNoteToHz(targetNote) /
+               std::max(1.0f, midiNoteToHz(sourceNote));
+    }
+
+    static void copyKeyProfileInto_(const KeyProfile& source,
+                                    KeyProfile& destination,
+                                    float pitchRatio = 1.0f) {
+        destination.fundamentalHz =
+            std::max(1.0f, source.fundamentalHz) * pitchRatio;
         destination.inharmonicityB = source.inharmonicityB;
         destination.numStrings = source.numStrings;
         destination.stringDetuneCents = source.stringDetuneCents;
@@ -416,9 +445,169 @@ private:
         const size_t modeCount = std::min(source.bodyModes.size(), kMaxModes);
         destination.bodyModes.assign(source.bodyModes.begin(),
                                      source.bodyModes.begin() + modeCount);
+        if (pitchRatio != 1.0f) {
+            for (auto& mode : destination.bodyModes)
+                mode.frequency *= pitchRatio;
+        }
     }
 
-    void blendedKeyInto_(int midiNote, KeyProfile& out) const {
+    static const VelocityTakeProfile* selectVelocityTake_(
+        const KeyVelocityTakes& takeSet, int midiVelocity,
+        uint16_t& roundRobinCursor, bool advanceRoundRobin) noexcept {
+        const auto& candidates = takeSet.takesForVelocity(midiVelocity);
+        if (candidates.empty())
+            return nullptr;
+        const size_t selected = advanceRoundRobin
+            ? static_cast<size_t>(roundRobinCursor++) % candidates.size()
+            : 0;
+        const size_t takeIndex = candidates[selected];
+        return takeIndex < takeSet.takes.size()
+            ? &takeSet.takes[takeIndex] : nullptr;
+    }
+
+    static float relativeTakeLevel_(
+        const KeyVelocityTakes& takeSet,
+        const VelocityTakeProfile& selected) noexcept {
+        float maximumRms = 0.0f;
+        for (const auto& take : takeSet.takes)
+            if (std::isfinite(take.rmsLevel))
+                maximumRms = std::max(maximumRms, take.rmsLevel);
+        if (maximumRms <= 1.0e-8f || selected.rmsLevel <= 1.0e-8f)
+            return 1.0f;
+        // Partial spectra are normalized per recording. Restore the measured
+        // layer-to-layer loudness relationship without carrying the source
+        // library's arbitrary global gain into the instrument output.
+        return clamp(selected.rmsLevel / maximumRms, 0.06f, 1.0f);
+    }
+
+    static void copyVelocityTakeInto_(
+        const KeyProfile& base, const VelocityTakeProfile& take,
+        const KeyVelocityTakes& takeSet, int sourceNote, int targetNote,
+        KeyProfile& destination) {
+        const float pitchRatio = pitchRatioForNotes_(sourceNote, targetNote);
+        copyKeyProfileInto_(base, destination, pitchRatio);
+
+        if (!take.partials.empty()) {
+            destination.partials.assign(
+                take.partials.begin(),
+                take.partials.begin() +
+                    std::min(take.partials.size(), kMaxPartialsPerVoice));
+        }
+        if (!take.bodyModes.empty()) {
+            destination.bodyModes.assign(
+                take.bodyModes.begin(),
+                take.bodyModes.begin() + std::min(take.bodyModes.size(), kMaxModes));
+            for (auto& mode : destination.bodyModes)
+                mode.frequency *= pitchRatio;
+        }
+
+        destination.fundamentalHz =
+            std::max(1.0f, take.fundamentalHz) * pitchRatio;
+        destination.inharmonicityB = take.inharmonicityB;
+        destination.attackTime = clamp(
+            take.attackTime + std::max(0.0f, take.attackDelayMs) * 0.001f,
+            0.0005f, 1.0f);
+        destination.releaseTime = take.releaseTime;
+        destination.decay = take.decay;
+        destination.residual = take.residual;
+        destination.confidence = take.confidence;
+
+        const float layerGain = relativeTakeLevel_(takeSet, take);
+        for (auto& partial : destination.partials)
+            partial.amplitude *= layerGain;
+
+        // The analyzer's per-band decay is more informative than the legacy
+        // harmonic-number heuristic. Retain the existing partial estimate when
+        // a band was not measurable; otherwise blend in the measured rate.
+        double rateSum = 0.0;
+        size_t measuredBandCount = 0;
+        for (float rate : take.bandDecayRates) {
+            if (std::isfinite(rate) && rate > 0.1f) {
+                rateSum += rate;
+                ++measuredBandCount;
+            }
+        }
+        if (measuredBandCount > 0) {
+            const float averageRate = static_cast<float>(
+                rateSum / static_cast<double>(measuredBandCount));
+            const float logRange = std::log(18000.0f / 30.0f);
+            for (auto& partial : destination.partials) {
+                const float frequency = std::max(
+                    30.0f, destination.fundamentalHz * partial.frequencyRatio);
+                const float normalized = clamp(
+                    std::log(std::min(frequency, 18000.0f) / 30.0f) /
+                        logRange,
+                    0.0f, 0.9999f);
+                const size_t band = std::min<size_t>(
+                    7, static_cast<size_t>(normalized * 8.0f));
+                const float measuredRate = take.bandDecayRates[band];
+                if (std::isfinite(measuredRate) && measuredRate > 0.1f) {
+                    const float differential = measuredRate - averageRate;
+                    partial.decayRate = clamp(
+                        partial.decayRate + differential * 0.35f,
+                        0.05f, 2000.0f);
+                }
+            }
+        }
+    }
+
+    bool copyPrimaryKeyForNote_(int midiNote, int midiVelocity,
+                                KeyProfile& destination,
+                                bool advanceRoundRobin) const {
+        const size_t targetIndex = static_cast<size_t>(
+            std::clamp(midiNote, kMidiNoteMin, kMidiNoteMax) - kMidiNoteMin);
+        const int sourceIndex = primarySourceKeyIndex_[targetIndex];
+        if (sourceIndex < 0)
+            return false;
+
+        const auto& base = profile_->keys[static_cast<size_t>(sourceIndex)];
+        const int sourceNote = profile_->lowestMidiNote + sourceIndex;
+        const auto& takeSet =
+            profile_->keyVelocityTakes[static_cast<size_t>(sourceIndex)];
+        const auto* take = selectVelocityTake_(
+            takeSet, midiVelocity, primaryRoundRobinCursors_[targetIndex],
+            advanceRoundRobin);
+        if (take) {
+            copyVelocityTakeInto_(base, *take, takeSet, sourceNote,
+                                  midiNote, destination);
+        } else {
+            copyKeyProfileInto_(
+                base, destination, pitchRatioForNotes_(sourceNote, midiNote));
+        }
+        return true;
+    }
+
+    bool copyMicKeyForNote_(MicSlot slot, int midiNote, int midiVelocity,
+                            KeyProfile& destination,
+                            bool advanceRoundRobin) const {
+        const size_t micIndex = static_cast<size_t>(slot);
+        const size_t targetIndex = static_cast<size_t>(
+            std::clamp(midiNote, kMidiNoteMin, kMidiNoteMax) - kMidiNoteMin);
+        const int sourceIndex = micSourceKeyIndex_[micIndex][targetIndex];
+        if (sourceIndex < 0)
+            return false;
+
+        const auto& base = profile_->micKeys[micIndex]
+            [static_cast<size_t>(sourceIndex)];
+        const int sourceNote = profile_->lowestMidiNote + sourceIndex;
+        const auto& takeSet = profile_->micKeyVelocityTakes[micIndex]
+            [static_cast<size_t>(sourceIndex)];
+        const auto* take = selectVelocityTake_(
+            takeSet, midiVelocity,
+            roundRobinCursors_[micIndex][targetIndex],
+            advanceRoundRobin);
+        if (take) {
+            copyVelocityTakeInto_(base, *take, takeSet, sourceNote,
+                                  midiNote, destination);
+        } else {
+            copyKeyProfileInto_(
+                base, destination, pitchRatioForNotes_(sourceNote, midiNote));
+        }
+        return true;
+    }
+
+    void blendedKeyInto_(int midiNote, int midiVelocity,
+                         KeyProfile& out, bool advanceRoundRobin) const {
         if (!profile_) {
             out.partials.clear();
             out.bodyModes.clear();
@@ -426,121 +615,101 @@ private:
         }
 
         if (!profile_->hasMicProfiles) {
-            copyKeyProfileInto_(profile_->getKey(midiNote), out);
+            if (!copyPrimaryKeyForNote_(midiNote, midiVelocity,
+                                        out, advanceRoundRobin)) {
+                out.partials.clear();
+                out.bodyModes.clear();
+                return;
+            }
             applyPerformanceScales_(out);
             return;
         }
 
+        int selectedMicCount = 0;
+        MicSlot selectedMic = MicSlot::Close;
+        const MicSlot slots[4] = {
+            MicSlot::Close, MicSlot::Player, MicSlot::Room, MicSlot::Ambient
+        };
+        for (MicSlot slot : slots) {
+            if (micBlend_.weight(slot) >= 1.0e-4f) {
+                ++selectedMicCount;
+                selectedMic = slot;
+            }
+        }
+
+        // A single selected microphone (the common factory-preset case) can
+        // use its exact velocity Take and nearest measured pitch anchor. This
+        // prevents measured Kawai layers from being replaced by the static
+        // "best take" profile or by the unrelated default piano profile.
+        if (selectedMicCount == 1) {
+            if (copyMicKeyForNote_(selectedMic, midiNote, midiVelocity,
+                                   out, advanceRoundRobin)) {
+                applyPerformanceScales_(out);
+                return;
+            }
+        }
+
+        // Multi-microphone blends retain the independent per-mic measured
+        // models. Use the nearest measured pitch anchor for each microphone.
         out.partials.clear();
         out.bodyModes.clear();
         float weightSum = 0.0f;
-        const MicSlot slots[4] = {
-            MicSlot::Close, MicSlot::Player, MicSlot::Room, MicSlot::Ambient
-        };
-
         for (MicSlot slot : slots) {
             const float weight = micBlend_.weight(slot);
-            if (weight < 1e-4f) continue;
-            const auto& micKey = profile_->getMicKey(slot, midiNote);
-            if (micKey.partials.empty()) continue;
-
+            if (weight < 1.0e-4f)
+                continue;
+            const size_t targetIndex = static_cast<size_t>(
+                std::clamp(midiNote, kMidiNoteMin, kMidiNoteMax) - kMidiNoteMin);
+            const int sourceIndex =
+                micSourceKeyIndex_[static_cast<size_t>(slot)][targetIndex];
+            if (sourceIndex < 0)
+                continue;
+            const auto& source = profile_->micKeys[static_cast<size_t>(slot)]
+                [static_cast<size_t>(sourceIndex)];
             if (out.partials.empty()) {
-                copyKeyProfileInto_(micKey, out);
+                copyKeyProfileInto_(
+                    source, out,
+                    pitchRatioForNotes_(profile_->lowestMidiNote + sourceIndex,
+                                        midiNote));
                 for (auto& partial : out.partials)
                     partial.amplitude *= weight;
                 weightSum = weight;
-                continue;
-            }
-
-            out.inharmonicityB =
-                (out.inharmonicityB * weightSum +
-                 micKey.inharmonicityB * weight) / (weightSum + weight);
-            out.attackTime =
-                (out.attackTime * weightSum +
-                 micKey.attackTime * weight) / (weightSum + weight);
-
-            const size_t commonCount =
-                std::min(out.partials.size(), micKey.partials.size());
-            for (size_t i = 0; i < commonCount; ++i)
-                out.partials[i].amplitude +=
-                    micKey.partials[i].amplitude * weight;
-
-            for (size_t i = commonCount;
-                 i < micKey.partials.size() &&
-                 out.partials.size() < kMaxPartialsPerVoice; ++i) {
-                Partial partial = micKey.partials[i];
-                partial.amplitude *= weight;
-                out.partials.push_back(partial); // capacity reserved in prepare()
-            }
-
-            out.residual.energy =
-                (out.residual.energy * weightSum +
-                 micKey.residual.energy * weight) / (weightSum + weight);
-            weightSum += weight;
-        }
-
-        if (out.partials.empty()) {
-            copyKeyProfileInto_(profile_->getKey(midiNote), out);
-            applyPerformanceScales_(out);
-            return;
-        }
-
-        float maxAmplitude = 0.0f;
-        for (const auto& partial : out.partials)
-            maxAmplitude = std::max(maxAmplitude, partial.amplitude);
-        if (maxAmplitude > 1e-9f) {
-            for (auto& partial : out.partials)
-                partial.amplitude /= maxAmplitude;
-        }
-        applyPerformanceScales_(out);
-    }
-
-    // Read only the envelope fields needed for live attack/release edits.
-    // Release time follows the first non-empty weighted mic profile, matching
-    // blendedKeyInto_(); attack time is weighted across all selected mics.
-    void blendedEnvelopeTimes_(int midiNote, float& attackTime,
-                               float& releaseTime) const {
-        if (!profile_) {
-            attackTime = 0.005f;
-            releaseTime = 0.1f;
-            return;
-        }
-
-        if (!profile_->hasMicProfiles) {
-            const auto& key = profile_->getKey(midiNote);
-            attackTime = key.attackTime;
-            releaseTime = key.releaseTime;
-            return;
-        }
-
-        const MicSlot slots[4] = {
-            MicSlot::Close, MicSlot::Player, MicSlot::Room, MicSlot::Ambient
-        };
-        float weightSum = 0.0f;
-        bool foundProfile = false;
-        for (MicSlot slot : slots) {
-            const float weight = micBlend_.weight(slot);
-            if (weight < 1e-4f) continue;
-            const auto& key = profile_->getMicKey(slot, midiNote);
-            if (key.partials.empty()) continue;
-
-            if (!foundProfile) {
-                attackTime = key.attackTime;
-                releaseTime = key.releaseTime;
-                weightSum = weight;
-                foundProfile = true;
             } else {
-                attackTime = (attackTime * weightSum + key.attackTime * weight) /
-                             (weightSum + weight);
+                out.inharmonicityB =
+                    (out.inharmonicityB * weightSum +
+                     source.inharmonicityB * weight) / (weightSum + weight);
+                out.attackTime =
+                    (out.attackTime * weightSum +
+                     source.attackTime * weight) / (weightSum + weight);
+                const size_t commonCount =
+                    std::min(out.partials.size(), source.partials.size());
+                for (size_t i = 0; i < commonCount; ++i)
+                    out.partials[i].amplitude +=
+                        source.partials[i].amplitude * weight;
+                for (size_t i = commonCount;
+                     i < source.partials.size() &&
+                     out.partials.size() < kMaxPartialsPerVoice; ++i) {
+                    Partial partial = source.partials[i];
+                    partial.amplitude *= weight;
+                    out.partials.push_back(partial);
+                }
                 weightSum += weight;
             }
         }
 
-        if (!foundProfile) {
-            const auto& key = profile_->getKey(midiNote);
-            attackTime = key.attackTime;
-            releaseTime = key.releaseTime;
+        if (out.partials.empty()) {
+            if (!copyPrimaryKeyForNote_(midiNote, midiVelocity,
+                                        out, advanceRoundRobin))
+                copyKeyProfileInto_(profile_->getKey(midiNote), out);
+        } else {
+            float maximum = 0.0f;
+            for (const auto& partial : out.partials)
+                maximum = std::max(maximum, partial.amplitude);
+            if (maximum > 1.0e-9f)
+                for (auto& partial : out.partials)
+                    partial.amplitude /= maximum;
         }
+        applyPerformanceScales_(out);
     }
 
     void applyPerformanceScales_(KeyProfile& key) const noexcept {
@@ -661,6 +830,12 @@ private:
 
     std::unique_ptr<Voice[]> voices_;
     std::unique_ptr<KeyProfile[]> voiceKeys_;
+    std::array<int16_t, kNumKeys> primarySourceKeyIndex_{};
+    std::array<std::array<int16_t, kNumKeys>, kMaxMicSlots>
+        micSourceKeyIndex_{};
+    mutable std::array<uint16_t, kNumKeys> primaryRoundRobinCursors_{};
+    mutable std::array<std::array<uint16_t, kNumKeys>, kMaxMicSlots>
+        roundRobinCursors_{};
     SympatheticResonance sympathetic_;
     const InstrumentProfile* profile_ = nullptr;
     MicBlendSettings micBlend_{};
