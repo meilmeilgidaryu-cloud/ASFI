@@ -59,6 +59,104 @@ static bool measureLibraryThrows(
     }
 }
 
+#if defined(_MSC_VER)
+__declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static void runSympatheticDecayRegressionTests() {
+    using namespace sfs;
+
+    // Sympathetic refreshes must preserve resonator energy when pitches are
+    // unchanged and when the held-note list reorders after a key is added.
+    SympatheticResonance sympatheticStateTest;
+    sympatheticStateTest.prepare(48000.0f);
+    sympatheticStateTest.setPedalAmount(1.0f);
+    const std::vector<float> oneOpenString{440.0f};
+    sympatheticStateTest.updateOpenStrings(oneOpenString, 1.0f);
+    sympatheticStateTest.inject(1.0f);
+    sympatheticStateTest.updateOpenStrings(oneOpenString, 1.0f);
+    assert(std::abs(sympatheticStateTest.process()) > 1.0e-8f);
+
+    const std::vector<float> twoOpenStrings{440.0f, 660.0f};
+    const std::vector<float> reorderedOpenStrings{660.0f, 440.0f};
+    sympatheticStateTest.updateOpenStrings(twoOpenStrings, 1.0f);
+    sympatheticStateTest.inject(1.0f);
+    sympatheticStateTest.updateOpenStrings(reorderedOpenStrings, 1.0f);
+    assert(std::abs(sympatheticStateTest.process()) > 1.0e-8f);
+
+    // Releasing the pedal must clear the frozen bank rather than resurrect
+    // old resonance when the pedal is pressed again.
+    sympatheticStateTest.setPedalAmount(0.0f);
+    sympatheticStateTest.setPedalAmount(1.0f);
+    assert(std::abs(sympatheticStateTest.process()) < 1.0e-8f);
+
+    // Updating a resonator's damping must preserve its current oscillation
+    // state rather than restarting the string from silence.
+    ComplexResonator dampingRetune;
+    dampingRetune.setup(440.0f, 1.0f, 48000.0f);
+    dampingRetune.setGain(1.0f);
+    dampingRetune.excite(1.0f);
+    for (size_t frame = 0; frame < 192; ++frame)
+        (void)dampingRetune.process();
+    const float energyBeforeDampingUpdate = dampingRetune.energy();
+    dampingRetune.setDecayRate(24.0f);
+    assert(std::abs(dampingRetune.decayRate() - 24.0f) < 1.0e-6f);
+    assert(std::abs(dampingRetune.energy() - energyBeforeDampingUpdate) <
+           std::max(1.0e-8f, energyBeforeDampingUpdate * 1.0e-6f));
+
+    // The sympathetic bank must use the per-key measured decay rates rather
+    // than assigning every string the same near-undamped generic tail.
+    const std::vector<float> measuredOpenString{440.0f};
+    const std::vector<float> slowMeasuredDecay{1.0f};
+    const std::vector<float> fastMeasuredDecay{24.0f};
+    SympatheticResonance slowSympathetic;
+    SympatheticResonance fastSympathetic;
+    slowSympathetic.prepare(48000.0f);
+    fastSympathetic.prepare(48000.0f);
+    slowSympathetic.setPedalAmount(1.0f);
+    fastSympathetic.setPedalAmount(1.0f);
+    slowSympathetic.updateOpenStrings(
+        measuredOpenString, slowMeasuredDecay, 1.0f);
+    fastSympathetic.updateOpenStrings(
+        measuredOpenString, fastMeasuredDecay, 1.0f);
+    slowSympathetic.inject(1.0f);
+    fastSympathetic.inject(1.0f);
+
+    double slowTailEnergy = 0.0;
+    double fastTailEnergy = 0.0;
+    for (size_t frame = 0; frame < 12000; ++frame) {
+        const float slowSample = slowSympathetic.process();
+        const float fastSample = fastSympathetic.process();
+        assert(std::isfinite(slowSample));
+        assert(std::isfinite(fastSample));
+        if (frame >= 7200 && frame < 9600) {
+            slowTailEnergy += static_cast<double>(slowSample) * slowSample;
+            fastTailEnergy += static_cast<double>(fastSample) * fastSample;
+        }
+    }
+    assert(slowTailEnergy > fastTailEnergy * 64.0);
+
+    // A decay-only profile refresh keeps the active oscillation alive.
+    SympatheticResonance liveDampingUpdate;
+    liveDampingUpdate.prepare(48000.0f);
+    liveDampingUpdate.setPedalAmount(1.0f);
+    liveDampingUpdate.updateOpenStrings(
+        measuredOpenString, slowMeasuredDecay, 1.0f);
+    liveDampingUpdate.inject(1.0f);
+    for (size_t frame = 0; frame < 192; ++frame)
+        (void)liveDampingUpdate.process();
+    const std::vector<float> updatedMeasuredDecay{18.0f};
+    liveDampingUpdate.updateOpenStrings(
+        measuredOpenString, updatedMeasuredDecay, 1.0f);
+    double preservedTailEnergy = 0.0;
+    for (size_t frame = 0; frame < 64; ++frame) {
+        const float sample = liveDampingUpdate.process();
+        preservedTailEnergy += static_cast<double>(sample) * sample;
+    }
+    assert(preservedTailEnergy > 1.0e-8);
+}
+
 int main() {
     using namespace sfs;
 
@@ -3183,94 +3281,7 @@ int main() {
     assert(maxAbsInRange(waveguide220Output, 210, 230) > 0.01f);
     assert(maxAbsInRange(waveguide220Output, 100, 120) < 1e-7f);
 
-    // Sympathetic refreshes must preserve resonator energy when pitches are
-    // unchanged and when the held-note list reorders after a key is added.
-    SympatheticResonance sympatheticStateTest;
-    sympatheticStateTest.prepare(48000.0f);
-    sympatheticStateTest.setPedalAmount(1.0f);
-    const std::vector<float> oneOpenString{440.0f};
-    sympatheticStateTest.updateOpenStrings(oneOpenString, 1.0f);
-    sympatheticStateTest.inject(1.0f);
-    sympatheticStateTest.updateOpenStrings(oneOpenString, 1.0f);
-    assert(std::abs(sympatheticStateTest.process()) > 1.0e-8f);
-
-    const std::vector<float> twoOpenStrings{440.0f, 660.0f};
-    const std::vector<float> reorderedOpenStrings{660.0f, 440.0f};
-    sympatheticStateTest.updateOpenStrings(twoOpenStrings, 1.0f);
-    sympatheticStateTest.inject(1.0f);
-    sympatheticStateTest.updateOpenStrings(reorderedOpenStrings, 1.0f);
-    assert(std::abs(sympatheticStateTest.process()) > 1.0e-8f);
-
-    // Releasing the pedal must clear the frozen bank rather than resurrect
-    // old resonance when the pedal is pressed again.
-    sympatheticStateTest.setPedalAmount(0.0f);
-    sympatheticStateTest.setPedalAmount(1.0f);
-    assert(std::abs(sympatheticStateTest.process()) < 1.0e-8f);
-
-    // Updating a resonator's damping must preserve its current oscillation
-    // state rather than restarting the string from silence.
-    ComplexResonator dampingRetune;
-    dampingRetune.setup(440.0f, 1.0f, 48000.0f);
-    dampingRetune.setGain(1.0f);
-    dampingRetune.excite(1.0f);
-    for (size_t frame = 0; frame < 192; ++frame)
-        (void)dampingRetune.process();
-    const float energyBeforeDampingUpdate = dampingRetune.energy();
-    dampingRetune.setDecayRate(24.0f);
-    assert(std::abs(dampingRetune.decayRate() - 24.0f) < 1.0e-6f);
-    assert(std::abs(dampingRetune.energy() - energyBeforeDampingUpdate) <
-           std::max(1.0e-8f, energyBeforeDampingUpdate * 1.0e-6f));
-
-    // The sympathetic bank must use the per-key measured decay rates rather
-    // than assigning every string the same near-undamped generic tail.
-    const std::vector<float> measuredOpenString{440.0f};
-    const std::vector<float> slowMeasuredDecay{1.0f};
-    const std::vector<float> fastMeasuredDecay{24.0f};
-    SympatheticResonance slowSympathetic;
-    SympatheticResonance fastSympathetic;
-    slowSympathetic.prepare(48000.0f);
-    fastSympathetic.prepare(48000.0f);
-    slowSympathetic.setPedalAmount(1.0f);
-    fastSympathetic.setPedalAmount(1.0f);
-    slowSympathetic.updateOpenStrings(
-        measuredOpenString, slowMeasuredDecay, 1.0f);
-    fastSympathetic.updateOpenStrings(
-        measuredOpenString, fastMeasuredDecay, 1.0f);
-    slowSympathetic.inject(1.0f);
-    fastSympathetic.inject(1.0f);
-
-    double slowTailEnergy = 0.0;
-    double fastTailEnergy = 0.0;
-    for (size_t frame = 0; frame < 12000; ++frame) {
-        const float slowSample = slowSympathetic.process();
-        const float fastSample = fastSympathetic.process();
-        assert(std::isfinite(slowSample));
-        assert(std::isfinite(fastSample));
-        if (frame >= 7200 && frame < 9600) {
-            slowTailEnergy += static_cast<double>(slowSample) * slowSample;
-            fastTailEnergy += static_cast<double>(fastSample) * fastSample;
-        }
-    }
-    assert(slowTailEnergy > fastTailEnergy * 64.0);
-
-    // A decay-only profile refresh keeps the active oscillation alive.
-    SympatheticResonance liveDampingUpdate;
-    liveDampingUpdate.prepare(48000.0f);
-    liveDampingUpdate.setPedalAmount(1.0f);
-    liveDampingUpdate.updateOpenStrings(
-        measuredOpenString, slowMeasuredDecay, 1.0f);
-    liveDampingUpdate.inject(1.0f);
-    for (size_t frame = 0; frame < 192; ++frame)
-        (void)liveDampingUpdate.process();
-    const std::vector<float> updatedMeasuredDecay{18.0f};
-    liveDampingUpdate.updateOpenStrings(
-        measuredOpenString, updatedMeasuredDecay, 1.0f);
-    double preservedTailEnergy = 0.0;
-    for (size_t frame = 0; frame < 64; ++frame) {
-        const float sample = liveDampingUpdate.process();
-        preservedTailEnergy += static_cast<double>(sample) * sample;
-    }
-    assert(preservedTailEnergy > 1.0e-8);
+    runSympatheticDecayRegressionTests();
 
     reportTestStage("completed: waveguide and sympathetic resonance");
 
