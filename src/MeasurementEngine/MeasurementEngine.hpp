@@ -907,7 +907,7 @@ public:
                 ++failedNotes[result.midiNote];
                 if (firstFailureDetails < 8) {
                     report("Rejected sample " + midiNoteName_(result.midiNote) +
-                           " | " + sampleFileName_(result.take.samplePath) +
+                           " | " + sampleFileName_(result.sourcePath) +
                            " | reason=" + result.failureDetail +
                            " | decoded-samples=" +
                            std::to_string(result.decodedSamples) +
