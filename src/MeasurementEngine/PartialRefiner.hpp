@@ -83,6 +83,72 @@ public:
         return refined;
     }
 
+    // Estimate each partial's phase from the original attack waveform.
+    // A short, tapered single-frequency projection is cheap enough for offline
+    // measurement and avoids exciting every resonator at phase zero.
+    static void estimatePhases(std::vector<RefinedPartial>& partials,
+                               const float* samples, size_t numSamples,
+                               float sampleRate,
+                               float onsetDelayMs) noexcept {
+        if (!samples || numSamples < 256 ||
+            !std::isfinite(sampleRate) || sampleRate < 8000.0f)
+            return;
+
+        const size_t onset = std::min(
+            numSamples - 1,
+            static_cast<size_t>(std::max(0.0f, onsetDelayMs) *
+                                0.001f * sampleRate));
+        const size_t wanted = static_cast<size_t>(sampleRate * 0.16f);
+        const size_t windowSize = std::min(numSamples - onset,
+                                           std::max<size_t>(256, wanted));
+        if (windowSize < 256)
+            return;
+
+        const double denominator =
+            static_cast<double>(std::max<size_t>(1, windowSize - 1));
+        for (auto& partial : partials) {
+            if (!std::isfinite(partial.frequency) ||
+                partial.frequency < 10.0f ||
+                partial.frequency >= sampleRate * 0.49f)
+                continue;
+
+            const double omega = 2.0 * 3.14159265358979323846 *
+                static_cast<double>(partial.frequency) / sampleRate;
+            const double stepReal = std::cos(omega);
+            const double stepImag = std::sin(omega);
+            double oscillatorReal = 1.0;
+            double oscillatorImag = 0.0;
+            double projectionReal = 0.0;
+            double projectionImag = 0.0;
+
+            for (size_t frame = 0; frame < windowSize; ++frame) {
+                const float input = samples[onset + frame];
+                if (!std::isfinite(input)) {
+                    projectionReal = 0.0;
+                    projectionImag = 0.0;
+                    break;
+                }
+                // A gentle linear taper emphasizes the initial timbre while
+                // retaining enough low-frequency cycles for stable phase.
+                const double taper = 1.0 -
+                    0.45 * static_cast<double>(frame) / denominator;
+                const double value = static_cast<double>(input) * taper;
+                projectionReal += value * oscillatorReal;
+                projectionImag -= value * oscillatorImag;
+
+                const double nextReal =
+                    oscillatorReal * stepReal - oscillatorImag * stepImag;
+                oscillatorImag =
+                    oscillatorReal * stepImag + oscillatorImag * stepReal;
+                oscillatorReal = nextReal;
+            }
+
+            if (std::abs(projectionReal) + std::abs(projectionImag) > 1.0e-12)
+                partial.phase = static_cast<float>(
+                    std::atan2(projectionImag, projectionReal));
+        }
+    }
+
     // Convert refined partials into the engine's Partial format
     // applying measured inharmonicity later
     static std::vector<Partial> toEnginePartials(
