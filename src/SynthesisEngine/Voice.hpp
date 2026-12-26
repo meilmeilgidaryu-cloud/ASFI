@@ -287,6 +287,9 @@ public:
     bool isFinished() const noexcept { return state_ == VoiceState::Finished; }
     int  midiNote() const noexcept { return midiNote_; }
     float currentEnergy() const noexcept { return gain_ * velocity_; }
+    float fundamentalHz() const noexcept {
+        return baseFundamentalHz_ * pitchBendRatio_;
+    }
 
     void process(float& left, float& right) noexcept {
         const float sample = renderOne_();
