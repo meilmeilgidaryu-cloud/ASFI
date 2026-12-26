@@ -129,6 +129,7 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
                             key.inharmonicityB = analysis.inharmonicityB;
                             key.partials = analysis.partials;
                             key.unisonPartials = analysis.unisonPartials;
+                            key.partialEnvelopes = analysis.partialEnvelopes;
                             key.bodyModes = analysis.bodyModes;
                             for (auto& mode : key.bodyModes)
                                 mode.frequency *= mappingPitchRatio;
@@ -186,6 +187,7 @@ runParallelAnalysis(const std::vector<ParallelNoteJob>& jobs,
                             take.spectralBandEnergy = analysis.spectralBandEnergy;
                             take.partials = result.key.partials;
                             take.unisonPartials = result.key.unisonPartials;
+                            take.partialEnvelopes = result.key.partialEnvelopes;
                             take.bodyModes = analysis.bodyModes;
                             for (auto& mode : take.bodyModes)
                                 mode.frequency *= mappingPitchRatio;
