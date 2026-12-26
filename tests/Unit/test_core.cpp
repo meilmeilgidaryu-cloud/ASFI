@@ -2120,6 +2120,18 @@ int main() {
     assert(hardVelocityKey.partials[1].decayRate >
            hardVelocityKey.partials[0].decayRate * 5.0f);
 
+    // Changing the attack scale must move the measured decay start by the
+    // same amount; otherwise the broadband tail begins before the attack ends.
+    measuredTakeSet.takes[0].decay.stages[0] = {0.025f, 1.0f};
+    measuredTakeSet.takes[1].decay.stages[0] = {0.004f, 1.0f};
+    velocityManager.setAttackScale(2.0f);
+    const KeyProfile scaledSoftVelocityKey =
+        velocityManager.blendedKey(60, 32);
+    assert(std::abs(scaledSoftVelocityKey.attackTime - 0.050f) < 1.0e-6f);
+    assert(std::abs(scaledSoftVelocityKey.decay.stages[0].timeSeconds -
+                    scaledSoftVelocityKey.attackTime) < 1.0e-6f);
+    velocityManager.setAttackScale(1.0f);
+
     // Multi-microphone playback must preserve each microphone's measured
     // velocity Take instead of blending only the static per-key best profile.
     KeyProfile& closeMicAnchor =
