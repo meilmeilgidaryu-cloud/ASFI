@@ -58,74 +58,39 @@ void reportVelocityLayerPitchSpread(
         int velocityMax = 127;
         double cents = 0.0;
         std::string source;
-        std::string microphone;
     };
 
     size_t notesWithLargeSpread = 0;
     double maximumSpreadCents = 0.0;
-    for (int keyIndex = 0; keyIndex < profile.numKeys; ++keyIndex) {
-        const int midiNote = profile.lowestMidiNote + keyIndex;
+    const auto reportSet = [&](int midiNote, const std::string& microphone,
+                               const sfs::KeyVelocityTakes& takeSet) {
         const double expectedHz = sfs::midiNoteToHz(midiNote);
         std::vector<TakePitch> pitches;
-
-        if (profile.hasMicProfiles) {
-            for (size_t micIndex = 0; micIndex < sfs::kMaxMicSlots; ++micIndex) {
-                const auto& takeSet = profile.micKeyVelocityTakes[micIndex]
-                    [static_cast<size_t>(keyIndex)];
-                for (const auto& take : takeSet.takes) {
-                    if (!take.measured || take.partials.empty() ||
-                        !std::isfinite(take.fundamentalHz) ||
-                        take.fundamentalHz <= 0.0f)
-                        continue;
-                    const double cents = 1200.0 * std::log2(
-                        static_cast<double>(take.fundamentalHz) / expectedHz);
-                    if (!std::isfinite(cents))
-                        continue;
-                    const size_t separator =
-                        take.samplePath.find_last_of("/\\");
-                    const std::string source = separator == std::string::npos
-                        ? take.samplePath
-                        : take.samplePath.substr(separator + 1);
-                    pitches.push_back({
-                        std::clamp(take.midiVelocityMin, 1, 127),
-                        std::clamp(take.midiVelocityMax,
-                                   std::clamp(take.midiVelocityMin, 1, 127), 127),
-                        cents,
-                        source.empty() ? take.takeId : source,
-                        take.micName.empty()
-                            ? std::to_string(micIndex) : take.micName
-                    });
-                }
-            }
-        } else {
-            const auto& takeSet =
-                profile.keyVelocityTakes[static_cast<size_t>(keyIndex)];
-            for (const auto& take : takeSet.takes) {
-                if (!take.measured || take.partials.empty() ||
-                    !std::isfinite(take.fundamentalHz) ||
-                    take.fundamentalHz <= 0.0f)
-                    continue;
-                const double cents = 1200.0 * std::log2(
-                    static_cast<double>(take.fundamentalHz) / expectedHz);
-                if (!std::isfinite(cents))
-                    continue;
-                const size_t separator = take.samplePath.find_last_of("/\\");
-                const std::string source = separator == std::string::npos
-                    ? take.samplePath
-                    : take.samplePath.substr(separator + 1);
-                pitches.push_back({
-                    std::clamp(take.midiVelocityMin, 1, 127),
-                    std::clamp(take.midiVelocityMax,
-                               std::clamp(take.midiVelocityMin, 1, 127), 127),
-                    cents,
-                    source.empty() ? take.takeId : source,
-                    take.micName
-                });
-            }
+        pitches.reserve(takeSet.takes.size());
+        for (const auto& take : takeSet.takes) {
+            if (!take.measured || take.partials.empty() ||
+                !std::isfinite(take.fundamentalHz) ||
+                take.fundamentalHz <= 0.0f)
+                continue;
+            const double cents = 1200.0 * std::log2(
+                static_cast<double>(take.fundamentalHz) / expectedHz);
+            if (!std::isfinite(cents))
+                continue;
+            const size_t separator = take.samplePath.find_last_of("/\\");
+            const std::string source = separator == std::string::npos
+                ? take.samplePath
+                : take.samplePath.substr(separator + 1);
+            pitches.push_back({
+                std::clamp(take.midiVelocityMin, 1, 127),
+                std::clamp(take.midiVelocityMax,
+                           std::clamp(take.midiVelocityMin, 1, 127), 127),
+                cents,
+                source.empty() ? take.takeId : source
+            });
         }
 
         if (pitches.size() < 2)
-            continue;
+            return;
         const auto [minimum, maximum] = std::minmax_element(
             pitches.begin(), pitches.end(),
             [](const TakePitch& left, const TakePitch& right) {
@@ -134,18 +99,38 @@ void reportVelocityLayerPitchSpread(
         const double spread = maximum->cents - minimum->cents;
         maximumSpreadCents = std::max(maximumSpreadCents, spread);
         if (spread <= kWarningSpreadCents)
-            continue;
+            return;
 
         ++notesWithLargeSpread;
         std::cout << "[ASFI] VELOCITY PITCH SPREAD: MIDI " << midiNote
                   << " | spread=" << spread << " cents"
-                  << " | mic=" << minimum->microphone << "\n";
+                  << " | mic=" << microphone << "\n";
         for (const auto& pitch : pitches) {
             std::cout << "[ASFI]   TAKE PITCH: velocity="
                       << pitch.velocityMin << "-" << pitch.velocityMax
                       << " | " << pitch.cents << " cents"
-                      << " | mic=" << pitch.microphone
                       << " | source=" << pitch.source << "\n";
+        }
+    };
+
+    for (int keyIndex = 0; keyIndex < profile.numKeys; ++keyIndex) {
+        const int midiNote = profile.lowestMidiNote + keyIndex;
+        if (profile.hasMicProfiles) {
+            for (size_t micIndex = 0; micIndex < sfs::kMaxMicSlots; ++micIndex) {
+                const auto& takeSet = profile.micKeyVelocityTakes[micIndex]
+                    [static_cast<size_t>(keyIndex)];
+                std::string microphone = std::to_string(micIndex);
+                for (const auto& take : takeSet.takes) {
+                    if (!take.micName.empty()) {
+                        microphone = take.micName;
+                        break;
+                    }
+                }
+                reportSet(midiNote, microphone, takeSet);
+            }
+        } else {
+            reportSet(midiNote, "primary", profile.keyVelocityTakes[
+                static_cast<size_t>(keyIndex)]);
         }
     }
 
