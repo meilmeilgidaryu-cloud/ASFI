@@ -9,6 +9,7 @@
 #include "DSP/Noise.hpp"
 #include "DSP/Filter.hpp"
 #include "DSP/ParallelFilterBank.hpp"
+#include "StringExcitation.hpp"
 #include "SympatheticResonance.hpp"
 #include "MechanicalNoise.hpp"
 #include <cmath>
@@ -84,7 +85,16 @@ public:
             20.0f, std::max(20.0f, sampleRate_ * 0.40f));
 
         // --- SIMD SoA resonator bank ---
-        const size_t n = std::min(key.partials.size(), ResonatorSoA::kMax);
+        // The analysis partials represent the note's unison string group.
+        // Expand each measured mode into its individual strings so their
+        // slightly different frequencies produce the slow beating and
+        // evolving sustain characteristic of an acoustic piano.
+        const size_t n = std::min(key.partials.size(), kMaxPartialsPerVoice);
+        std::array<float, StringExcitationModel::kMaximumStrings> stringDetunes{};
+        const size_t stringCount = StringExcitationModel::resolveDetunings(
+            key, midiNote_, stringDetunes);
+        const float inverseStringCount = 1.0f /
+            static_cast<float>(std::max<size_t>(1, stringCount));
         soa_.count = 0;
         soa_.reset();
 
@@ -106,10 +116,6 @@ public:
                 !std::isfinite(p.confidence) || p.confidence < 0.02f)
                 continue;
             const float baseFrequency = baseFundamentalHz_ * p.frequencyRatio;
-            const float frequency = baseFrequency * pitchBendRatio_;
-            if (!std::isfinite(frequency) ||
-                frequency >= sampleRate_ * 0.45f || frequency < 20.0f)
-                continue;
             // Keep the measured velocity-layer gain curve intact. A 1.0
             // clamp here flattened soft/forte RMS differences after the
             // VoiceManager had already applied its measured loudness fit.
@@ -120,13 +126,28 @@ public:
             const float safeDecay = clamp(p.decayRate, 0.05f, 120.0f);
             const float decay =
                 safeDecay * (1.0f + 0.25f * (1.0f - velocity_));
-            // Store the unbent frequency; pitch bend can then retune each lane
-            // without resetting its resonator state.
-            soa_.setup(written, baseFrequency, decay, amp, sampleRate_);
-            // Preserve the measured onset phase after detune and pitch bend.
-            soa_.exciteAtOutputPhase(
-                written, force * 0.75f, p.phase, frequency);
-            ++written;
+
+            for (size_t stringIndex = 0; stringIndex < stringCount; ++stringIndex) {
+                if (written >= ResonatorSoA::kMax)
+                    break;
+                const float stringBaseFrequency =
+                    StringExcitationModel::frequencyWithDetuning(
+                        baseFrequency, stringDetunes[stringIndex]);
+                const float frequency = stringBaseFrequency * pitchBendRatio_;
+                if (!std::isfinite(frequency) ||
+                    frequency >= sampleRate_ * 0.45f || frequency < 20.0f)
+                    continue;
+
+                // Divide each partial's measured amplitude across the unison
+                // strings so increasing string count does not increase note
+                // loudness. Each string has its own phase-coherent resonator,
+                // frequency offset and decay state.
+                soa_.setup(written, stringBaseFrequency, decay,
+                           amp * inverseStringCount, sampleRate_);
+                soa_.exciteAtOutputPhase(
+                    written, force * 0.75f, p.phase, frequency);
+                ++written;
+            }
         }
         soa_.count = written;
         // Pad to SIMD width (silent slots) — fewer loop tails in stepAll_
