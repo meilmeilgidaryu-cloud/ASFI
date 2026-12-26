@@ -22,6 +22,7 @@
 #include "MeasurementEngine/UnisonPartialPhasorEstimator.hpp"
 #include "VoiceManager/VoiceManager.hpp"
 #include "SynthesisEngine/Voice.hpp"
+#include "SynthesisEngine/MechanicalNoise.hpp"
 #include "MIDI/MidiHandler.hpp"
 #include "Audio/WasapiDevice.hpp"
 #include "VST3/PluginProcessor.hpp"
@@ -60,6 +61,58 @@ static bool measureLibraryThrows(
 
 int main() {
     using namespace sfs;
+
+    // Mechanical transients must be driven by measured event statistics.
+    // Missing hammer/key-off/pedal captures must not produce generic noise.
+    {
+        MechanicalNoise silentMechanical;
+        silentMechanical.prepare(48000.0f, 0x1234u);
+        const NoiseStatistics noMeasurement{};
+        silentMechanical.setHammerStats(noMeasurement);
+        silentMechanical.setKeyOffStats(noMeasurement);
+        silentMechanical.setPedalStats(noMeasurement);
+        silentMechanical.triggerKeyOn(0.9f);
+        silentMechanical.triggerKeyOff(0.05f);
+        silentMechanical.triggerPedal(1.0f);
+        for (size_t frame = 0; frame < 512; ++frame)
+            assert(std::abs(silentMechanical.process()) < 1.0e-12f);
+
+        NoiseStatistics measuredHammer;
+        measuredHammer.energy = 0.18f;
+        measuredHammer.attackMs = 1.2f;
+        measuredHammer.decayRate = 34.0f;
+        measuredHammer.bandEnergy = {
+            0.015f, 0.040f, 0.085f, 0.070f,
+            0.035f, 0.012f, 0.004f, 0.001f
+        };
+
+        // Different voices must not share an identical pseudo-noise stream.
+        MechanicalNoise firstVoiceMechanical;
+        MechanicalNoise secondVoiceMechanical;
+        firstVoiceMechanical.prepare(48000.0f, 0x11112222u);
+        secondVoiceMechanical.prepare(48000.0f, 0x33334444u);
+        firstVoiceMechanical.setHammerStats(measuredHammer);
+        secondVoiceMechanical.setHammerStats(measuredHammer);
+        firstVoiceMechanical.triggerKeyOn(0.85f);
+        secondVoiceMechanical.triggerKeyOn(0.85f);
+
+        double firstEnergy = 0.0;
+        double secondEnergy = 0.0;
+        double differenceEnergy = 0.0;
+        for (size_t frame = 0; frame < 2048; ++frame) {
+            const float first = firstVoiceMechanical.process();
+            const float second = secondVoiceMechanical.process();
+            assert(std::isfinite(first));
+            assert(std::isfinite(second));
+            firstEnergy += static_cast<double>(first) * first;
+            secondEnergy += static_cast<double>(second) * second;
+            const double difference = static_cast<double>(first) - second;
+            differenceEnergy += difference * difference;
+        }
+        assert(firstEnergy > 1.0e-8);
+        assert(secondEnergy > 1.0e-8);
+        assert(differenceEnergy > 1.0e-7);
+    }
 
     // SFZ tune is in cents and transpose is converted from semitones.
     assert(std::abs(sfzPitchAdjustmentRatio(81.0f) -
