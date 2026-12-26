@@ -22,8 +22,8 @@ public:
         std::vector<ModalResonatorParams> bodyModes;
         MultiStageDecay decay;
         NoiseStatistics residual;
-        float onsetDelayMs = 0.0f;
-        float attackTime = 0.005f;
+        float onsetDelayMs = 0.0f; // Time to first 10%-of-peak envelope crossing.
+        float attackTime = 0.005f; // Measured interval from 10% to 90% of peak.
         float releaseTime = 0.1f;
         float rmsLevel = 0.0f;
         float spectralCentroidHz = 0.0f;
@@ -104,6 +104,9 @@ public:
             if (envelope[i] >= peak * 0.10f)
                 releaseIdx = i;
         }
+        // onsetIdx is the first 10%-of-peak frame; attackIdx is the
+        // first 90%-of-peak frame. Preserve the two intervals independently
+        // for the sample-start latency and the envelope's 10%-to-90% rise.
         result.onsetDelayMs = 1000.0f *
             static_cast<float>(onsetIdx * hop) / sampleRate;
         result.attackTime = clamp(
