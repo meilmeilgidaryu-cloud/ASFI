@@ -28,7 +28,12 @@ struct AudioDeviceInfo {
     std::string name;
     bool isDefault = false;
     int maxChannels = 2;
+    // Exact endpoint format support, probed separately for each WASAPI mode.
+    // The settings menu must not offer rates that the selected endpoint/mode
+    // will reject in WasapiDevice::startAudioStream().
     std::vector<int> supportedSampleRates;
+    std::vector<int> supportedSharedSampleRates;
+    std::vector<int> supportedExclusiveSampleRates;
     std::vector<int> supportedBufferSizes;
 };
 
