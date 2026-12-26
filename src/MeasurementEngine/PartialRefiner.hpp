@@ -99,9 +99,9 @@ public:
     }
 
     // Estimate phase at the exact frequency that the renderer will use after
-    // measured and inharmonic model frequencies have been blended. ResonatorSoA
-    // advances each lane before emitting its first sample, so pre-rotate the
-    // state by -one sample to make that first output align to the source onset.
+    // measured and inharmonic model frequencies have been blended. Return the
+    // phase at the source onset; Voice pre-rotates the resonator state using
+    // its actual bent frequency immediately before excitation.
     static void estimateEnginePhases(std::vector<Partial>& partials,
                                      const float* samples, size_t numSamples,
                                      float sampleRate, float expectedF0,
