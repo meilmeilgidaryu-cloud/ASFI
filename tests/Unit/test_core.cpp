@@ -1955,6 +1955,24 @@ int main() {
         calibratedAttackL.size());
     assert(std::abs(calibratedAttackVoice.currentEnergy() - 0.9f) < 0.001f);
 
+    // A procedural/default key has no measured 10% acoustic onset threshold.
+    // Keep its legacy smooth 0%-start envelope instead of introducing a 10%
+    // amplitude step at MIDI Note On.
+    KeyProfile proceduralAttackKey;
+    proceduralAttackKey.fundamentalHz = midiNoteToHz(60);
+    proceduralAttackKey.attackTime = 0.025f;
+    proceduralAttackKey.hasMeasuredVelocityTake = false;
+    Voice proceduralAttackVoice;
+    proceduralAttackVoice.prepare(48000.0f);
+    proceduralAttackVoice.noteOn(calibratedAttackNote, proceduralAttackKey, {});
+    assert(proceduralAttackVoice.currentEnergy() == 0.0f);
+    std::array<float, 1200> proceduralAttackL{}, proceduralAttackR{};
+    proceduralAttackVoice.processBlock(
+        proceduralAttackL.data(), proceduralAttackR.data(),
+        proceduralAttackL.size());
+    assert(proceduralAttackVoice.currentEnergy() > 0.85f);
+    assert(proceduralAttackVoice.currentEnergy() < 0.95f);
+
     // The selected Take's onset delay is applied before any sample, envelope,
     // resonator or key-on noise clock advances. Once the delay expires, its
     // output must exactly match the same Take with zero onset delay.
