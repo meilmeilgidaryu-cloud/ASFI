@@ -521,41 +521,145 @@ private:
             ? &takeSet.takes[takeIndex] : nullptr;
     }
 
-    static float relativeTakeLevel_(
+    static float measuredVelocityGain_(
         const KeyVelocityTakes& takeSet,
-        const VelocityTakeProfile& selected) noexcept {
-        float maximumRms = 0.0f;
-        for (const auto& take : takeSet.takes)
-            if (std::isfinite(take.rmsLevel))
-                maximumRms = std::max(maximumRms, take.rmsLevel);
-        if (maximumRms <= 1.0e-8f || selected.rmsLevel <= 1.0e-8f)
-            return 1.0f;
-        // Partial spectra are normalized per recording. Restore the
-        // layer-to-layer loudness relationship, but compress extreme sample
-        // level differences and preserve an audible pianissimo floor.
-        // Velocity is not multiplied again downstream for this measured Take.
-        const float relativeLevel = clamp(
-            selected.rmsLevel / maximumRms, 0.0f, 1.0f);
-        return clamp(std::pow(relativeLevel, 0.75f), 0.12f, 1.0f);
-    }
+        const VelocityTakeProfile& selected,
+        int requestedVelocity) noexcept {
+        // Build a fixed-size, allocation-free loudness curve from the measured
+        // velocity Takes. Group round-robin recordings at the same representative
+        // MIDI velocity so a change of selected Take at a layer boundary does not
+        // reset its gain ramp.
+        std::array<double, 127> logRmsSums{};
+        std::array<uint32_t, 127> rmsCounts{};
+        double maximumRms = 0.0;
+        size_t anchorCount = 0;
+        int firstAnchor = -1;
 
-    static float continuousTakeVelocityGain_(
-        const VelocityTakeProfile& take, int requestedVelocity) noexcept {
-        const int minimum = std::clamp(take.midiVelocityMin, 1, 127);
-        const int maximum = std::clamp(take.midiVelocityMax, minimum, 127);
-        const int center = take.midiVelocity >= 1
-            ? std::clamp(take.midiVelocity, minimum, maximum)
-            : (minimum + maximum) / 2;
-        const float halfRange = std::max(
-            1.0f, 0.5f * static_cast<float>(maximum - minimum));
-        const float position = clamp(
-            (static_cast<float>(std::clamp(requestedVelocity, 1, 127) - center) /
-             halfRange),
-            -1.0f, 1.0f);
-        // A selected SFZ velocity layer still needs a continuous dynamic
-        // response inside its mapped MIDI range. Keep the measured sample
-        // layer centered at unity and provide +/-6 dB across that range.
-        return std::pow(10.0f, position * (6.0f / 20.0f));
+        for (const auto& take : takeSet.takes) {
+            if (!std::isfinite(take.rmsLevel) || take.rmsLevel <= 1.0e-8f)
+                continue;
+            maximumRms = std::max(
+                maximumRms, static_cast<double>(take.rmsLevel));
+
+            int center = 0;
+            if (take.midiVelocity >= 1 && take.midiVelocity <= 127) {
+                center = take.midiVelocity;
+            } else if (take.velocityRangeKnown) {
+                const int minimum =
+                    std::clamp(take.midiVelocityMin, 1, 127);
+                const int maximum =
+                    std::clamp(take.midiVelocityMax, minimum, 127);
+                center = (minimum + maximum) / 2;
+            }
+            if (center < 1 || center > 127)
+                continue;
+
+            const size_t index = static_cast<size_t>(center - 1);
+            if (rmsCounts[index] == 0) {
+                ++anchorCount;
+                if (firstAnchor < 0)
+                    firstAnchor = center;
+                }
+            logRmsSums[index] += std::log(
+                static_cast<double>(take.rmsLevel));
+            ++rmsCounts[index];
+        }
+
+        if (maximumRms <= 1.0e-8)
+            return 1.0f;
+
+        const int velocity = std::clamp(requestedVelocity, 1, 127);
+        if (anchorCount < 2) {
+            // A library with only one measured velocity anchor still needs a
+            // continuous fallback response. Use the selected region's bounds
+            // rather than pretending an unmeasured RMS curve exists.
+            const int minimum =
+                std::clamp(selected.midiVelocityMin, 1, 127);
+            const int maximum =
+                std::clamp(selected.midiVelocityMax, minimum, 127);
+            const int center = selected.midiVelocity >= 1
+                ? std::clamp(selected.midiVelocity, minimum, maximum)
+                : (minimum + maximum) / 2;
+            const float halfRange = std::max(
+                1.0f, 0.5f * static_cast<float>(maximum - minimum));
+            const float position = clamp(
+                (static_cast<float>(velocity - center) / halfRange),
+                -1.0f, 1.0f);
+            const double selectedRelative =
+                std::isfinite(selected.rmsLevel) && selected.rmsLevel > 1.0e-8f
+                    ? static_cast<double>(selected.rmsLevel) / maximumRms
+                    : 1.0;
+            const double fallbackGain =
+                std::pow(std::clamp(selectedRelative, 0.0, 1.0), 0.75) *
+                std::pow(10.0, static_cast<double>(position) * (6.0 / 20.0));
+            return clamp(static_cast<float>(fallbackGain), 0.12f, 2.0f);
+        }
+
+        int lowerAnchor = -1;
+        int upperAnchor = -1;
+        int firstTwo[2] = {-1, -1};
+        int lastTwo[2] = {-1, -1};
+        for (int center = 1; center <= 127; ++center) {
+            if (rmsCounts[static_cast<size_t>(center - 1)] == 0)
+                continue;
+            if (firstTwo[0] < 0)
+                firstTwo[0] = center;
+            else if (firstTwo[1] < 0)
+                firstTwo[1] = center;
+            lastTwo[0] = lastTwo[1];
+            lastTwo[1] = center;
+
+            if (center <= velocity)
+                lowerAnchor = center;
+            if (center >= velocity && upperAnchor < 0)
+                upperAnchor = center;
+        }
+
+        const auto meanLogRmsAt = [&](int center) noexcept {
+            const size_t index = static_cast<size_t>(center - 1);
+            return logRmsSums[index] /
+                   static_cast<double>(rmsCounts[index]);
+        };
+
+        double targetLogRms = 0.0;
+        if (lowerAnchor > 0 && lowerAnchor == upperAnchor) {
+            targetLogRms = meanLogRmsAt(lowerAnchor);
+        } else {
+            int leftAnchor = lowerAnchor;
+            int rightAnchor = upperAnchor;
+            if (leftAnchor < 0) {
+                leftAnchor = firstTwo[0];
+                rightAnchor = firstTwo[1];
+            } else if (rightAnchor < 0) {
+                leftAnchor = lastTwo[0];
+                rightAnchor = lastTwo[1];
+            }
+
+            if (leftAnchor <= 0 || rightAnchor <= leftAnchor) {
+                // Defensive fallback for malformed or degenerate metadata.
+                const int nearest = lowerAnchor > 0
+                    ? lowerAnchor : (upperAnchor > 0 ? upperAnchor : firstAnchor);
+                targetLogRms = meanLogRmsAt(nearest);
+            } else {
+                const double leftLog = meanLogRmsAt(leftAnchor);
+                const double rightLog = meanLogRmsAt(rightAnchor);
+                const double position =
+                    static_cast<double>(velocity - leftAnchor) /
+                    static_cast<double>(rightAnchor - leftAnchor);
+                // Interpolate in log amplitude (dB) space. Extrapolating the
+                // nearest segment at the ends keeps the response monotonic
+                // beyond the first/last measured velocity center.
+                targetLogRms =
+                    leftLog + (rightLog - leftLog) * position;
+            }
+        }
+
+        const double relativeRms = std::exp(targetLogRms) / maximumRms;
+        const double gain = std::pow(
+            std::max(0.0, relativeRms), 0.75);
+        // Preserve the existing pianissimo floor and allow measured high-
+        // velocity extrapolation up to +6 dB above the loudest Take anchor.
+        return clamp(static_cast<float>(gain), 0.12f, 1.9952623f);
     }
 
     static void copyVelocityTakeInto_(
@@ -601,8 +705,7 @@ private:
         destination.hasMeasuredVelocityTake = true;
 
         const float layerGain =
-            relativeTakeLevel_(takeSet, take) *
-            continuousTakeVelocityGain_(take, requestedVelocity);
+            measuredVelocityGain_(takeSet, take, requestedVelocity);
         for (auto& partial : destination.partials)
             partial.amplitude *= layerGain;
         for (auto& mode : destination.bodyModes)

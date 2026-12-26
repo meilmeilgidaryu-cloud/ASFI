@@ -2234,6 +2234,38 @@ int main() {
     assert(hardLayerHighVelocity.partials[0].amplitude >
            hardLayerLowVelocity.partials[0].amplitude * 1.5f);
 
+    // The selected Take changes at MIDI 64. Its gain must follow the same
+    // measured RMS curve on both sides instead of restarting at a new
+    // +/-6 dB layer-local ramp.
+    const KeyProfile velocityBoundaryLow = velocityManager.blendedKey(60, 63);
+    const KeyProfile velocityBoundaryHigh = velocityManager.blendedKey(60, 64);
+    assert(!velocityBoundaryLow.partials.empty());
+    assert(!velocityBoundaryHigh.partials.empty());
+    const float boundaryLowGain =
+        velocityBoundaryLow.partials[0].amplitude;
+    const float boundaryHighGain =
+        velocityBoundaryHigh.partials[0].amplitude;
+    const float boundaryGainRatio = std::max(boundaryLowGain, boundaryHighGain) /
+        std::max(1.0e-8f, std::min(boundaryLowGain, boundaryHighGain));
+    assert(boundaryGainRatio < 1.05f);
+
+    // Check all MIDI values: the measured loudness curve must rise
+    // monotonically and no adjacent velocity step may create a sudden jump.
+    float previousVelocityGain = 0.0f;
+    for (int velocity = 1; velocity <= 127; ++velocity) {
+        const KeyProfile velocityKey = velocityManager.blendedKey(60, velocity);
+        assert(!velocityKey.partials.empty());
+        const float currentGain = velocityKey.partials[0].amplitude;
+        assert(currentGain + 1.0e-6f >= previousVelocityGain);
+        if (previousVelocityGain > 0.0f) {
+            const float adjacentRatio =
+                std::max(currentGain, previousVelocityGain) /
+                std::max(1.0e-8f, std::min(currentGain, previousVelocityGain));
+            assert(adjacentRatio < 1.05f);
+        }
+        previousVelocityGain = currentGain;
+    }
+
     // Changing the attack scale must move the measured decay start by the
     // same amount; otherwise the broadband tail begins before the attack ends.
     measuredTakeSet.takes[0].decay.stages[0] = {0.025f, 1.0f};
