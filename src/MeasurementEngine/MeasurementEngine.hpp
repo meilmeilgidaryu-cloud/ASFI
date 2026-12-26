@@ -282,6 +282,27 @@ public:
         emitProgress_(0.0f, "Preparing measurement",
                       "Initializing sample-library scan", 0, 0, 0);
 
+        // A truly empty selected root cannot resolve an SFZ region or expose
+        // any audio asset. Reject it before entering the large discovery path;
+        // this also prevents Debug builds from descending into irrelevant
+        // filesystem work when a user selects an empty temporary folder.
+        if (cancellationRequested())
+            throw std::runtime_error("Measurement cancelled");
+        if (selectedSfzFile.empty()) {
+            std::error_code rootEntriesError;
+            const auto selectedRoot = std::filesystem::u8path(directory);
+            const std::filesystem::directory_iterator rootEntries(
+                selectedRoot,
+                std::filesystem::directory_options::skip_permission_denied,
+                rootEntriesError);
+            const std::filesystem::directory_iterator rootEntriesEnd;
+            if (rootEntriesError || rootEntries == rootEntriesEnd) {
+                report("Scan stopped: selected sample folder is empty or unavailable");
+                throw std::runtime_error(
+                    "No usable WAV samples were found: selected sample folder is empty or unavailable.");
+            }
+        }
+
         std::vector<KontaktSampleRef> allSamples;
         if (!selectedSfzFile.empty() &&
             !std::filesystem::is_regular_file(
