@@ -1577,6 +1577,16 @@ int main() {
                     prerollDecayAnalysis.attackTime) < 1.0e-6f);
     assert(prerollDecayAnalysis.decay.evaluate(
                prerollDecayAnalysis.attackTime * 0.5f) == 1.0f);
+    const auto fundamentalDecayPartial = std::find_if(
+        prerollDecayAnalysis.partials.begin(),
+        prerollDecayAnalysis.partials.end(),
+        [](const Partial& partial) {
+            return std::abs(partial.frequencyRatio - 1.0f) < 0.10f;
+        });
+    assert(fundamentalDecayPartial != prerollDecayAnalysis.partials.end());
+    // The synthetic string has a known 1.6 s^-1 exponential tail. This guards
+    // against using unrelated transient energy to flatten the partial decay.
+    assert(std::abs(fundamentalDecayPartial->decayRate - 1.6f) < 0.9f);
 
     // The same harmonic content at a quiet recorded layer level must remain
     // measurable. Piano sample banks contain much quieter velocity layers and

@@ -351,8 +351,17 @@ public:
         const size_t requestedDecayStart = static_cast<size_t>(std::llround(
             (result.onsetDelayMs * 0.001f + result.attackTime) *
             framesPerSecond));
-        const size_t decayStart = spectrogram.size() > 8
-            ? std::min(requestedDecayStart, spectrogram.size() / 3) : 0;
+        // Estimate string damping from the harmonic-separated ridge, not the
+        // original mixture. Percussive attacks and mechanical clicks can share
+        // a CQT bin with a string partial; measuring the raw spectrogram lets
+        // those short bursts bias the fitted decay toward an artificially long
+        // sustain. Fall back only if HPSS could not produce a frame-aligned
+        // harmonic matrix.
+        const auto& decaySpectrogram =
+            hpss.harmonic.size() == spectrogram.size()
+                ? hpss.harmonic : spectrogram;
+        const size_t decayStart = decaySpectrogram.size() > 8
+            ? std::min(requestedDecayStart, decaySpectrogram.size() / 3) : 0;
         for (auto& partial : refined) {
             const auto binIt = std::lower_bound(
                 frequencies.begin(), frequencies.end(), partial.frequency);
@@ -366,9 +375,10 @@ public:
                 --centerBin;
 
             std::vector<float> partialEnvelope;
-            partialEnvelope.reserve(spectrogram.size() - decayStart);
-            for (size_t frame = decayStart; frame < spectrogram.size(); ++frame) {
-                const auto& magnitudes = spectrogram[frame];
+            partialEnvelope.reserve(decaySpectrogram.size() - decayStart);
+            for (size_t frame = decayStart;
+                 frame < decaySpectrogram.size(); ++frame) {
+                const auto& magnitudes = decaySpectrogram[frame];
                 const size_t firstBin = centerBin > 0 ? centerBin - 1 : centerBin;
                 const size_t lastBin = std::min(
                     centerBin + 1, magnitudes.size() - 1);
