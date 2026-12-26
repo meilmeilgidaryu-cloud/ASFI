@@ -137,7 +137,7 @@ void SampleFreeSynthProcessor::applyEvent(
 void SampleFreeSynthProcessor::renderRange(
     Steinberg::Vst::ProcessData& data,
     Steinberg::int32 start,
-    Steinberg::int32 frames) noexcept {
+    Steinberg::int32 frames) {
     using namespace Steinberg;
     if (frames <= 0 || data.numOutputs <= 0 || !data.outputs)
         return;
