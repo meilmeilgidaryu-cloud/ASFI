@@ -33,6 +33,25 @@
 int main() {
     using namespace sfs;
 
+    // Preset browser always protects the built-in default while allowing
+    // any saved measured preset (including factory-derived tones) to be removed.
+    MainComponent presetBrowser;
+    assert(presetBrowser.presets().selectedIndex == 0);
+    const PresetEntry factoryPreset{
+        "Default Acoustic Piano", "Factory", "", false, true};
+    const PresetEntry measuredPreset{
+        "VCSL Kawai Grand", "Measured instrument", "Kawai.sfsp", false, false};
+    assert(!isPresetDeletable(factoryPreset));
+    assert(isPresetDeletable(measuredPreset));
+    presetBrowser.addPreset(factoryPreset);
+    presetBrowser.addPreset(measuredPreset);
+    presetBrowser.presets().selectedIndex = 1;
+    assert(presetBrowser.presets().presets.size() == 2);
+    assert(presetBrowser.presets().presets[1].name == "VCSL Kawai Grand");
+    presetBrowser.clearPresets();
+    assert(presetBrowser.presets().presets.empty());
+    assert(presetBrowser.presets().selectedIndex == -1);
+
     // The measurement log must preserve entries beyond the former 200-line
     // cap so the scrollable GUI can expose the complete history.
     MeasurementStudioState measurementLog;
