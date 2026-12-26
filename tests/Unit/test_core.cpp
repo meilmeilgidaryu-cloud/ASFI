@@ -243,6 +243,166 @@ int main() {
     assert(lastFilenameParseCompleted == 1);
     assert(lastFilenameParseTotal == 1);
 
+    // Build compact NCW fixtures in memory. The decoder must consume the NCW
+    // block stream directly; no decoded WAV or persistent PCM artifact exists.
+    const auto ncwFixtureDir = wavTestDir / "ncw-fixtures";
+    std::filesystem::create_directories(ncwFixtureDir);
+    auto writeNcwFixture = [&](const std::filesystem::path& path,
+                               uint16_t channels, uint16_t bitsPerSample,
+                               bool floatSamples, bool midSide,
+                               bool deltaEncoded,
+                               const std::vector<std::vector<int32_t>>& source) {
+        assert(channels >= 1 && channels <= 2);
+        assert(source.size() == channels);
+        assert(bitsPerSample == 16 || bitsPerSample == 24 ||
+               bitsPerSample == 32);
+        const size_t frameCount = source.front().size();
+        assert(frameCount > 0 && frameCount <= 512);
+        for (const auto& channel : source)
+            assert(channel.size() == frameCount);
+        assert(!deltaEncoded || (bitsPerSample == 16 && !floatSamples));
+
+        const unsigned int encodedWidth =
+            deltaEncoded ? 16u : static_cast<unsigned int>(bitsPerSample);
+        const size_t payloadBytes = 64u * encodedWidth;
+        const uint32_t dataSize = static_cast<uint32_t>(
+            channels * (16u + payloadBytes));
+        std::vector<uint8_t> bytes(128, 0);
+        const uint8_t fileMagic[8] = {
+            0x01, 0xA8, 0x9E, 0xD6, 0x31, 0x01, 0x00, 0x00
+        };
+        std::memcpy(bytes.data(), fileMagic, sizeof(fileMagic));
+        auto putU16 = [&](size_t offset, uint16_t value) {
+            bytes[offset] = static_cast<uint8_t>(value & 0xffu);
+            bytes[offset + 1] = static_cast<uint8_t>(value >> 8);
+        };
+        auto putU32 = [&](size_t offset, uint32_t value) {
+            for (unsigned int byte = 0; byte < 4; ++byte)
+                bytes[offset + byte] =
+                    static_cast<uint8_t>((value >> (byte * 8)) & 0xffu);
+        };
+        putU16(8, channels);
+        putU16(10, bitsPerSample);
+        putU32(12, 44100);
+        putU32(16, static_cast<uint32_t>(frameCount));
+        putU32(20, 120);
+        putU32(24, 128);
+        putU32(28, dataSize);
+        putU32(120, 0);
+        putU32(124, dataSize);
+
+        for (uint16_t channelIndex = 0; channelIndex < channels;
+             ++channelIndex) {
+            std::array<int32_t, 512> padded{};
+            for (size_t frame = 0; frame < 512; ++frame) {
+                padded[frame] = source[channelIndex][
+                    std::min(frame, frameCount - 1)];
+            }
+
+            const uint8_t blockMagic[4] = {0x16, 0x0C, 0x9A, 0x3E};
+            bytes.insert(bytes.end(), std::begin(blockMagic),
+                         std::end(blockMagic));
+            const int32_t base = deltaEncoded ? padded[0] : 0;
+            putU32(bytes.size(), static_cast<uint32_t>(base));
+            const int16_t blockBits = static_cast<int16_t>(
+                deltaEncoded ? encodedWidth : -static_cast<int>(encodedWidth));
+            putU16(bytes.size(), static_cast<uint16_t>(blockBits));
+            const uint16_t flags = static_cast<uint16_t>(
+                (floatSamples ? 0x0002u : 0u) |
+                (midSide ? 0x0001u : 0u));
+            putU16(bytes.size(), flags);
+            putU32(bytes.size(), 0);
+
+            for (size_t frame = 0; frame < 512; ++frame) {
+                int32_t encoded = padded[frame];
+                if (deltaEncoded) {
+                    encoded = frame + 1 < 512
+                        ? padded[frame + 1] - padded[frame] : 0;
+                }
+                const uint32_t raw = static_cast<uint32_t>(encoded);
+                for (unsigned int byte = 0;
+                     byte < encodedWidth / 8u; ++byte) {
+                    bytes.push_back(static_cast<uint8_t>(
+                        (raw >> (byte * 8u)) & 0xffu));
+                }
+            }
+        }
+
+        std::ofstream out(path, std::ios::binary);
+        assert(out.good());
+        out.write(reinterpret_cast<const char*>(bytes.data()),
+                  static_cast<std::streamsize>(bytes.size()));
+        assert(out.good());
+    };
+
+    const auto directNcwPath = ncwFixtureDir / "C4_v80_RR1.ncw";
+    writeNcwFixture(directNcwPath, 2, 16, false, false, false,
+        {{16384, -16384, 8192, -8192},
+         {-16384, 16384, -8192, 8192}});
+    const WavData directNcw = WavLoader::load(directNcwPath.string());
+    assert(directNcw.valid);
+    assert(directNcw.sampleRate == 44100);
+    assert(directNcw.numChannels == 2);
+    assert(directNcw.bitsPerSample == 16);
+    assert(directNcw.numFrames == 4);
+    assert(std::abs(directNcw.leftSamples[0] - 0.5f) < 1e-6f);
+    assert(std::abs(directNcw.rightSamples[0] + 0.5f) < 1e-6f);
+    assert(std::abs(directNcw.samples[0]) < 1e-7f);
+
+    const auto midSideNcwPath = ncwFixtureDir / "C5_v80_RR1.ncw";
+    writeNcwFixture(midSideNcwPath, 2, 16, false, true, false,
+        {{0, 16384, -16384, 8192},
+         {0, 8192, 4096, -4096}});
+    const WavData midSideNcw = WavLoader::load(midSideNcwPath.string());
+    assert(midSideNcw.valid);
+    assert(std::abs(midSideNcw.leftSamples[1] - 0.75f) < 1e-6f);
+    assert(std::abs(midSideNcw.rightSamples[1] - 0.25f) < 1e-6f);
+    assert(std::abs(midSideNcw.leftSamples[2] + 0.375f) < 1e-6f);
+    assert(std::abs(midSideNcw.rightSamples[2] + 0.625f) < 1e-6f);
+
+    const auto floatNcwPath = ncwFixtureDir / "A4_v64.ncw";
+    writeNcwFixture(floatNcwPath, 1, 32, true, false, false,
+        {{std::bit_cast<int32_t>(0.5f),
+          std::bit_cast<int32_t>(-0.25f),
+          std::bit_cast<int32_t>(1.25f),
+          std::bit_cast<int32_t>(0.0f)}});
+    const WavData floatNcw = WavLoader::load(floatNcwPath.string());
+    assert(floatNcw.valid);
+    assert(floatNcw.bitsPerSample == 32);
+    assert(floatNcw.numChannels == 1);
+    assert(std::abs(floatNcw.samples[0] - 0.5f) < 1e-6f);
+    assert(std::abs(floatNcw.samples[1] + 0.25f) < 1e-6f);
+    assert(std::abs(floatNcw.samples[2] - 1.25f) < 1e-6f);
+
+    const auto deltaNcwPath = ncwFixtureDir / "C6_v96.ncw";
+    writeNcwFixture(deltaNcwPath, 1, 16, false, false, true,
+        {{1000, 1200, 1600, 1000}});
+    const WavData deltaNcw = WavLoader::load(deltaNcwPath.string());
+    assert(deltaNcw.valid);
+    assert(std::abs(deltaNcw.samples[0] - 1000.0f / 32768.0f) < 1e-6f);
+    assert(std::abs(deltaNcw.samples[1] - 1200.0f / 32768.0f) < 1e-6f);
+    assert(std::abs(deltaNcw.samples[2] - 1600.0f / 32768.0f) < 1e-6f);
+
+    const auto discoveredNcw = WavLoader::findAudioFiles(ncwFixtureDir.string());
+    assert(discoveredNcw.size() == 4);
+    const auto parsedNcwTake =
+        KontaktMapper::parseSamplePath(directNcwPath.string());
+    assert(parsedNcwTake.valid);
+    assert(parsedNcwTake.midiNote == 60);
+    assert(parsedNcwTake.hasVelocityHint);
+    const auto mappedNcwTakes = KontaktMapper::scanLibrary(ncwFixtureDir.string());
+    assert(mappedNcwTakes.size() == 4);
+
+    const auto corruptNcwPath = ncwFixtureDir / "corrupt.ncw";
+    {
+        std::ofstream out(corruptNcwPath, std::ios::binary);
+        out.write("not-an-ncw-file", 15);
+        assert(out.good());
+    }
+    const WavData corruptNcw = WavLoader::load(corruptNcwPath.string());
+    assert(!corruptNcw.valid);
+    assert(corruptNcw.error.find("signature") != std::string::npos);
+
     // AIFF uses big-endian chunk metadata, signed PCM samples, and an 80-bit
     // extended sample-rate field. Decode a known 44.1 kHz mono fixture.
     const auto aiffPath = wavTestDir / "nested" / "piano-test.aiff";
