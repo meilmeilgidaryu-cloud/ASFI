@@ -1544,8 +1544,12 @@ int main() {
         KeyProfile withVelocityTake = staticMeasured;
         withVelocityTake.hasMeasuredVelocityTake = true;
 
-        Voice staticVoice;
-        Voice takeVoice;
+        // Voice owns a sizeable fixed DSP state. Keep these test fixtures
+        // on the heap so the Windows test runner's main stack remains bounded.
+        auto staticVoiceStorage = std::make_unique<Voice>();
+        auto takeVoiceStorage = std::make_unique<Voice>();
+        auto& staticVoice = *staticVoiceStorage;
+        auto& takeVoice = *takeVoiceStorage;
         staticVoice.prepare(48000.0f);
         takeVoice.prepare(48000.0f);
         NoteOnEvent fullVelocity;
