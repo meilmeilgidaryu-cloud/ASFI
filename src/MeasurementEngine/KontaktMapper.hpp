@@ -12,6 +12,7 @@
 #include <iterator>
 #include <filesystem>
 #include <unordered_map>
+#include <functional>
 
 namespace sfs {
 
@@ -114,7 +115,8 @@ public:
 
     static void mergeFilenameMetadata(
         std::vector<KontaktSampleRef>& mappedSamples,
-        const std::vector<KontaktSampleRef>& filenameSamples) {
+        const std::vector<KontaktSampleRef>& filenameSamples,
+        const std::function<void(size_t, size_t, const std::string&)>& progress = {}) {
         const auto pathKey = [](const std::string& value) {
             std::error_code error;
             auto normalized = std::filesystem::weakly_canonical(
@@ -138,11 +140,20 @@ public:
         // distinct keys, velocity zones, groups, or round-robin Takes.
         std::unordered_map<std::string, std::vector<size_t>> mappedByPath;
         mappedByPath.reserve(mappedSamples.size() + filenameSamples.size());
-        for (size_t i = 0; i < mappedSamples.size(); ++i)
+        const size_t total = mappedSamples.size() + filenameSamples.size();
+        size_t processed = 0;
+        for (size_t i = 0; i < mappedSamples.size(); ++i) {
             mappedByPath[pathKey(mappedSamples[i].path)].push_back(i);
+            ++processed;
+            if (progress)
+                progress(processed, total, mappedSamples[i].path);
+        }
 
         for (const auto& filename : filenameSamples) {
             const std::string key = pathKey(filename.path);
+            ++processed;
+            if (progress)
+                progress(processed, total, filename.path);
             const auto found = mappedByPath.find(key);
             if (found == mappedByPath.end()) {
                 const size_t newIndex = mappedSamples.size();
