@@ -234,125 +234,125 @@ Steinberg::tresult PLUGIN_API SampleFreeSynthProcessor::process(
     // The affected block is replaced with silence and the failure is counted
     // for diagnostics. A best-effort all-notes-off reset prevents stuck notes.
     try {
-    if (editorEventOverflowed_.exchange(false, std::memory_order_acq_rel)) {
-        EditorEvent discarded{};
-        while (editorEventQueue_.tryPop(discarded)) {}
-        engine_.handleAllNotesOff();
-        engine_.handleSustainPedal(0.0f);
-    } else {
-        EditorEvent editorEvent{};
-        while (editorEventQueue_.tryPop(editorEvent)) {
-            switch (editorEvent.type) {
-            case EditorEventType::NoteOn:
-                engine_.handleNoteOn(editorEvent.note, editorEvent.value);
-                break;
-            case EditorEventType::NoteOff:
-                engine_.handleNoteOff(editorEvent.note, editorEvent.value);
-                break;
-            case EditorEventType::Sustain:
-                engine_.handleSustainPedal(editorEvent.value);
-                break;
-            case EditorEventType::AllNotesOff:
-                engine_.handleAllNotesOff();
-                break;
-            default:
-                break;
-            }
-        }
-    }
-
-    std::array<ParameterCursor, PluginProcessor::kNumParams> parameters{};
-    if (data.inputParameterChanges) {
-        const int32 queueCount = data.inputParameterChanges->getParameterCount();
-        for (int32 queueIndex = 0; queueIndex < queueCount; ++queueIndex) {
-            auto* queue = data.inputParameterChanges->getParameterData(queueIndex);
-            if (!queue) continue;
-            const int engineIndex = parameterIndex(queue->getParameterId());
-            if (engineIndex < 0 ||
-                engineIndex >= static_cast<int>(parameters.size()))
-                continue;
-
-            auto& cursor = parameters[static_cast<size_t>(engineIndex)];
-            cursor.queue = queue;
-            cursor.pointCount = queue->getPointCount();
-            cursor.pointIndex = 0;
-            advanceParameter(cursor);
-            if (cursor.valid)
-                cursor.sampleOffset = std::clamp<Steinberg::int32>(
-                    cursor.sampleOffset, 0, data.numSamples);
-        }
-    }
-
-    const int32 eventCount = data.inputEvents
-        ? data.inputEvents->getEventCount() : 0;
-    int32 eventIndex = 0;
-    int32 currentOffset = 0;
-    Event nextEvent{};
-    bool hasEvent = false;
-    auto loadNextEvent = [&]() {
-        hasEvent = false;
-        while (data.inputEvents && eventIndex < eventCount) {
-            if (data.inputEvents->getEvent(eventIndex++, nextEvent) == kResultOk) {
-                const int32 requestedOffset = std::clamp<int32>(
-                    nextEvent.sampleOffset, 0, data.numSamples);
-                // Hosts normally order MIDI events by sample position. Be
-                // defensive with malformed lists: never rewind the render
-                // cursor or render an audio range twice.
-                nextEvent.sampleOffset = std::max(currentOffset, requestedOffset);
-                hasEvent = true;
-                break;
-            }
-        }
-    };
-    loadNextEvent();
-    for (;;) {
-        int32 nextOffset = data.numSamples;
-        if (hasEvent)
-            nextOffset = std::min(nextOffset, nextEvent.sampleOffset);
-        for (const auto& cursor : parameters)
-            if (cursor.valid)
-                nextOffset = std::min(nextOffset, cursor.sampleOffset);
-
-        if (nextOffset > currentOffset)
-            renderRange(data, currentOffset, nextOffset - currentOffset);
-        currentOffset = nextOffset;
-
-        bool consumedAnything = false;
-        while (hasEvent && nextEvent.sampleOffset <= currentOffset) {
-            applyEvent(*this, nextEvent);
-            loadNextEvent();
-            consumedAnything = true;
-        }
-        for (auto& cursor : parameters) {
-            while (cursor.valid && cursor.sampleOffset <= currentOffset) {
-                const int32 engineIndex =
-                    static_cast<int32>(&cursor - parameters.data());
-                engine_.setParameter(engineIndex,
-                                     static_cast<float>(cursor.value));
-                advanceParameter(cursor);
-                if (cursor.valid) {
-                    const int32 requestedOffset = std::clamp<Steinberg::int32>(
-                        cursor.sampleOffset, 0, data.numSamples);
-                    // Out-of-order points are applied at the current cursor
-                    // rather than moving backwards and re-rendering samples.
-                    cursor.sampleOffset = std::max(currentOffset, requestedOffset);
+        if (editorEventOverflowed_.exchange(false, std::memory_order_acq_rel)) {
+            EditorEvent discarded{};
+            while (editorEventQueue_.tryPop(discarded)) {}
+            engine_.handleAllNotesOff();
+            engine_.handleSustainPedal(0.0f);
+        } else {
+            EditorEvent editorEvent{};
+            while (editorEventQueue_.tryPop(editorEvent)) {
+                switch (editorEvent.type) {
+                case EditorEventType::NoteOn:
+                    engine_.handleNoteOn(editorEvent.note, editorEvent.value);
+                    break;
+                case EditorEventType::NoteOff:
+                    engine_.handleNoteOff(editorEvent.note, editorEvent.value);
+                    break;
+                case EditorEventType::Sustain:
+                    engine_.handleSustainPedal(editorEvent.value);
+                    break;
+                case EditorEventType::AllNotesOff:
+                    engine_.handleAllNotesOff();
+                    break;
+                default:
+                    break;
                 }
+            }
+        }
+
+        std::array<ParameterCursor, PluginProcessor::kNumParams> parameters{};
+        if (data.inputParameterChanges) {
+            const int32 queueCount = data.inputParameterChanges->getParameterCount();
+            for (int32 queueIndex = 0; queueIndex < queueCount; ++queueIndex) {
+                auto* queue = data.inputParameterChanges->getParameterData(queueIndex);
+                if (!queue) continue;
+                const int engineIndex = parameterIndex(queue->getParameterId());
+                if (engineIndex < 0 ||
+                    engineIndex >= static_cast<int>(parameters.size()))
+                    continue;
+
+                auto& cursor = parameters[static_cast<size_t>(engineIndex)];
+                cursor.queue = queue;
+                cursor.pointCount = queue->getPointCount();
+                cursor.pointIndex = 0;
+                advanceParameter(cursor);
+                if (cursor.valid)
+                    cursor.sampleOffset = std::clamp<Steinberg::int32>(
+                        cursor.sampleOffset, 0, data.numSamples);
+            }
+        }
+
+        const int32 eventCount = data.inputEvents
+            ? data.inputEvents->getEventCount() : 0;
+        int32 eventIndex = 0;
+        int32 currentOffset = 0;
+        Event nextEvent{};
+        bool hasEvent = false;
+        auto loadNextEvent = [&]() {
+            hasEvent = false;
+            while (data.inputEvents && eventIndex < eventCount) {
+                if (data.inputEvents->getEvent(eventIndex++, nextEvent) == kResultOk) {
+                    const int32 requestedOffset = std::clamp<int32>(
+                        nextEvent.sampleOffset, 0, data.numSamples);
+                    // Hosts normally order MIDI events by sample position. Be
+                    // defensive with malformed lists: never rewind the render
+                    // cursor or render an audio range twice.
+                    nextEvent.sampleOffset = std::max(currentOffset, requestedOffset);
+                    hasEvent = true;
+                    break;
+                }
+            }
+        };
+        loadNextEvent();
+        for (;;) {
+            int32 nextOffset = data.numSamples;
+            if (hasEvent)
+                nextOffset = std::min(nextOffset, nextEvent.sampleOffset);
+            for (const auto& cursor : parameters)
+                if (cursor.valid)
+                    nextOffset = std::min(nextOffset, cursor.sampleOffset);
+
+            if (nextOffset > currentOffset)
+                renderRange(data, currentOffset, nextOffset - currentOffset);
+            currentOffset = nextOffset;
+
+            bool consumedAnything = false;
+            while (hasEvent && nextEvent.sampleOffset <= currentOffset) {
+                applyEvent(*this, nextEvent);
+                loadNextEvent();
                 consumedAnything = true;
             }
+            for (auto& cursor : parameters) {
+                while (cursor.valid && cursor.sampleOffset <= currentOffset) {
+                    const int32 engineIndex =
+                        static_cast<int32>(&cursor - parameters.data());
+                    engine_.setParameter(engineIndex,
+                                         static_cast<float>(cursor.value));
+                    advanceParameter(cursor);
+                    if (cursor.valid) {
+                        const int32 requestedOffset = std::clamp<Steinberg::int32>(
+                            cursor.sampleOffset, 0, data.numSamples);
+                        // Out-of-order points are applied at the current cursor
+                        // rather than moving backwards and re-rendering samples.
+                        cursor.sampleOffset = std::max(currentOffset, requestedOffset);
+                    }
+                    consumedAnything = true;
+                }
+            }
+
+            bool pendingParameter = false;
+            for (const auto& cursor : parameters)
+                pendingParameter = pendingParameter || cursor.valid;
+            if (currentOffset >= data.numSamples && !hasEvent && !pendingParameter)
+                break;
+            if (!consumedAnything && nextOffset == currentOffset &&
+                currentOffset < data.numSamples) {
+                ++currentOffset;
+            }
         }
 
-        bool pendingParameter = false;
-        for (const auto& cursor : parameters)
-            pendingParameter = pendingParameter || cursor.valid;
-        if (currentOffset >= data.numSamples && !hasEvent && !pendingParameter)
-            break;
-        if (!consumedAnything && nextOffset == currentOffset &&
-            currentOffset < data.numSamples) {
-            ++currentOffset;
-        }
-    }
-
-    return kResultOk;
+        return kResultOk;
     } catch (...) {
         clearOutputRemainder(data, 0, data.numSamples);
         processExceptionCount_.fetch_add(1, std::memory_order_relaxed);
