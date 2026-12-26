@@ -5,6 +5,7 @@
 #include <vector>
 #include <cmath>
 #include <algorithm>
+#include <limits>
 
 namespace sfs {
 
@@ -333,31 +334,66 @@ public:
     {
         std::vector<Partial> out;
         out.reserve(refined.size());
+        if (!std::isfinite(expectedF0) || expectedF0 < 10.0f)
+            return out;
+
+        const float safeB = std::isfinite(inharmonicityB)
+            ? clamp(inharmonicityB, 0.0f, 0.02f) : 0.0001f;
         for (const auto& r : refined) {
-            Partial p;
-            // Prefer model frequency if we have a good harmonic number
-            const int harmonicNumber = std::max(
-                1, r.harmonicHint > 0
-                    ? r.harmonicHint
-                    : static_cast<int>(std::lround(r.frequency /
-                                                   std::max(expectedF0, 1.0f))));
-            const float modelFreq = inharmonicPartialFreq(
-                expectedF0, std::max(0.0f, inharmonicityB),
-                harmonicNumber);
-            const float measuredRatio = r.frequency / expectedF0;
-            const float modelRatio = modelFreq / expectedF0;
-            if (!std::isfinite(measuredRatio) || measuredRatio < 0.5f ||
-                measuredRatio > 48.0f || !std::isfinite(modelRatio) ||
-                modelRatio <= 0.0f)
+            if (!std::isfinite(r.frequency) || r.frequency <= 0.0f ||
+                !std::isfinite(r.amplitude) || r.amplitude <= 0.0f ||
+                !std::isfinite(r.confidence) || r.confidence < 0.02f)
                 continue;
+
+            const float measuredRatio = r.frequency / expectedF0;
+            if (!std::isfinite(measuredRatio) || measuredRatio < 0.5f ||
+                measuredRatio > 48.0f)
+                continue;
+
+            // Piano string partials are not integer multiples of f0:
+            // f(n)=n*f0*sqrt(1+B*n^2). Rounding f/f0 to an integer assigns
+            // the wrong mode number as stiffness increases. For example, the
+            // 20th partial of a stiff string can lie near the 30th harmonic.
+            // Re-identify the mode against the fitted stiff-string series
+            // before applying any model correction.
+            int harmonicNumber = 1;
+            float modelFreq = inharmonicPartialFreq(
+                expectedF0, safeB, harmonicNumber);
+            float bestCents = std::numeric_limits<float>::infinity();
+            for (int candidate = 1; candidate <= 64; ++candidate) {
+                const float candidateFrequency = inharmonicPartialFreq(
+                    expectedF0, safeB, candidate);
+                if (!std::isfinite(candidateFrequency) ||
+                    candidateFrequency <= 0.0f)
+                    continue;
+                const float cents = std::abs(1200.0f * std::log2(
+                    r.frequency / candidateFrequency));
+                if (cents < bestCents) {
+                    bestCents = cents;
+                    harmonicNumber = candidate;
+                    modelFreq = candidateFrequency;
+                }
+            }
+
+            // The measured frequency remains authoritative. The model only
+            // contributes a small correction when it independently agrees
+            // with the observation; a poor B fit cannot pull a valid partial
+            // onto a different resonant frequency.
+            const float modelRatio = modelFreq / expectedF0;
+            const float modelConfidence = bestCents <= 90.0f
+                ? clamp(1.0f - bestCents / 90.0f, 0.0f, 1.0f)
+                : 0.0f;
+            const float modelBlend = 0.20f *
+                clamp(r.confidence, 0.0f, 1.0f) * modelConfidence;
+
+            Partial p;
             p.frequencyRatio = lerp(
-                measuredRatio, modelRatio,
-                0.35f * clamp(r.confidence, 0.0f, 1.0f));
+                measuredRatio, modelRatio, modelBlend);
             p.amplitude = r.amplitude;
-            p.phase = r.phase;
+            p.phase = std::isfinite(r.phase) ? r.phase : 0.0f;
             p.decayRate = std::isfinite(r.decayRate) && r.decayRate > 0.0f
                 ? clamp(r.decayRate, 0.05f, 120.0f)
-                : (0.6f + 0.2f * static_cast<float>(r.harmonicHint));
+                : (0.6f + 0.2f * static_cast<float>(harmonicNumber));
             p.confidence = r.confidence;
             out.push_back(p);
         }
