@@ -1406,6 +1406,12 @@ int main() {
             assert(std::abs(parallelRight[frame] + expected) < 1e-4f);
         }
     }
+    const auto parallelTiming = parallelRenderer.timingSnapshot();
+    assert(parallelTiming.workerCount == 2);
+    assert(parallelTiming.dispatchCount >= 129);
+    assert(parallelTiming.lastDispatchNanoseconds > 0);
+    assert(parallelTiming.maxDispatchNanoseconds >=
+           parallelTiming.lastDispatchNanoseconds);
 
     // A callback-thread failure must still wait for all dispatched workers
     // before returning control to the caller.
@@ -1469,6 +1475,10 @@ int main() {
             assert(std::abs(parallelRight[frame] + expected) < 1e-4f);
         }
     }
+    const auto sparseTiming = sparseRenderer.timingSnapshot();
+    assert(sparseTiming.workerCount == 4);
+    assert(sparseTiming.dispatchCount == 128);
+    assert(sparseTiming.lastDispatchNanoseconds > 0);
     reportTestStage("completed: thread pool and parallel renderer");
 
     std::array<float, 2048> silentSamples{};

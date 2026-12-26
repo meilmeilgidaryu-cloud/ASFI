@@ -38,6 +38,29 @@ struct AudioSettings {
     bool exclusiveMode = false;
 };
 
+// Lock-free snapshot of the most recent WASAPI render activity. Deadline
+// overruns measure processing time against the available frame budget; they
+// are diagnostic indicators and are not a direct hardware-underrun counter.
+struct AudioPerformanceSnapshot {
+    uint64_t callbackCount = 0;
+    uint64_t renderDeadlineMisses = 0;
+    uint64_t callbackDeadlineMisses = 0;
+    uint64_t noFramesAvailableWakeups = 0;
+    uint64_t getBufferFailures = 0;
+    uint64_t releaseBufferFailures = 0;
+    uint32_t lastFramesAvailable = 0;
+    uint32_t lastPaddingFrames = 0;
+    float lastBudgetMs = 0.0f;
+    float lastRenderMs = 0.0f;
+    float maxRenderMs = 0.0f;
+    float lastCallbackMs = 0.0f;
+    float maxCallbackMs = 0.0f;
+    float lastRenderLoad = 0.0f;
+    float maxRenderLoad = 0.0f;
+    float lastCallbackLoad = 0.0f;
+    float maxCallbackLoad = 0.0f;
+};
+
 using AudioCallback = std::function<void(float*, float*, size_t)>;
 using AudioFormatCallback = std::function<void(int sampleRate, int bufferFrames)>;
 
@@ -60,6 +83,35 @@ public:
                audioThreadExited_.load(std::memory_order_acquire);
     }
     float getCpuLoad() const noexcept { return cpuLoad_.load(std::memory_order_relaxed); }
+    AudioPerformanceSnapshot getPerformanceSnapshot() const noexcept {
+        AudioPerformanceSnapshot snapshot;
+        snapshot.callbackCount = callbackCount_.load(std::memory_order_relaxed);
+        snapshot.renderDeadlineMisses =
+            renderDeadlineMisses_.load(std::memory_order_relaxed);
+        snapshot.callbackDeadlineMisses =
+            callbackDeadlineMisses_.load(std::memory_order_relaxed);
+        snapshot.noFramesAvailableWakeups =
+            noFramesAvailableWakeups_.load(std::memory_order_relaxed);
+        snapshot.getBufferFailures =
+            getBufferFailures_.load(std::memory_order_relaxed);
+        snapshot.releaseBufferFailures =
+            releaseBufferFailures_.load(std::memory_order_relaxed);
+        snapshot.lastFramesAvailable =
+            lastFramesAvailable_.load(std::memory_order_relaxed);
+        snapshot.lastPaddingFrames =
+            lastPaddingFrames_.load(std::memory_order_relaxed);
+        snapshot.lastBudgetMs = lastBudgetMs_.load(std::memory_order_relaxed);
+        snapshot.lastRenderMs = lastRenderMs_.load(std::memory_order_relaxed);
+        snapshot.maxRenderMs = maxRenderMs_.load(std::memory_order_relaxed);
+        snapshot.lastCallbackMs = lastCallbackMs_.load(std::memory_order_relaxed);
+        snapshot.maxCallbackMs = maxCallbackMs_.load(std::memory_order_relaxed);
+        snapshot.lastRenderLoad = lastRenderLoad_.load(std::memory_order_relaxed);
+        snapshot.maxRenderLoad = maxRenderLoad_.load(std::memory_order_relaxed);
+        snapshot.lastCallbackLoad =
+            lastCallbackLoad_.load(std::memory_order_relaxed);
+        snapshot.maxCallbackLoad = maxCallbackLoad_.load(std::memory_order_relaxed);
+        return snapshot;
+    }
     int getActualSampleRate() const noexcept { return actualSampleRate_; }
     int getActualBufferSize() const noexcept { return actualBufferSize_; }
 
@@ -69,6 +121,9 @@ public:
     }
 
 private:
+    void resetPerformanceStats_() noexcept;
+    static void updateMaximum_(std::atomic<float>& target, float value) noexcept;
+
 #ifdef _WIN32
     bool startSharedMode(const AudioSettings& settings);
     void audioThreadFunc();
@@ -94,6 +149,23 @@ private:
     // False from CreateThread until audioThreadFunc's final cleanup has run.
     std::atomic<bool> audioThreadExited_{true};
     std::atomic<float> cpuLoad_{0.0f};
+    std::atomic<uint64_t> callbackCount_{0};
+    std::atomic<uint64_t> renderDeadlineMisses_{0};
+    std::atomic<uint64_t> callbackDeadlineMisses_{0};
+    std::atomic<uint64_t> noFramesAvailableWakeups_{0};
+    std::atomic<uint64_t> getBufferFailures_{0};
+    std::atomic<uint64_t> releaseBufferFailures_{0};
+    std::atomic<uint32_t> lastFramesAvailable_{0};
+    std::atomic<uint32_t> lastPaddingFrames_{0};
+    std::atomic<float> lastBudgetMs_{0.0f};
+    std::atomic<float> lastRenderMs_{0.0f};
+    std::atomic<float> maxRenderMs_{0.0f};
+    std::atomic<float> lastCallbackMs_{0.0f};
+    std::atomic<float> maxCallbackMs_{0.0f};
+    std::atomic<float> lastRenderLoad_{0.0f};
+    std::atomic<float> maxRenderLoad_{0.0f};
+    std::atomic<float> lastCallbackLoad_{0.0f};
+    std::atomic<float> maxCallbackLoad_{0.0f};
     int actualSampleRate_ = 48000;
     int actualBufferSize_ = 256;
     AudioSettings settings_;

@@ -12,6 +12,7 @@
 #include <functional>
 #include <algorithm>
 #include <thread>
+#include <chrono>
 #include <stdexcept>
 #include <type_traits>
 #include <memory>
@@ -35,6 +36,15 @@ struct ParallelRenderConfig {
     bool   usePrefetchMix = true;
     bool   useParallelReduce = true;
     bool   useParallel = true;
+};
+
+struct ParallelRenderTimingSnapshot {
+    uint64_t dispatchCount = 0;
+    uint64_t lastWorkerWaitNanoseconds = 0;
+    uint64_t maxWorkerWaitNanoseconds = 0;
+    uint64_t lastDispatchNanoseconds = 0;
+    uint64_t maxDispatchNanoseconds = 0;
+    size_t workerCount = 0;
 };
 
 class ParallelVoiceRenderer {
@@ -75,6 +85,20 @@ public:
     ParallelVoiceRenderer& operator=(const ParallelVoiceRenderer&) = delete;
 
     size_t workerCount() const noexcept { return workerThreads_.size(); }
+    ParallelRenderTimingSnapshot timingSnapshot() const noexcept {
+        ParallelRenderTimingSnapshot snapshot;
+        snapshot.dispatchCount = dispatchCount_.load(std::memory_order_relaxed);
+        snapshot.lastWorkerWaitNanoseconds =
+            lastWorkerWaitNanoseconds_.load(std::memory_order_relaxed);
+        snapshot.maxWorkerWaitNanoseconds =
+            maxWorkerWaitNanoseconds_.load(std::memory_order_relaxed);
+        snapshot.lastDispatchNanoseconds =
+            lastDispatchNanoseconds_.load(std::memory_order_relaxed);
+        snapshot.maxDispatchNanoseconds =
+            maxDispatchNanoseconds_.load(std::memory_order_relaxed);
+        snapshot.workerCount = workerThreads_.size();
+        return snapshot;
+    }
 
     // Render active voices into left/right (already cleared by the caller).
     // processVoiceBlock must fill both scratch buffers for one voice.
@@ -106,6 +130,7 @@ public:
             return;
         }
 
+        const auto dispatchBegin = std::chrono::steady_clock::now();
         using Callable = std::remove_reference_t<ProcessFn>;
         dispatchActiveIdx_ = activeIdx;
         dispatchActiveCount_ = nActive;
@@ -144,14 +169,23 @@ public:
         // ranges. No worker may still be observing this generation when the
         // callback reuses the shared job snapshot for the next audio block.
         const size_t completionTarget = workerThreads_.size();
+        const auto workerWaitBegin = std::chrono::steady_clock::now();
         size_t completed = completedWorkers_.load(std::memory_order_acquire);
         while (completed < completionTarget) {
             completedWorkers_.wait(completed, std::memory_order_acquire);
             completed = completedWorkers_.load(std::memory_order_acquire);
         }
+        const auto workerWaitEnd = std::chrono::steady_clock::now();
+        const uint64_t workerWaitNs = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                workerWaitEnd - workerWaitBegin).count());
+        lastWorkerWaitNanoseconds_.store(workerWaitNs, std::memory_order_relaxed);
+        updateMaximum_(maxWorkerWaitNanoseconds_, workerWaitNs);
 
-        if (mainFailed || workerFailed_.load(std::memory_order_acquire))
+        if (mainFailed || workerFailed_.load(std::memory_order_acquire)) {
+            recordDispatchDuration_(dispatchBegin);
             throw std::runtime_error("Parallel voice-render worker failed");
+        }
 
         SimdWide::scaleAdd(left, mainL, 1.0f, frames);
         SimdWide::scaleAdd(right, mainR, 1.0f, frames);
@@ -172,6 +206,7 @@ public:
                 }
             }
         }
+        recordDispatchDuration_(dispatchBegin);
     }
 
 private:
@@ -204,6 +239,27 @@ private:
                 SimdWide::scaleAdd(right, voiceR, 1.0f, frames);
             }
         }
+    }
+
+    static void updateMaximum_(std::atomic<uint64_t>& target,
+                               uint64_t value) noexcept {
+        uint64_t observed = target.load(std::memory_order_relaxed);
+        while (observed < value &&
+               !target.compare_exchange_weak(
+                   observed, value, std::memory_order_relaxed,
+                   std::memory_order_relaxed)) {
+        }
+    }
+
+    void recordDispatchDuration_(
+        std::chrono::steady_clock::time_point begin) noexcept {
+        const auto end = std::chrono::steady_clock::now();
+        const uint64_t elapsed = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                end - begin).count());
+        lastDispatchNanoseconds_.store(elapsed, std::memory_order_relaxed);
+        updateMaximum_(maxDispatchNanoseconds_, elapsed);
+        dispatchCount_.fetch_add(1, std::memory_order_relaxed);
     }
 
     void ensureWorkers_(size_t count) {
@@ -322,6 +378,11 @@ private:
     std::atomic<size_t> completedWorkers_{0};
     std::atomic<bool> stopping_{false};
     std::atomic<bool> workerFailed_{false};
+    std::atomic<uint64_t> dispatchCount_{0};
+    std::atomic<uint64_t> lastWorkerWaitNanoseconds_{0};
+    std::atomic<uint64_t> maxWorkerWaitNanoseconds_{0};
+    std::atomic<uint64_t> lastDispatchNanoseconds_{0};
+    std::atomic<uint64_t> maxDispatchNanoseconds_{0};
     const size_t* dispatchActiveIdx_ = nullptr;
     size_t dispatchActiveCount_ = 0;
     size_t dispatchFrames_ = 0;

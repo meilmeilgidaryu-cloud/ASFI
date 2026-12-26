@@ -400,6 +400,10 @@ public:
         // next safe scan/analysis boundary.
         measurement_.requestCancel();
         audio_.shutdown();
+        if (audioDiagnosticsCsv_.is_open()) {
+            audioDiagnosticsCsv_.flush();
+            audioDiagnosticsCsv_.close();
+        }
         midi_.shutdown();
         if (measurementThread_.joinable())
             measurementThread_.join();
@@ -1046,6 +1050,36 @@ private:
         gui_.cpuUsage = audioCpuLoad_.load(std::memory_order_relaxed);
         gui_.updateCpuMeter(gui_.cpuUsage);
 
+        const AudioPerformanceSnapshot audioStats =
+            audio_.getPerformanceSnapshot();
+        gui_.audioCallbackCount = audioStats.callbackCount;
+        gui_.audioRenderDeadlineMisses = audioStats.renderDeadlineMisses;
+        gui_.audioCallbackDeadlineMisses = audioStats.callbackDeadlineMisses;
+        gui_.audioNoFramesWakeups = audioStats.noFramesAvailableWakeups;
+        gui_.audioGetBufferFailures = audioStats.getBufferFailures;
+        gui_.audioReleaseBufferFailures = audioStats.releaseBufferFailures;
+        gui_.audioFramesAvailable = audioStats.lastFramesAvailable;
+        gui_.audioPaddingFrames = audioStats.lastPaddingFrames;
+        gui_.audioSampleRate = audio_.getActualSampleRate();
+        gui_.audioBufferSize = audio_.getActualBufferSize();
+        gui_.audioBudgetMs = audioStats.lastBudgetMs;
+        gui_.audioRenderMs = audioStats.lastRenderMs;
+        gui_.audioMaxRenderMs = audioStats.maxRenderMs;
+        gui_.audioCallbackMs = audioStats.lastCallbackMs;
+        gui_.audioMaxCallbackMs = audioStats.maxCallbackMs;
+        gui_.audioRenderLoad = audioStats.lastRenderLoad;
+        gui_.audioCallbackLoad = audioStats.lastCallbackLoad;
+
+        const ParallelRenderTimingSnapshot parallelStats =
+            voiceManager_.parallelRenderTiming();
+        gui_.audioParallelDispatchCount = parallelStats.dispatchCount;
+        gui_.audioParallelLastWaitNs = parallelStats.lastWorkerWaitNanoseconds;
+        gui_.audioParallelMaxWaitNs = parallelStats.maxWorkerWaitNanoseconds;
+        gui_.audioParallelLastDispatchNs = parallelStats.lastDispatchNanoseconds;
+        gui_.audioParallelMaxDispatchNs = parallelStats.maxDispatchNanoseconds;
+        gui_.audioParallelWorkerCount = parallelStats.workerCount;
+        appendAudioDiagnosticsCsv_(audioStats, parallelStats);
+
         RtMessage visual;
         if (visualResetRequested_.exchange(false, std::memory_order_acq_rel)) {
             gui_.allNotesOffVisual();
@@ -1058,6 +1092,138 @@ private:
             else if (visual.type == RtMessageType::NoteOff)
                 gui_.noteOffVisual(visual.note);
         }
+    }
+
+    void appendAudioDiagnosticsCsv_(
+        const AudioPerformanceSnapshot& audioStats,
+        const ParallelRenderTimingSnapshot& parallelStats) {
+#ifdef _WIN32
+        const bool hasAudioActivity =
+            audioStats.callbackCount > 0 ||
+            audioStats.noFramesAvailableWakeups > 0 ||
+            audioStats.getBufferFailures > 0 ||
+            audioStats.releaseBufferFailures > 0;
+        if (!hasAudioActivity)
+            return;
+
+        const auto now = std::chrono::steady_clock::now();
+        if (lastAudioDiagnosticsWrite_ !=
+                std::chrono::steady_clock::time_point{} &&
+            now - lastAudioDiagnosticsWrite_ <
+                std::chrono::milliseconds(250))
+            return;
+        // WASAPI statistics reset when the output endpoint is reopened.
+        if (audioStats.callbackCount < lastAudioDiagnosticsCsvCallbackCount_ ||
+            audioStats.noFramesAvailableWakeups <
+                lastAudioDiagnosticsCsvNoFrameWakeups_ ||
+            audioStats.getBufferFailures <
+                lastAudioDiagnosticsCsvGetBufferFailures_ ||
+            audioStats.releaseBufferFailures <
+                lastAudioDiagnosticsCsvReleaseBufferFailures_) {
+            // A new WASAPI stream resets its counters. Start the next CSV
+            // segment from that stream's counters without truncating history.
+            lastAudioDiagnosticsCsvCallbackCount_ = 0;
+            lastAudioDiagnosticsCsvNoFrameWakeups_ = 0;
+            lastAudioDiagnosticsCsvGetBufferFailures_ = 0;
+            lastAudioDiagnosticsCsvReleaseBufferFailures_ = 0;
+        }
+        if (audioStats.callbackCount == lastAudioDiagnosticsCsvCallbackCount_ &&
+            audioStats.noFramesAvailableWakeups ==
+                lastAudioDiagnosticsCsvNoFrameWakeups_ &&
+            audioStats.getBufferFailures ==
+                lastAudioDiagnosticsCsvGetBufferFailures_ &&
+            audioStats.releaseBufferFailures ==
+                lastAudioDiagnosticsCsvReleaseBufferFailures_)
+            return;
+
+        if (!audioDiagnosticsCsv_.is_open()) {
+            wchar_t executablePath[32768]{};
+            const DWORD pathLength = GetModuleFileNameW(
+                nullptr, executablePath,
+                static_cast<DWORD>(sizeof(executablePath) /
+                                   sizeof(executablePath[0])));
+            if (pathLength == 0 ||
+                pathLength >= sizeof(executablePath) / sizeof(executablePath[0])) {
+                gui_.audioDiagnosticsFile = "Executable path unavailable";
+                return;
+            }
+
+            const std::filesystem::path csvPath =
+                std::filesystem::path(executablePath).parent_path() /
+                L"AudioDiagnostics.csv";
+            std::error_code fileError;
+            bool writeHeader = true;
+            if (std::filesystem::exists(csvPath, fileError) && !fileError) {
+                const auto existingSize =
+                    std::filesystem::file_size(csvPath, fileError);
+                writeHeader = fileError || existingSize == 0;
+            }
+
+            audioDiagnosticsCsv_.open(
+                csvPath, std::ios::out | std::ios::app);
+            if (!audioDiagnosticsCsv_) {
+                gui_.audioDiagnosticsFile = "CSV file could not be opened";
+                return;
+            }
+            if (writeHeader) {
+                audioDiagnosticsCsv_
+                    << "timestamp_epoch_ms,sample_rate,device_buffer_frames,"
+                    << "callback_count,frames_available,padding_frames,"
+                    << "budget_ms,render_ms,render_max_ms,callback_total_ms,"
+                    << "callback_total_max_ms,render_load,callback_total_load,"
+                    << "render_deadline_misses,callback_deadline_misses,"
+                    << "no_frames_available_wakeups,get_buffer_failures,"
+                    << "release_buffer_failures,parallel_workers,"
+                    << "parallel_dispatch_count,worker_wait_ms,worker_wait_max_ms,"
+                    << "parallel_dispatch_ms,parallel_dispatch_max_ms\n";
+            }
+            gui_.audioDiagnosticsFile = "AudioDiagnostics.csv";
+        }
+
+        const auto epochMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        audioDiagnosticsCsv_
+            << epochMs << ','
+            << audio_.getActualSampleRate() << ','
+            << audio_.getActualBufferSize() << ','
+            << audioStats.callbackCount << ','
+            << audioStats.lastFramesAvailable << ','
+            << audioStats.lastPaddingFrames << ','
+            << audioStats.lastBudgetMs << ','
+            << audioStats.lastRenderMs << ','
+            << audioStats.maxRenderMs << ','
+            << audioStats.lastCallbackMs << ','
+            << audioStats.maxCallbackMs << ','
+            << audioStats.lastRenderLoad << ','
+            << audioStats.lastCallbackLoad << ','
+            << audioStats.renderDeadlineMisses << ','
+            << audioStats.callbackDeadlineMisses << ','
+            << audioStats.noFramesAvailableWakeups << ','
+            << audioStats.getBufferFailures << ','
+            << audioStats.releaseBufferFailures << ','
+            << parallelStats.workerCount << ','
+            << parallelStats.dispatchCount << ','
+            << (static_cast<double>(parallelStats.lastWorkerWaitNanoseconds) /
+                1000000.0) << ','
+            << (static_cast<double>(parallelStats.maxWorkerWaitNanoseconds) /
+                1000000.0) << ','
+            << (static_cast<double>(parallelStats.lastDispatchNanoseconds) /
+                1000000.0) << ','
+            << (static_cast<double>(parallelStats.maxDispatchNanoseconds) /
+                1000000.0) << '\n';
+        audioDiagnosticsCsv_.flush();
+        lastAudioDiagnosticsCsvCallbackCount_ = audioStats.callbackCount;
+        lastAudioDiagnosticsCsvNoFrameWakeups_ =
+            audioStats.noFramesAvailableWakeups;
+        lastAudioDiagnosticsCsvGetBufferFailures_ =
+            audioStats.getBufferFailures;
+        lastAudioDiagnosticsCsvReleaseBufferFailures_ =
+            audioStats.releaseBufferFailures;
+        lastAudioDiagnosticsWrite_ = now;
+#else
+        (void)audioStats;
+        (void)parallelStats;
+#endif
     }
 
     VoiceManager voiceManager_;
@@ -1074,6 +1240,12 @@ private:
     std::atomic<float> outputPeakRight_{0.0f};
     std::atomic<float> audioCpuLoad_{0.0f};
     std::atomic<int> activeVoiceCount_{0};
+    std::ofstream audioDiagnosticsCsv_;
+    std::chrono::steady_clock::time_point lastAudioDiagnosticsWrite_{};
+    uint64_t lastAudioDiagnosticsCsvCallbackCount_ = 0;
+    uint64_t lastAudioDiagnosticsCsvNoFrameWakeups_ = 0;
+    uint64_t lastAudioDiagnosticsCsvGetBufferFailures_ = 0;
+    uint64_t lastAudioDiagnosticsCsvReleaseBufferFailures_ = 0;
     WasapiDevice audio_;
     MidiHandler midi_;
     FDNReverb reverb_;

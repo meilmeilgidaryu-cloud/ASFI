@@ -201,6 +201,34 @@ public:
     float cpuUsage = 0.0f;
     int polyphonySetting = 128;
 
+    // Audio diagnostics are copied from atomic snapshots on the UI thread.
+    // Deadline overruns indicate processing time beyond the current buffer
+    // budget; they are not claimed to be hardware underrun notifications.
+    uint64_t audioCallbackCount = 0;
+    uint64_t audioRenderDeadlineMisses = 0;
+    uint64_t audioCallbackDeadlineMisses = 0;
+    uint64_t audioNoFramesWakeups = 0;
+    uint64_t audioGetBufferFailures = 0;
+    uint64_t audioReleaseBufferFailures = 0;
+    uint32_t audioFramesAvailable = 0;
+    uint32_t audioPaddingFrames = 0;
+    int audioSampleRate = 0;
+    int audioBufferSize = 0;
+    float audioBudgetMs = 0.0f;
+    float audioRenderMs = 0.0f;
+    float audioMaxRenderMs = 0.0f;
+    float audioCallbackMs = 0.0f;
+    float audioMaxCallbackMs = 0.0f;
+    float audioRenderLoad = 0.0f;
+    float audioCallbackLoad = 0.0f;
+    uint64_t audioParallelDispatchCount = 0;
+    uint64_t audioParallelLastWaitNs = 0;
+    uint64_t audioParallelMaxWaitNs = 0;
+    uint64_t audioParallelLastDispatchNs = 0;
+    uint64_t audioParallelMaxDispatchNs = 0;
+    size_t audioParallelWorkerCount = 0;
+    std::string audioDiagnosticsFile = "AudioDiagnostics.csv";
+
     // ---- Measurement Studio ----
     MeasurementStudioState& measurement() { return measurement_; }
     const MeasurementStudioState& measurement() const { return measurement_; }
