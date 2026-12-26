@@ -894,6 +894,52 @@ int main() {
     assert(!quietResonanceAnalysis.partials.empty());
     assert(quietResonanceAnalysis.confidence > 0.05f);
 
+    // Sample-start latency is measured at sub-millisecond resolution rather
+    // than quantized to the 256-frame decay-analysis hop.
+    constexpr float onsetFixtureRate = 44100.0f;
+    constexpr size_t onsetFixtureFrames = 8192;
+    constexpr size_t onsetFixtureStart = 163;
+    std::vector<float> preciseOnsetFixture(onsetFixtureFrames, 0.0f);
+    for (size_t frame = onsetFixtureStart;
+         frame < preciseOnsetFixture.size(); ++frame) {
+        const float time = static_cast<float>(frame - onsetFixtureStart) /
+                           onsetFixtureRate;
+        preciseOnsetFixture[frame] =
+            0.65f * std::sin(2.0f * kPi * 440.0f * time) +
+            0.20f * std::sin(2.0f * kPi * 880.0f * time + 0.3f);
+    }
+    const auto preciseOnsetAnalysis = AnalysisPipeline::analyze(
+        preciseOnsetFixture.data(), preciseOnsetFixture.size(),
+        onsetFixtureRate, 440.0f);
+    const float expectedOnsetMs =
+        1000.0f * static_cast<float>(onsetFixtureStart) / onsetFixtureRate;
+    assert(!preciseOnsetAnalysis.partials.empty());
+    assert(std::abs(preciseOnsetAnalysis.onsetDelayMs - expectedOnsetMs) < 0.5f);
+
+    // A brief isolated click before the actual note must not be mistaken for
+    // the sustained acoustic onset.
+    constexpr float transientFixtureRate = 48000.0f;
+    constexpr size_t transientFixtureStart = 720;
+    std::vector<float> transientOnsetFixture(onsetFixtureFrames, 0.0f);
+    transientOnsetFixture[96] = 1.0f;
+    for (size_t frame = transientFixtureStart;
+         frame < transientOnsetFixture.size(); ++frame) {
+        const float time = static_cast<float>(frame - transientFixtureStart) /
+                           transientFixtureRate;
+        transientOnsetFixture[frame] =
+            0.65f * std::sin(2.0f * kPi * 440.0f * time) +
+            0.20f * std::sin(2.0f * kPi * 880.0f * time + 0.3f);
+    }
+    const auto transientOnsetAnalysis = AnalysisPipeline::analyze(
+        transientOnsetFixture.data(), transientOnsetFixture.size(),
+        transientFixtureRate, 440.0f);
+    const float expectedTransientNoteMs =
+        1000.0f * static_cast<float>(transientFixtureStart) /
+        transientFixtureRate;
+    assert(!transientOnsetAnalysis.partials.empty());
+    assert(std::abs(transientOnsetAnalysis.onsetDelayMs -
+                    expectedTransientNoteMs) < 0.5f);
+
     // Microphone annotation parsing does not infer a distance from a generic
     // "close" label, but records explicitly named type, angle, distance and delay.
     KontaktSampleRef micMetadata;
