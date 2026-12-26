@@ -531,7 +531,6 @@ private:
         // reset its gain ramp.
         std::array<double, 127> logRmsSums{};
         std::array<uint32_t, 127> rmsCounts{};
-        double maximumRms = 0.0;
         size_t anchorCount = 0;
         int firstAnchor = -1;
 
@@ -551,12 +550,6 @@ private:
             if (center < 1 || center > 127)
                 continue;
 
-            // Only Takes that actually define a MIDI-velocity anchor belong
-            // in the normalization range. An unlabelled event/sample may have
-            // a much louder RMS but must not attenuate every playable velocity.
-            maximumRms = std::max(
-                maximumRms, static_cast<double>(take.rmsLevel));
-
             const size_t index = static_cast<size_t>(center - 1);
             if (rmsCounts[index] == 0) {
                 ++anchorCount;
@@ -568,6 +561,20 @@ private:
             ++rmsCounts[index];
         }
 
+        // Normalize against the strongest representative velocity
+        // anchor (geometric mean across its round-robin Takes), not the
+        // loudest individual recording. One unusually hot RR must not pull
+        // the entire instrument's gain curve down by itself.
+        double maximumRms = 0.0;
+        for (size_t index = 0; index < rmsCounts.size(); ++index) {
+            if (rmsCounts[index] == 0)
+                continue;
+            const double meanLogRms =
+                logRmsSums[index] / static_cast<double>(rmsCounts[index]);
+            const double meanRms = std::exp(meanLogRms);
+            if (std::isfinite(meanRms))
+                maximumRms = std::max(maximumRms, meanRms);
+        }
         if (maximumRms <= 1.0e-8)
             return 1.0f;
 
