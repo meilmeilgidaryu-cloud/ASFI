@@ -379,6 +379,10 @@ int wmain(int argc, wchar_t** argv) {
             size_t velocityKeys = 0;
             size_t velocityTakes = 0;
             size_t eventTakes = 0;
+            size_t explicitVelocityCells = 0;
+            size_t nearestLayerFallbackCells = 0;
+            size_t unrouteableVelocityCells = 0;
+            size_t sourceNotesWithoutExplicitVelocityRanges = 0;
             std::string tonalKeyList;
             std::string velocityTakeList;
         };
@@ -403,11 +407,28 @@ int wmain(int argc, wchar_t** argv) {
                     metrics.tonalKeyList += std::to_string(midiNote);
                 }
 
-                const auto& takes =
-                    measured.keyVelocityTakes[static_cast<size_t>(keyIndex)].takes;
+                const auto& takeSet =
+                    measured.keyVelocityTakes[static_cast<size_t>(keyIndex)];
+                const auto& takes = takeSet.takes;
                 if (!takes.empty()) {
                     ++metrics.velocityKeys;
                     metrics.velocityTakes += takes.size();
+                    const bool hasExplicitVelocityRange = std::any_of(
+                        takes.begin(), takes.end(),
+                        [](const sfs::VelocityTakeProfile& take) {
+                            return take.hasExplicitVelocityMapping;
+                        });
+                    if (!hasExplicitVelocityRange)
+                        ++metrics.sourceNotesWithoutExplicitVelocityRanges;
+                    for (int velocity = 1; velocity <= 127; ++velocity) {
+                        if (takeSet.isVelocityMeasured(velocity)) {
+                            ++metrics.explicitVelocityCells;
+                        } else if (!takeSet.takesForVelocity(velocity).empty()) {
+                            ++metrics.nearestLayerFallbackCells;
+                        } else {
+                            ++metrics.unrouteableVelocityCells;
+                        }
+                    }
                     if (!metrics.velocityTakeList.empty())
                         metrics.velocityTakeList += " ";
                     metrics.velocityTakeList += std::to_string(midiNote) + ":" +
@@ -423,6 +444,16 @@ int wmain(int argc, wchar_t** argv) {
                   << " velocity-keys=" << memoryMetrics.velocityKeys
                   << " velocity-takes=" << memoryMetrics.velocityTakes
                   << " event-takes=" << memoryMetrics.eventTakes << "\n"
+                  << "[ASFI] SOURCE COVERAGE: directly-measured-tonal-keys="
+                  << memoryMetrics.tonalKeys << "/" << sfs::kNumKeys << "\n"
+                  << "[ASFI] VELOCITY MAP COVERAGE: explicit-SFZ-range-cells="
+                  << memoryMetrics.explicitVelocityCells << "/"
+                  << memoryMetrics.velocityKeys * 127
+                  << " nearest-layer-fallback-cells="
+                  << memoryMetrics.nearestLayerFallbackCells
+                  << " unrouteable-cells=" << memoryMetrics.unrouteableVelocityCells
+                  << " source-notes-without-explicit-ranges="
+                  << memoryMetrics.sourceNotesWithoutExplicitVelocityRanges << "\n"
                   << "[ASFI] TONAL KEY MIDI: " << memoryMetrics.tonalKeyList << "\n"
                   << "[ASFI] VELOCITY TAKE DISTRIBUTION: "
                   << memoryMetrics.velocityTakeList << "\n";
@@ -460,6 +491,14 @@ int wmain(int argc, wchar_t** argv) {
                   << " velocity-keys=" << savedMetrics.velocityKeys
                   << " velocity-takes=" << savedMetrics.velocityTakes
                   << " event-takes=" << savedMetrics.eventTakes << "\n"
+                  << "[ASFI] ROUND-TRIP VELOCITY MAP COVERAGE: explicit-SFZ-range-cells="
+                  << savedMetrics.explicitVelocityCells << "/"
+                  << savedMetrics.velocityKeys * 127
+                  << " nearest-layer-fallback-cells="
+                  << savedMetrics.nearestLayerFallbackCells
+                  << " unrouteable-cells=" << savedMetrics.unrouteableVelocityCells
+                  << " source-notes-without-explicit-ranges="
+                  << savedMetrics.sourceNotesWithoutExplicitVelocityRanges << "\n"
                   << "[ASFI] ROUND-TRIP TONAL KEY MIDI: "
                   << savedMetrics.tonalKeyList << "\n"
                   << "[ASFI] ROUND-TRIP VELOCITY TAKE DISTRIBUTION: "
@@ -468,7 +507,12 @@ int wmain(int argc, wchar_t** argv) {
         if (savedMetrics.tonalKeys != memoryMetrics.tonalKeys ||
             savedMetrics.velocityKeys != memoryMetrics.velocityKeys ||
             savedMetrics.velocityTakes != memoryMetrics.velocityTakes ||
-            savedMetrics.eventTakes != memoryMetrics.eventTakes) {
+            savedMetrics.eventTakes != memoryMetrics.eventTakes ||
+            savedMetrics.explicitVelocityCells != memoryMetrics.explicitVelocityCells ||
+            savedMetrics.nearestLayerFallbackCells != memoryMetrics.nearestLayerFallbackCells ||
+            savedMetrics.unrouteableVelocityCells != memoryMetrics.unrouteableVelocityCells ||
+            savedMetrics.sourceNotesWithoutExplicitVelocityRanges !=
+                memoryMetrics.sourceNotesWithoutExplicitVelocityRanges) {
             std::cerr << "[ASFI] ERROR: preset serialization changed measured coverage.\n";
             return 6;
         }
